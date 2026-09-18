@@ -1,0 +1,40 @@
+{
+  "name": "visionpilot",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.28.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "db:generate": "pnpm --filter @visionpilot/db generate",
+    "db:push": "pnpm --filter @visionpilot/db push",
+    "db:migrate": "pnpm --filter @visionpilot/db migrate",
+    "db:seed": "pnpm --filter @visionpilot/db seed",
+    "db:validate": "pnpm --filter @visionpilot/db validate",
+    "test:py": ".venv/bin/python -m pytest packages/contracts-py apps/ingest apps/inference -q",
+    "verify": "pnpm typecheck && pnpm db:validate && pnpm test:py && pnpm build",
+    "infra:up": "docker compose up -d",
+    "infra:down": "docker compose down"
+  },
+  "devDependencies": {
+    "prettier": "^3.4.2",
+    "turbo": "^2.3.3",
+    "typescript": "^5.7.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/client",
+      "@prisma/engines",
+      "prisma",
+      "esbuild",
+      "@nestjs/core",
+      "bcrypt"
+    ]
+  }
+}

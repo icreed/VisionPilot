@@ -1,0 +1,380 @@
+"""One long-lived task per camera.
+
+A single ffmpeg process per camera produces **two** outputs:
+
+  1. ``-c copy -f segment`` — the ring buffer. No re-encode, so it costs almost nothing
+     and still gives us retroactive clips.
+  2. ``fps=N ... image2pipe mjpeg`` — sampled JPEG frames on stdout for analysis.
+
+One process rather than two matters at scale: a second process would open a second RTSP
+session per camera, doubling connection count and bandwidth against the customer's
+network, and many cameras cap concurrent sessions at two or three.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from datetime import UTC, datetime
+
+import cv2
+import numpy as np
+from visionpilot_contracts import (
+    REDIS_KEYS,
+    STORAGE_KEYS,
+    STREAMS,
+    Bus,
+    CandidateFrame,
+    TriggerBundle,
+    is_within_schedule,
+)
+
+from .config import settings
+from .motion import MotionGate
+from .ring_buffer import RingBuffer
+from .storage import Storage
+
+log = logging.getLogger(__name__)
+
+# JPEG frame boundaries in the MJPEG stream.
+JPEG_SOI = b"\xff\xd8"
+JPEG_EOI = b"\xff\xd9"
+
+# Cap the reassembly buffer. Without this, a desynchronised stream would grow it
+# without bound and eventually exhaust memory across the whole fleet.
+MAX_BUFFER_BYTES = 12 * 1024 * 1024
+
+
+class SourceWorker:
+    """Owns the ffmpeg process, motion gate, and ring buffer for one camera."""
+
+    def __init__(self, source_id: str, bus: Bus, storage: Storage) -> None:
+        self.source_id = source_id
+        self.bus = bus
+        self.storage = storage
+
+        self.bundle: TriggerBundle | None = None
+        self._process: asyncio.subprocess.Process | None = None
+        self._stop = asyncio.Event()
+        self._failures = 0
+
+        self.ring = RingBuffer(
+            settings.RING_BUFFER_DIR,
+            source_id,
+            settings.RING_BUFFER_SECONDS,
+            settings.SEGMENT_SECONDS,
+        )
+        self.motion = MotionGate(
+            threshold=settings.MOTION_THRESHOLD,
+            pixel_delta=settings.MOTION_PIXEL_DELTA,
+            analysis_width=settings.MOTION_ANALYSIS_WIDTH,
+        )
+
+    # ---------------- lifecycle ----------------
+
+    async def run(self) -> None:
+        """Supervise the capture loop, reconnecting with capped exponential backoff."""
+        self.ring.prepare()
+        try:
+            while not self._stop.is_set():
+                await self.reload_bundle()
+                if self.bundle is None:
+                    # Config not published yet, or source removed. Wait and re-check
+                    # rather than spinning.
+                    await self._sleep_or_stop(5)
+                    continue
+
+                try:
+                    await self._capture_once()
+                    # A clean exit means the stream ended; treat it as a fault so the
+                    # camera is retried rather than silently abandoned.
+                    self._failures += 1
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    self._failures += 1
+                    log.warning(
+                        "source %s capture failed (attempt %d): %s",
+                        self.source_id,
+                        self._failures,
+                        exc,
+                    )
+
+                if self._stop.is_set():
+                    break
+
+                delay = min(
+                    settings.RECONNECT_MAX_SECONDS,
+                    settings.RECONNECT_BASE_SECONDS * (2 ** min(self._failures - 1, 6)),
+                )
+                log.info(
+                    "source %s reconnecting in %.1fs", self.source_id, delay
+                )
+                # The previous view is gone; a stale background would fire a burst of
+                # false candidates on the first frames back.
+                self.motion.reset()
+                await self._sleep_or_stop(delay)
+        finally:
+            await self._terminate_process()
+            self.ring.cleanup()
+
+    async def stop(self) -> None:
+        self._stop.set()
+        await self._terminate_process()
+
+    async def _sleep_or_stop(self, seconds: float) -> None:
+        try:
+            await asyncio.wait_for(self._stop.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            pass
+
+    async def _terminate_process(self) -> None:
+        process = self._process
+        self._process = None
+        if process is None or process.returncode is not None:
+            return
+        process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), timeout=5)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+
+    # ---------------- config ----------------
+
+    async def reload_bundle(self) -> None:
+        raw = await self.bus.client.get(REDIS_KEYS.trigger_bundle(self.source_id))
+        if raw is None:
+            self.bundle = None
+            return
+        try:
+            self.bundle = TriggerBundle.model_validate_json(raw)
+        except Exception as exc:  # noqa: BLE001
+            log.error("source %s has an invalid bundle: %s", self.source_id, exc)
+            self.bundle = None
+
+    # ---------------- capture ----------------
+
+    def _ffmpeg_args(self, bundle: TriggerBundle, sample_fps: float) -> list[str]:
+        scale = f"scale={settings.ANALYSIS_WIDTH}:-2"
+        return [
+            settings.FFMPEG_BINARY,
+            "-hide_banner",
+            "-loglevel", "error",
+            "-rtsp_transport", settings.RTSP_TRANSPORT,
+            # Give up on a dead camera instead of blocking the task forever.
+            "-stimeout", "10000000",  # microseconds
+            "-i", bundle.streamUrl,
+
+            # Output 1: ring buffer, stream-copied.
+            "-map", "0:v",
+            "-an",
+            "-c", "copy",
+            "-f", "segment",
+            "-segment_time", str(settings.SEGMENT_SECONDS),
+            "-segment_format", "mpegts",
+            "-reset_timestamps", "1",
+            # Align cuts to the clock so filename epochs line up with segment content.
+            "-segment_atclocktime", "1",
+            "-strftime", "1",
+            self.ring.segment_pattern(),
+
+            # Output 2: sampled JPEGs for analysis.
+            "-map", "0:v",
+            "-an",
+            "-vf", f"fps={sample_fps},{scale}",
+            "-q:v", str(max(2, min(31, 31 - int(settings.JPEG_QUALITY / 4)))),
+            "-f", "image2pipe",
+            "-vcodec", "mjpeg",
+            "pipe:1",
+        ]
+
+    async def _capture_once(self) -> None:
+        bundle = self.bundle
+        assert bundle is not None
+
+        sample_fps = await self._effective_fps(bundle)
+        args = self._ffmpeg_args(bundle, sample_fps)
+
+        log.info(
+            "source %s starting capture at %.1f fps (%d trigger(s))",
+            self.source_id,
+            sample_fps,
+            len(bundle.triggers),
+        )
+
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        self._process = process
+        self._failures = 0
+
+        housekeeping = asyncio.create_task(self._housekeeping_loop())
+        try:
+            await self._read_frames(process)
+        finally:
+            housekeeping.cancel()
+            with_suppressed = asyncio.gather(housekeeping, return_exceptions=True)
+            await with_suppressed
+
+            if process.returncode not in (0, None):
+                stderr = b""
+                if process.stderr is not None:
+                    stderr = await process.stderr.read()
+                raise RuntimeError(
+                    f"ffmpeg exited {process.returncode}: "
+                    f"{stderr.decode('utf-8', 'replace')[:300]}"
+                )
+            await self._terminate_process()
+
+    async def _read_frames(self, process: asyncio.subprocess.Process) -> None:
+        """Reassemble JPEGs from the MJPEG pipe and evaluate each one."""
+        assert process.stdout is not None
+        buffer = bytearray()
+
+        while not self._stop.is_set():
+            chunk = await process.stdout.read(65536)
+            if not chunk:
+                return  # stream ended
+            buffer.extend(chunk)
+
+            if len(buffer) > MAX_BUFFER_BYTES:
+                log.warning(
+                    "source %s frame buffer overflowed; resynchronising",
+                    self.source_id,
+                )
+                # Drop to the most recent start-of-image marker rather than clearing
+                # blindly, so we resume on a frame boundary.
+                marker = buffer.rfind(JPEG_SOI)
+                del buffer[: marker if marker > 0 else len(buffer)]
+                continue
+
+            while True:
+                start = buffer.find(JPEG_SOI)
+                if start < 0:
+                    break
+                end = buffer.find(JPEG_EOI, start + 2)
+                if end < 0:
+                    # Partial frame; keep the tail and wait for the rest.
+                    if start > 0:
+                        del buffer[:start]
+                    break
+
+                frame_bytes = bytes(buffer[start : end + 2])
+                del buffer[: end + 2]
+                await self._on_frame(frame_bytes)
+
+    async def _on_frame(self, frame_bytes: bytes) -> None:
+        # Capture time is approximated by arrival time. Live RTSP latency is well under
+        # a second, and the ring buffer — not this value — determines clip boundaries,
+        # so the small offset does not affect what a user sees.
+        captured_at_ms = int(time.time() * 1000)
+
+        image = cv2.imdecode(np.frombuffer(frame_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if image is None:
+            return
+
+        passed, score = self.motion.passes(image)
+        if not passed:
+            return
+
+        bundle = self.bundle
+        if bundle is None:
+            return
+
+        # Schedule filtering happens here, before any upload or GPU work: an
+        # out-of-hours trigger should cost nothing at all.
+        now = datetime.fromtimestamp(captured_at_ms / 1000, tz=UTC)
+        trigger_ids = [
+            t.id
+            for t in bundle.triggers
+            if t.enabled and is_within_schedule(t.schedule, now, bundle.timezone)
+        ]
+        if not trigger_ids:
+            return
+
+        height, width = image.shape[:2]
+        frame_key = STORAGE_KEYS.candidate_frame(self.source_id, captured_at_ms)
+
+        try:
+            await self.storage.put_bytes(frame_key, frame_bytes, "image/jpeg")
+        except Exception as exc:  # noqa: BLE001
+            log.error("source %s frame upload failed: %s", self.source_id, exc)
+            return
+
+        await self.bus.publish(
+            STREAMS.CANDIDATES,
+            CandidateFrame(
+                v=1,
+                sourceId=self.source_id,
+                orgId=bundle.orgId,
+                capturedAtMs=captured_at_ms,
+                frameKey=frame_key,
+                frameWidth=width,
+                frameHeight=height,
+                motionScore=round(min(1.0, score), 4),
+                triggerIds=trigger_ids,
+            ),
+        )
+
+    # ---------------- housekeeping ----------------
+
+    async def _effective_fps(self, bundle: TriggerBundle) -> float:
+        """Burst rate while a preset has asked for tighter temporal resolution."""
+        burst = await self.bus.client.get(REDIS_KEYS.burst_mode(self.source_id))
+        return bundle.burstFps if burst else bundle.sampleFps
+
+    async def _housekeeping_loop(self) -> None:
+        """Prune the ring buffer, heartbeat, and react to config or burst changes.
+
+        Restarting ffmpeg is the only way to change the sample rate, since ``fps`` is
+        fixed when the filter graph is built. That is acceptable because burst mode is
+        rare and short-lived, but it is why burst is driven by a TTL key rather than
+        toggled per frame.
+        """
+        current_revision = self.bundle.revision if self.bundle else 0
+        current_fps = await self._effective_fps(self.bundle) if self.bundle else 0.0
+
+        while not self._stop.is_set():
+            await asyncio.sleep(2)
+
+            try:
+                self.ring.prune()
+                await self.bus.client.set(
+                    REDIS_KEYS.source_heartbeat(self.source_id),
+                    str(int(time.time())),
+                    ex=30,
+                )
+
+                await self.reload_bundle()
+                if self.bundle is None:
+                    await self._terminate_process()
+                    return
+
+                if self.bundle.revision != current_revision:
+                    log.info(
+                        "source %s config changed (rev %d -> %d); restarting capture",
+                        self.source_id,
+                        current_revision,
+                        self.bundle.revision,
+                    )
+                    await self._terminate_process()
+                    return
+
+                desired_fps = await self._effective_fps(self.bundle)
+                if abs(desired_fps - current_fps) > 0.01:
+                    log.info(
+                        "source %s sample rate %.1f -> %.1f fps; restarting capture",
+                        self.source_id,
+                        current_fps,
+                        desired_fps,
+                    )
+                    await self._terminate_process()
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                log.warning("source %s housekeeping error: %s", self.source_id, exc)

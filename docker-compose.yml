@@ -1,0 +1,86 @@
+name: visionpilot
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: visionpilot
+      POSTGRES_PASSWORD: visionpilot
+      POSTGRES_DB: visionpilot
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U visionpilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Local stand-in for Cloudflare R2 / S3.
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: visionpilot
+      MINIO_ROOT_PASSWORD: visionpilot
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 visionpilot visionpilot &&
+      mc mb --ignore-existing local/visionpilot-media &&
+      mc anonymous set download local/visionpilot-media &&
+      echo 'bucket ready'
+      "
+
+  # A synthetic RTSP camera so the pipeline is testable with zero hardware.
+  # Serves a looping test pattern at rtsp://localhost:8554/test
+  rtsp-test-source:
+    image: bluenviron/mediamtx:latest-ffmpeg
+    restart: unless-stopped
+    environment:
+      MTX_PROTOCOLS: tcp
+      MTX_PATHS_TEST_RUNONINIT: >-
+        ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=15
+        -f lavfi -i sine
+        -c:v libx264 -preset ultrafast -tune zerolatency -g 30 -pix_fmt yuv420p
+        -c:a aac -f rtsp rtsp://localhost:8554/test
+      MTX_PATHS_TEST_RUNONINITRESTART: "yes"
+    ports:
+      - "8554:8554"
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
