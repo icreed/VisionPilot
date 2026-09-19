@@ -1,0 +1,108 @@
+# VisionPilot task runner.
+#
+# The repo is Python-primary with one Next.js app, so a Makefile is the honest top-level
+# interface. Turborepo was justified when there were five TypeScript packages to build in
+# dependency order; with a single frontend app it was pure overhead.
+
+VENV := .venv
+PY   := $(VENV)/bin/python
+PIP  := $(VENV)/bin/pip
+PYTHON_VERSION ?= python3.11
+
+CORE      := packages/core
+API       := apps/api
+INGEST    := apps/ingest
+INFERENCE := apps/inference
+WEB       := apps/web
+
+.DEFAULT_GOAL := help
+.PHONY: help install install-web install-models infra infra-down db-upgrade db-downgrade \
+        db-revision seed dev-api dev-web dev-ingest dev-inference test test-py test-web \
+        lint fmt typecheck verify clean
+
+help: ## Show this help
+	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
+	  | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+
+# ---------------------------------------------------------------- setup
+
+$(VENV):
+	$(PYTHON_VERSION) -m venv $(VENV)
+
+install: $(VENV) ## Install Python packages (editable) without the heavy ML extras
+	$(PIP) install -q --upgrade pip
+	$(PIP) install -q -e $(CORE) -e $(API) -e $(INGEST) -e $(INFERENCE)
+	$(PIP) install -q "ruff>=0.8" "mypy>=1.13" "pytest>=8.3" "pytest-asyncio>=0.24" \
+	                  "aiosqlite>=0.20" "httpx>=0.27"
+	@echo "Python packages installed. Run 'make install-models' for torch + ultralytics."
+
+install-models: $(VENV) ## Install the inference ML extras (~2GB: torch + ultralytics)
+	$(PIP) install -e "$(INFERENCE)[models]"
+
+install-web: ## Install frontend dependencies
+	pnpm install
+
+# ---------------------------------------------------------------- infrastructure
+
+infra: ## Start Postgres, Redis, MinIO and the synthetic RTSP camera
+	docker compose up -d
+
+infra-down: ## Stop infrastructure
+	docker compose down
+
+# ---------------------------------------------------------------- database
+
+db-upgrade: ## Apply migrations
+	cd $(API) && ../../$(VENV)/bin/alembic upgrade head
+
+db-downgrade: ## Roll back one migration
+	cd $(API) && ../../$(VENV)/bin/alembic downgrade -1
+
+db-revision: ## Autogenerate a migration: make db-revision m="add widget table"
+	cd $(API) && ../../$(VENV)/bin/alembic revision --autogenerate -m "$(m)"
+
+seed: ## Seed a demo tenant, triggers, and model bindings
+	$(PY) -m app.seed --chdir $(API)
+
+# ---------------------------------------------------------------- development
+
+dev-api: ## Run the API with reload (also runs consumers and sweeps)
+	cd $(API) && ../../$(VENV)/bin/python -m app.main
+
+dev-web: ## Run the Next.js dev server
+	pnpm --filter @visionpilot/web dev
+
+dev-ingest: ## Run the ingest worker (needs ffmpeg on PATH)
+	$(VENV)/bin/visionpilot-ingest
+
+dev-inference: ## Run the inference worker (needs the models extra)
+	$(VENV)/bin/visionpilot-inference
+
+# ---------------------------------------------------------------- quality
+
+test: test-py ## Run all tests
+
+test-py: ## Run the Python suites
+	$(PY) -m pytest $(CORE) $(API) $(INGEST) $(INFERENCE) -q
+
+test-web: ## Typecheck and build the frontend
+	pnpm --filter @visionpilot/web typecheck
+	pnpm --filter @visionpilot/web build
+
+lint: ## Lint Python
+	$(VENV)/bin/ruff check $(CORE) $(API) $(INGEST) $(INFERENCE)
+
+fmt: ## Format Python
+	$(VENV)/bin/ruff format $(CORE) $(API) $(INGEST) $(INFERENCE)
+	$(VENV)/bin/ruff check --fix $(CORE) $(API) $(INGEST) $(INFERENCE)
+
+typecheck: ## Type-check Python
+	$(VENV)/bin/mypy $(CORE)/visionpilot_core $(API)/app
+
+verify: lint test-py test-web ## Everything CI should run
+	@echo "all checks passed"
+
+clean: ## Remove caches and build output
+	find . -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+	find . -name '*.egg-info' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+	rm -rf .pytest_cache .ruff_cache .mypy_cache $(WEB)/.next

@@ -19,7 +19,7 @@ import re
 from typing import Any
 
 import httpx
-from visionpilot_contracts import VlmVerdict
+from visionpilot_core import VlmVerdict
 
 from ..config import settings
 from .base import ProviderError
@@ -77,9 +77,7 @@ class AnthropicVlm:
     def __init__(self, model_ref: str) -> None:
         self.model_ref = model_ref
 
-    async def judge(
-        self, frame_jpeg: bytes, prompt: str, params: dict[str, Any]
-    ) -> VlmVerdict:
+    async def judge(self, frame_jpeg: bytes, prompt: str, params: dict[str, Any]) -> VlmVerdict:
         if not settings.ANTHROPIC_API_KEY:
             raise ProviderError("ANTHROPIC_API_KEY is not configured")
 
@@ -132,9 +130,7 @@ class OpenAiVlm:
     def __init__(self, model_ref: str) -> None:
         self.model_ref = model_ref
 
-    async def judge(
-        self, frame_jpeg: bytes, prompt: str, params: dict[str, Any]
-    ) -> VlmVerdict:
+    async def judge(self, frame_jpeg: bytes, prompt: str, params: dict[str, Any]) -> VlmVerdict:
         if not settings.OPENAI_API_KEY:
             raise ProviderError("OPENAI_API_KEY is not configured")
 
@@ -186,9 +182,7 @@ class GoogleVlm:
     def __init__(self, model_ref: str) -> None:
         self.model_ref = model_ref
 
-    async def judge(
-        self, frame_jpeg: bytes, prompt: str, params: dict[str, Any]
-    ) -> VlmVerdict:
+    async def judge(self, frame_jpeg: bytes, prompt: str, params: dict[str, Any]) -> VlmVerdict:
         if not settings.GOOGLE_API_KEY:
             raise ProviderError("GOOGLE_API_KEY is not configured")
 

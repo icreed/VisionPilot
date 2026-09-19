@@ -1,0 +1,104 @@
+"""Settings, validated at import.
+
+Fail fast and loudly: a missing CREDENTIAL_ENCRYPTION_KEY discovered when the first camera is
+added is far worse than a refusal to start.
+"""
+
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+from typing import Annotated, Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+HEX_64 = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=("../../.env", ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    ENVIRONMENT: Literal["development", "test", "production"] = "development"
+    LOG_LEVEL: str = "info"
+    API_PORT: int = 4000
+
+    # ---------------- data stores ----------------
+    DATABASE_URL: str = "postgresql+asyncpg://visionpilot:visionpilot@localhost:5432/visionpilot"
+    REDIS_URL: str = "redis://localhost:6379"
+    DB_POOL_SIZE: int = 10
+    DB_MAX_OVERFLOW: int = 5
+    DB_ECHO: bool = False
+
+    # ---------------- auth ----------------
+    JWT_SECRET: str = Field(min_length=32)
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ACCESS_TTL_SECONDS: int = 900  # 15 minutes
+    JWT_REFRESH_TTL_SECONDS: int = 2_592_000  # 30 days
+
+    #: AES-256-GCM key for camera credentials. Rotating it makes every stored stream URL
+    #: undecryptable, so it is effectively permanent once cameras exist.
+    CREDENTIAL_ENCRYPTION_KEY: str
+
+    # ---------------- object storage ----------------
+    S3_ENDPOINT: str = "http://localhost:9000"
+    S3_REGION: str = "auto"
+    S3_BUCKET: str = "visionpilot-media"
+    S3_ACCESS_KEY_ID: str = "visionpilot"
+    S3_SECRET_ACCESS_KEY: str = "visionpilot"
+
+    # ---------------- notifications ----------------
+    #: Dry run by default so a misconfigured deploy cannot spam real people.
+    NOTIFICATIONS_DRY_RUN: bool = True
+    RESEND_API_KEY: str = ""
+    ALERT_FROM_EMAIL: str = ""
+    TWILIO_ACCOUNT_SID: str = ""
+    TWILIO_AUTH_TOKEN: str = ""
+    TWILIO_FROM_NUMBER: str = ""
+
+    # ---------------- pipeline ----------------
+    CLIP_PRE_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0
+    CLIP_POST_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0
+
+    #: Set false on a replica that should serve HTTP only. Lets the stream consumers and cron
+    #: sweeps be scaled separately from the API once traffic justifies it.
+    RUN_BACKGROUND_WORKERS: bool = True
+
+    # ---------------- web ----------------
+    WEB_BASE_URL: str = "http://localhost:3000"
+    CORS_ORIGINS: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+
+    @field_validator("CREDENTIAL_ENCRYPTION_KEY")
+    @classmethod
+    def _validate_encryption_key(cls, value: str) -> str:
+        if not HEX_64.match(value):
+            raise ValueError(
+                "must be 64 hex characters — generate with: "
+                'python -c "import secrets; print(secrets.token_hex(32))"'
+            )
+        return value
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def _require_async_driver(cls, value: str) -> str:
+        """Catch the sync-driver mistake at boot.
+
+        A plain ``postgresql://`` URL fails deep inside the first query with an opaque
+        greenlet error, which is a miserable thing to debug.
+        """
+        if value.startswith("postgresql://"):
+            return value.replace("postgresql://", "postgresql+asyncpg://", 1)
+        return value
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT == "production"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()  # type: ignore[call-arg]

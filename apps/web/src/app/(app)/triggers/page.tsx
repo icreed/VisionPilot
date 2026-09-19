@@ -160,7 +160,7 @@ export default function TriggersPage() {
                     />
                   )}
                   <span className="text-xs text-slate-400">
-                    {trigger._count?.events ?? 0} events
+                    {trigger.eventCount ?? 0} events
                   </span>
                 </div>
               </div>

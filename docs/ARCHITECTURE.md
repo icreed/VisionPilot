@@ -13,11 +13,13 @@ that fire on a positive match.
 | Camera hardware | None shipped. Existing RTSP/ONVIF only | Meets installed base where it already is |
 | Inference location | 100% cloud | Fastest path to MVP; no appliance logistics |
 | Target scale | 100–1,000 concurrent cameras | Sizes the cascade + GPU fleet |
-| Monorepo | Turborepo + pnpm | Consistent with existing MyIDx tooling |
-| Control plane | NestJS | Same as MyIDx; strong DI for the two registries |
+| Monorepo | Makefile + pnpm (frontend only) | Turborepo earned its place with five TS packages; with one it was overhead |
+| Control plane | **FastAPI** | One language with the workers; see §Where the logic lives |
 | Web | Next.js 15 App Router, one app, RBAC route groups | One deploy for user + admin in MVP |
+| Realtime | `python-socketio` | Wire-compatible with the existing `socket.io-client` |
 | Inference | Python workers (Ultralytics + hosted VLMs) | ML ecosystem is Python |
-| Database | PostgreSQL via Prisma | Same as MyIDx |
+| ORM | SQLAlchemy 2.0 async + Alembic | Mature async Python ORM; replaced Prisma with the API |
+| Database | PostgreSQL | Same as MyIDx |
 | Queue / bus | Redis Streams (consumer groups) | One dependency serves TS + Python |
 | Media storage | S3-compatible — **Cloudflare R2** in prod | Zero egress fees; video egress would dominate an S3 bill |
 | Control plane hosting | Railway | Existing footprint |
@@ -101,7 +103,7 @@ artifact, not a new pipeline — it terminates at the same Redis stream contract
 │   ModelRouter resolves preset → ModelBinding                      │
 │   publishes vp:events                                             │
 ├───────────────────────────────────────────────────────────────────┤
-│ apps/api (NestJS)                                                 │
+│ apps/api (FastAPI)                                                 │
 │   auth · sources · zones · triggers · events · admin bindings     │
 │   EventConsumer → cooldown/dedup → ActionOrchestrator             │
 │   WebSocket gateway for live feed                                 │
@@ -126,24 +128,33 @@ Plus one cached key, `vp:bundle:{sourceId}`, holding a `TriggerBundle`: the stre
 URL, sampling rates, and every enabled trigger with its zones, schedule, and
 **precomputed inference plan**.
 
-Contracts are declared once in `packages/shared/src/pipeline.ts` and mirrored in each
-worker's `contracts.py`. Both sides validate on read.
+Contracts are declared once in `packages/core/visionpilot_core/contracts.py` and
+imported by every producer and consumer. Both sides validate on read, so a rolling
+deploy surfaces a mismatch as one clear validation error rather than silent data loss.
 
 ### Where the logic lives
 
-The language split is a deliberate seam, not an accident of tooling:
+Everything shared lives in `packages/core`, imported directly by the API and by both
+workers. A detection rule therefore exists exactly once and cannot drift from itself.
 
-- **TypeScript owns preset logic.** `buildInferencePlan` decides which stages run;
-  `interpret` reads raw output and decides matched / confidence / summary. Both live
-  in `packages/presets`, and the plan is precomputed into the cached bundle by the
-  API.
-- **Python owns model execution only.** A worker receives a plan, resolves each
-  capability to a `ModelBinding`, runs the model, applies the plan's declarative
-  gates for early exit, and returns raw boxes / keypoints / verdict.
+- **`core.presets`** — `build_plan` decides which stages run; `interpret` reads raw
+  stage output and decides matched / confidence / summary.
+- **`core.actions`** — what happens on a match, and at which consequence tier.
+- **`core.contracts`** — the Redis Streams payloads, as plain Pydantic models.
 
-So a new preset is one TypeScript file and *zero* Python changes. The alternative —
-implementing rules in Python, where the models are — would mean two implementations
-of every detection rule, drifting apart the first time a threshold is tuned.
+A new preset is one module appended to `PRESET_LIST`. No API change, no frontend
+change, no worker change.
+
+#### Why this was harder before
+
+The first cut had a TypeScript API. Keeping rules in one place meant computing plans
+in TypeScript and shipping them to Python across a wire contract, with Pydantic models
+mirroring Zod schemas and a 494-line suite whose sole job was catching drift between
+them — roughly 1,500 lines of pure overhead.
+
+Moving the API to FastAPI deleted all of it. The plan is *still* precomputed into the
+cached bundle, but now for the honest reason: at 1,000 cameras and 3fps, workers should
+not issue thousands of config reads per second for data that changes a few times a day.
 
 ---
 
@@ -161,29 +172,31 @@ clip quality is the most visible part of the product.
 
 Extensibility lives in two registries. Adding capability means adding one file.
 
-### DetectorPreset (`packages/presets`)
+### DetectorPreset (`core.presets`)
 
-```ts
-interface DetectorPreset<C> {
-  id: string;                  // 'loitering'
-  label: string;               // user-facing
-  capability: Capability;      // which model class can serve it
-  supportsContext: boolean;    // does "Add Context" apply?
-  configSchema: ZodType<C>;    // zones, dwell, threshold, schedule
-  buildInferencePlan(cfg, context): InferencePlan;
-  interpret(raw, cfg): PresetVerdict;
-}
+```python
+class DetectorPreset(ABC):
+    id: ClassVar[str]  # 'loitering' — persisted, never renamed
+    label: ClassVar[str]  # user-facing
+    capability: ClassVar[Capability]  # which model class can serve it
+    supports_context: ClassVar[bool]  # does "Add Context" apply?
+    zone_requirement: ClassVar[ZoneRequirement]
+    config_model: ClassVar[type[BaseModel]]  # the UI form is generated from this
+
+    def build_plan(self, config, context_prompt) -> InferencePlan: ...
+    async def interpret(self, ctx: PresetContext) -> PresetVerdict: ...
 ```
 
-### ActionHandler (`packages/actions`)
+### ActionHandler (`core.actions`)
 
-```ts
-interface ActionHandler<C> {
-  type: string;                        // 'email' | 'sms' | 'relay'
-  tier: 'NOTIFY' | 'PHYSICAL' | 'HIGH_CONSEQUENCE';
-  configSchema: ZodType<C>;            // recipients[], device, channel
-  execute(ctx: ActionContext, cfg: C): Promise<ActionResult>;
-}
+```python
+class ActionHandler(ABC):
+    type: ClassVar[ActionType]  # EMAIL | SMS | RELAY | ...
+    tier: ClassVar[ActionTier]  # NOTIFY | PHYSICAL | HIGH_CONSEQUENCE
+    config_model: ClassVar[type[BaseModel]]
+
+    def resolve_targets(self, config) -> list[str]: ...
+    async def execute(self, ctx, config, target, *, dry_run) -> ActionResult: ...
 ```
 
 The web trigger builder renders each action's config form **from `configSchema`**, so a
@@ -249,7 +262,7 @@ compliance.
 
 ## 9. Data model
 
-`packages/db/prisma/schema.prisma`. Shape:
+`apps/api/app/models.py`, migrated with Alembic. Shape:
 
 ```
 Organization ─┬─ User (role, platformRole)
@@ -267,6 +280,11 @@ ModelBinding   (global, platform-admin only)
 
 Camera credentials are encrypted at rest with AES-256-GCM
 (`CREDENTIAL_ENCRYPTION_KEY`) and never returned by the API.
+
+Enums are stored as VARCHAR with a CHECK constraint rather than as Postgres enum
+types: adding a value to a native enum cannot run inside a transaction alongside
+other DDL, which makes routine migrations awkward for a product that will keep
+gaining action types and statuses.
 
 ---
 
@@ -289,6 +307,8 @@ real customer footage exists:
   refresh token in an httpOnly cookie, plus short-lived tickets for the WebSocket
   handshake. Contained to `apps/web/src/lib/api.ts` and a few route handlers.
 - **`_candidates/` lifecycle rule.** Ingest uploads every motion-gated frame under this
-  prefix, but only frames promoted to an `Event` get an `expiresAt` and are seen by the
-  retention reaper. Without a ~1 day object-lifecycle rule on the prefix, the unpromoted
-  majority accumulates indefinitely — a cost problem and a retention-compliance one.
+  prefix, but only frames promoted to an `Event` get an `expires_at` and are seen by the
+  retention reaper. `docker compose` sets a 1-day rule locally; production buckets need the
+  equivalent or the unpromoted majority accumulates indefinitely.
+- **Postgres-backed test runs.** The suites use SQLite, which matches the schema shape but
+  not JSONB behaviour, the CHECK constraints, or concurrent-transaction semantics.

@@ -17,12 +17,12 @@ import os
 import signal
 import sys
 
-from visionpilot_contracts import (
-    CONSUMER_GROUPS,
-    REDIS_KEYS,
-    STREAMS,
+from visionpilot_core import (
     Bus,
+    ConsumerGroups,
+    RedisKeys,
     SourceControl,
+    Streams,
 )
 
 from .clip_worker import ClipWorker
@@ -73,9 +73,7 @@ class IngestSupervisor:
     async def reconcile(self) -> None:
         """Bring running tasks in line with the active source set."""
         try:
-            active: set[str] = set(
-                await self.bus.client.smembers(REDIS_KEYS.ACTIVE_SOURCES)
-            )
+            active: set[str] = set(await self.bus.client.smembers(RedisKeys.ACTIVE_SOURCES))
         except Exception as exc:  # noqa: BLE001
             log.error("could not read active sources: %s", exc)
             return
@@ -104,9 +102,7 @@ class IngestSupervisor:
         worker = SourceWorker(source_id, self.bus, self.storage)
         self.workers[source_id] = worker
         self.owned.add(source_id)
-        self.tasks[source_id] = asyncio.create_task(
-            worker.run(), name=f"source:{source_id}"
-        )
+        self.tasks[source_id] = asyncio.create_task(worker.run(), name=f"source:{source_id}")
 
     async def _stop_source(self, source_id: str) -> None:
         log.info("releasing source %s", source_id)
@@ -124,30 +120,28 @@ class IngestSupervisor:
 
     async def _control_loop(self) -> None:
         """React to configuration changes without waiting for the reconcile tick."""
-        await self.bus.ensure_group(
-            STREAMS.SOURCE_CONTROL, CONSUMER_GROUPS.INGEST_CONTROL
-        )
+        await self.bus.ensure_group(Streams.SOURCE_CONTROL, ConsumerGroups.INGEST_CONTROL)
         consumer = f"ingest-ctl-{REPLICA_INDEX}"
 
         while not self._stop.is_set():
             try:
                 messages = await self.bus.read_group(
-                    STREAMS.SOURCE_CONTROL,
-                    CONSUMER_GROUPS.INGEST_CONTROL,
+                    Streams.SOURCE_CONTROL,
+                    ConsumerGroups.INGEST_CONTROL,
                     consumer,
                     count=32,
                     block_ms=5000,
                 )
                 for message_id, fields in messages:
                     try:
-                        control = SourceControl.model_validate(self.bus.decode(fields))
+                        control = SourceControl.model_validate(fields)
                         await self._apply_control(control)
                     except Exception as exc:  # noqa: BLE001
                         log.error("bad source-control message %s: %s", message_id, exc)
                     finally:
                         await self.bus.ack(
-                            STREAMS.SOURCE_CONTROL,
-                            CONSUMER_GROUPS.INGEST_CONTROL,
+                            Streams.SOURCE_CONTROL,
+                            ConsumerGroups.INGEST_CONTROL,
                             message_id,
                         )
             except asyncio.CancelledError:
@@ -157,19 +151,19 @@ class IngestSupervisor:
                 await asyncio.sleep(2)
 
     async def _apply_control(self, control: SourceControl) -> None:
-        if not self._should_own(control.sourceId):
+        if not self._should_own(control.source_id):
             return
 
         if control.action == "REMOVE":
-            if control.sourceId in self.tasks:
-                await self._stop_source(control.sourceId)
+            if control.source_id in self.tasks:
+                await self._stop_source(control.source_id)
             return
 
         # UPSERT / RELOAD_TRIGGERS: the worker's housekeeping loop notices the bundle
         # revision change and restarts capture itself, so there is nothing to do beyond
         # adopting a camera we do not yet run.
-        if control.sourceId not in self.tasks:
-            await self._start_source(control.sourceId)
+        if control.source_id not in self.tasks:
+            await self._start_source(control.source_id)
 
     # ---------------- run ----------------
 
@@ -178,7 +172,7 @@ class IngestSupervisor:
             await self.reconcile()
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=15)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
 
     async def run(self) -> None:

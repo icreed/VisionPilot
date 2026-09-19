@@ -1,5 +1,8 @@
 name: visionpilot
 
+# Infrastructure for local development. The API and workers run on the host via the Makefile, so
+# code changes do not need a rebuild — see `make dev-api`, `make dev-ingest`, `make dev-inference`.
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -32,7 +35,7 @@ services:
       timeout: 5s
       retries: 10
 
-  # Local stand-in for Cloudflare R2 / S3.
+  # Local stand-in for Cloudflare R2.
   minio:
     image: minio/minio:latest
     restart: unless-stopped
@@ -61,10 +64,11 @@ services:
       mc alias set local http://minio:9000 visionpilot visionpilot &&
       mc mb --ignore-existing local/visionpilot-media &&
       mc anonymous set download local/visionpilot-media &&
+      mc ilm rule add --expire-days 1 local/visionpilot-media --prefix '_candidates/' || true &&
       echo 'bucket ready'
       "
 
-  # A synthetic RTSP camera so the pipeline is testable with zero hardware.
+  # A synthetic RTSP camera, so the pipeline is exercisable with zero hardware.
   # Serves a looping test pattern at rtsp://localhost:8554/test
   rtsp-test-source:
     image: bluenviron/mediamtx:latest-ffmpeg

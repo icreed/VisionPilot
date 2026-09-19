@@ -21,7 +21,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-from visionpilot_contracts import (
+from visionpilot_core import (
+    Capability,
     Detection,
     Pose,
     Stage1Request,
@@ -76,15 +77,9 @@ class Cascade:
         started = time.perf_counter()
         outcome = CascadeOutcome(publish=False)
 
-        stage1 = next(
-            (s for s in trigger.plan.stages if isinstance(s, Stage1Request)), None
-        )
-        stage2 = next(
-            (s for s in trigger.plan.stages if isinstance(s, Stage2Request)), None
-        )
-        stage3 = next(
-            (s for s in trigger.plan.stages if isinstance(s, Stage3Request)), None
-        )
+        stage1 = next((s for s in trigger.plan.stages if isinstance(s, Stage1Request)), None)
+        stage2 = next((s for s in trigger.plan.stages if isinstance(s, Stage2Request)), None)
+        stage3 = next((s for s in trigger.plan.stages if isinstance(s, Stage3Request)), None)
 
         # ---------------- Stage 1 ----------------
         if stage1 is not None:
@@ -154,15 +149,15 @@ class Cascade:
                 [
                     d
                     for d in precomputed
-                    if d.label.lower() in wanted and d.confidence >= request.minConfidence
+                    if d.label.lower() in wanted and d.confidence >= request.min_confidence
                 ],
                 precomputed_binding,
             )
 
         try:
-            resolved = self.router.resolve("OBJECT_DETECTION", trigger.presetId)
+            resolved = self.router.resolve(Capability.OBJECT_DETECTION, trigger.preset_id)
             batches = await resolved.instance.detect(
-                [frame], request.classes, request.minConfidence, resolved.params
+                [frame], request.classes, request.min_confidence, resolved.params
             )
             return (batches[0] if batches else []), resolved.binding_id
         except ProviderError as exc:
@@ -179,14 +174,14 @@ class Cascade:
     ) -> tuple[list[Pose], str | None]:
         if precomputed is not None:
             return (
-                [p for p in precomputed if p.confidence >= request.minConfidence],
+                [p for p in precomputed if p.confidence >= request.min_confidence],
                 precomputed_binding,
             )
 
         try:
-            resolved = self.router.resolve("POSE_ESTIMATION", trigger.presetId)
+            resolved = self.router.resolve(Capability.POSE_ESTIMATION, trigger.preset_id)
             batches = await resolved.instance.estimate(
-                [frame], request.minConfidence, resolved.params
+                [frame], request.min_confidence, resolved.params
             )
             return (batches[0] if batches else []), resolved.binding_id
         except ProviderError as exc:
@@ -205,7 +200,7 @@ class Cascade:
         evaluates it. Without the gate, a pedestrian on the pavement outside a monitored
         driveway would buy a VLM call on every sampled frame, all day.
         """
-        if request.requireZoneOverlap is None:
+        if request.require_zone_overlap is None:
             return True
         if not trigger.zones:
             return True  # nothing to gate against
@@ -216,7 +211,7 @@ class Cascade:
             return False
 
         for box in boxes:
-            if overlaps_any_zone(box, trigger.zones, request.requireZoneOverlap):
+            if overlaps_any_zone(box, trigger.zones, request.require_zone_overlap):
                 return True
 
         log.debug(
@@ -232,14 +227,12 @@ class Cascade:
         request: Stage3Request,
     ) -> tuple[VlmVerdict | None, str | None, str | None]:
         try:
-            resolved = self.router.resolve("VISION_LANGUAGE", trigger.presetId)
+            resolved = self.router.resolve(Capability.VISION_LANGUAGE, trigger.preset_id)
         except ProviderError as exc:
             return None, None, f"Stage 3 unavailable: {exc}"
 
         try:
-            verdict = await resolved.instance.judge(
-                frame_jpeg, request.prompt, resolved.params
-            )
+            verdict = await resolved.instance.judge(frame_jpeg, request.prompt, resolved.params)
             return verdict, resolved.binding_id, None
         except ProviderError as exc:
             log.warning("stage 3 failed for trigger %s: %s", trigger.id, exc)
@@ -257,12 +250,7 @@ def union_stage1_request(triggers: list[TriggerBundleEntry]) -> Stage1Request | 
     *lowest* confidence floor yields a superset that every trigger can then filter down
     from — which is what ``_stage1`` does with ``precomputed``.
     """
-    requests = [
-        s
-        for t in triggers
-        for s in t.plan.stages
-        if isinstance(s, Stage1Request)
-    ]
+    requests = [s for t in triggers for s in t.plan.stages if isinstance(s, Stage1Request)]
     if not requests:
         return None
 
@@ -274,33 +262,26 @@ def union_stage1_request(triggers: list[TriggerBundleEntry]) -> Stage1Request | 
 
     return Stage1Request(
         stage="STAGE_1_DETECT",
-        capability="OBJECT_DETECTION",
+        capability=Capability.OBJECT_DETECTION,
         classes=classes,
-        minConfidence=min(r.minConfidence for r in requests),
+        min_confidence=min(r.min_confidence for r in requests),
     )
 
 
 def union_stage2_request(triggers: list[TriggerBundleEntry]) -> Stage2Request | None:
     """Same idea as ``union_stage1_request``, for pose estimation."""
-    requests = [
-        s
-        for t in triggers
-        for s in t.plan.stages
-        if isinstance(s, Stage2Request)
-    ]
+    requests = [s for t in triggers for s in t.plan.stages if isinstance(s, Stage2Request)]
     if not requests:
         return None
     return Stage2Request(
         stage="STAGE_2_SPECIALIST",
-        capability="POSE_ESTIMATION",
-        minConfidence=min(r.minConfidence for r in requests),
+        capability=Capability.POSE_ESTIMATION,
+        min_confidence=min(r.min_confidence for r in requests),
     )
 
 
 def needs_pose(triggers: list[TriggerBundleEntry]) -> bool:
-    return any(
-        isinstance(s, Stage2Request) for t in triggers for s in t.plan.stages
-    )
+    return any(isinstance(s, Stage2Request) for t in triggers for s in t.plan.stages)
 
 
 def params_for(resolved_params: dict[str, Any], key: str, default: Any) -> Any:

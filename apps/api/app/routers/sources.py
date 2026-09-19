@@ -1,0 +1,402 @@
+"""Camera sources and their zones."""
+
+from __future__ import annotations
+
+import logging
+
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.orm import selectinload
+from visionpilot_core.constants import Streams
+from visionpilot_core.contracts import SourceControl
+from visionpilot_core.crypto import encrypt_secret, redact_stream_url
+from visionpilot_core.enums import SourceStatus
+from visionpilot_core.presets import get_preset
+
+from ..config import get_settings
+from ..deps import AdminDep, ClientIpDep, CurrentUserDep, SessionDep, require_member
+from ..models import CameraSource, Organization, Trigger, Zone
+from ..schemas import (
+    OkResponse,
+    SourceCreate,
+    SourceDetailOut,
+    SourceOut,
+    SourceUpdate,
+    TriggerSummaryOut,
+    ZoneCreate,
+    ZoneOut,
+    ZoneUpdate,
+)
+from ..services import audit
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(
+    prefix="/sources",
+    tags=["sources"],
+    dependencies=[Depends(require_member)],
+)
+
+
+def _zone_out(zone: Zone) -> ZoneOut:
+    return ZoneOut(
+        id=zone.id,
+        source_id=zone.source_id,
+        name=zone.name,
+        color=zone.color,
+        polygon=list(zone.polygon or []),
+    )
+
+
+def _source_out(source: CameraSource, trigger_count: int = 0) -> SourceOut:
+    """Build the response.
+
+    ``encrypted_url`` is never read here — the decrypted stream URL only ever travels to the
+    ingest workers, through the Redis bundle.
+    """
+    return SourceOut(
+        id=source.id,
+        name=source.name,
+        location=source.location,
+        kind=source.kind,
+        status=source.status,
+        redacted_url=source.redacted_url,
+        width=source.width,
+        height=source.height,
+        sample_fps=source.sample_fps,
+        burst_fps=source.burst_fps,
+        timezone=source.timezone,
+        last_frame_at=source.last_frame_at,
+        last_error_text=source.last_error_text,
+        created_at=source.created_at,
+        zones=[_zone_out(z) for z in source.zones],
+        trigger_count=trigger_count,
+    )
+
+
+async def _load_owned(session: SessionDep, user: CurrentUserDep, source_id: str) -> CameraSource:
+    """Fetch a source scoped to the caller's org.
+
+    The org filter is part of the query, never a check afterwards — that is what makes it
+    impossible to forget on a later code path.
+    """
+    source = (
+        await session.execute(
+            sa.select(CameraSource)
+            .where(CameraSource.id == source_id, CameraSource.org_id == user.org_id)
+            .options(selectinload(CameraSource.zones))
+        )
+    ).scalar_one_or_none()
+    if source is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Camera source not found")
+    return source
+
+
+async def _notify_ingest(request: Request, action: str, source_id: str, org_id: str) -> None:
+    """Nudge the workers so a change applies without waiting for the reconcile tick.
+
+    Failure is logged, not raised: the workers also reconcile on a timer, so a lost nudge
+    delays a change rather than losing it, and it is not worth failing the user's request.
+    """
+    bus = getattr(request.app.state, "bus", None)
+    if bus is None:
+        return
+    try:
+        await bus.publish(
+            Streams.SOURCE_CONTROL,
+            SourceControl(action=action, source_id=source_id, org_id=org_id),  # type: ignore[arg-type]
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("could not notify ingest about %s on %s: %s", action, source_id, exc)
+
+
+# ---------------------------------------------------------------- sources
+
+
+@router.get("", response_model=list[SourceOut])
+async def list_sources(session: SessionDep, user: CurrentUserDep) -> list[SourceOut]:
+    rows = (
+        await session.execute(
+            sa.select(CameraSource, sa.func.count(Trigger.id))
+            .outerjoin(Trigger, Trigger.source_id == CameraSource.id)
+            .where(CameraSource.org_id == user.org_id)
+            .options(selectinload(CameraSource.zones))
+            .group_by(CameraSource.id)
+            .order_by(CameraSource.created_at.desc())
+        )
+    ).all()
+    return [_source_out(source, count) for source, count in rows]
+
+
+@router.get("/{source_id}", response_model=SourceDetailOut)
+async def get_source(source_id: str, session: SessionDep, user: CurrentUserDep) -> SourceDetailOut:
+    source = await _load_owned(session, user, source_id)
+    triggers = (
+        (
+            await session.execute(
+                sa.select(Trigger)
+                .where(Trigger.source_id == source_id)
+                .order_by(Trigger.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    base = _source_out(source, len(triggers))
+    return SourceDetailOut(
+        **base.model_dump(by_alias=False),
+        triggers=[
+            TriggerSummaryOut(id=t.id, name=t.name, preset_id=t.preset_id, enabled=t.enabled)
+            for t in triggers
+        ],
+    )
+
+
+@router.post("", response_model=SourceOut, status_code=status.HTTP_201_CREATED)
+async def create_source(
+    body: SourceCreate,
+    request: Request,
+    session: SessionDep,
+    user: AdminDep,
+    ip: ClientIpDep,
+) -> SourceOut:
+    """Adding a camera has cost and privacy implications, so it is not a MEMBER action."""
+    org = (
+        await session.execute(sa.select(Organization).where(Organization.id == user.org_id))
+    ).scalar_one()
+
+    current = (
+        await session.execute(
+            sa.select(sa.func.count(CameraSource.id)).where(CameraSource.org_id == user.org_id)
+        )
+    ).scalar_one()
+
+    if current >= org.max_cameras:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(f"Camera limit reached ({org.max_cameras}). Contact support to raise it."),
+        )
+
+    settings = get_settings()
+    source = CameraSource(
+        org_id=user.org_id,
+        name=body.name,
+        location=body.location,
+        kind=body.kind,
+        status=SourceStatus.PENDING,
+        encrypted_url=encrypt_secret(body.stream_url, settings.CREDENTIAL_ENCRYPTION_KEY),
+        redacted_url=redact_stream_url(body.stream_url),
+        timezone=body.timezone,
+        sample_fps=body.sample_fps,
+        burst_fps=body.burst_fps,
+    )
+    session.add(source)
+    await session.flush()
+
+    await audit.record(
+        session,
+        action="source.created",
+        target_type="camera_source",
+        target_id=source.id,
+        org_id=user.org_id,
+        actor_id=user.id,
+        # Redacted form only — an audit log must never become the place a password leaks.
+        metadata={"name": body.name, "kind": body.kind.value, "url": source.redacted_url},
+        ip=ip,
+    )
+    await session.commit()
+    await session.refresh(source, ["zones"])
+
+    await _notify_ingest(request, "UPSERT", source.id, user.org_id)
+    return _source_out(source)
+
+
+@router.patch("/{source_id}", response_model=SourceOut)
+async def update_source(
+    source_id: str,
+    body: SourceUpdate,
+    request: Request,
+    session: SessionDep,
+    user: AdminDep,
+    ip: ClientIpDep,
+) -> SourceOut:
+    source = await _load_owned(session, user, source_id)
+    changed: list[str] = []
+
+    for field in ("name", "location", "timezone", "sample_fps", "burst_fps"):
+        value = getattr(body, field)
+        if value is not None:
+            setattr(source, field, value)
+            changed.append(field)
+
+    if body.stream_url is not None:
+        settings = get_settings()
+        source.encrypted_url = encrypt_secret(body.stream_url, settings.CREDENTIAL_ENCRYPTION_KEY)
+        source.redacted_url = redact_stream_url(body.stream_url)
+        # Credentials changed, so previous failures are no longer meaningful.
+        source.status = SourceStatus.PENDING
+        source.failure_count = 0
+        source.last_error_text = None
+        changed.append("stream_url")
+
+    if body.enabled is not None:
+        source.status = SourceStatus.PENDING if body.enabled else SourceStatus.DISABLED
+        changed.append("enabled")
+
+    await audit.record(
+        session,
+        action="source.updated",
+        target_type="camera_source",
+        target_id=source.id,
+        org_id=user.org_id,
+        actor_id=user.id,
+        metadata={"fields": changed},
+        ip=ip,
+    )
+    await session.commit()
+    await session.refresh(source, ["zones"])
+
+    await _notify_ingest(request, "UPSERT", source.id, user.org_id)
+    return _source_out(source)
+
+
+@router.delete("/{source_id}", response_model=OkResponse)
+async def delete_source(
+    source_id: str,
+    request: Request,
+    session: SessionDep,
+    user: AdminDep,
+    ip: ClientIpDep,
+) -> OkResponse:
+    source = await _load_owned(session, user, source_id)
+
+    # Triggers, zones, and events cascade. Media objects are left to the retention reaper
+    # rather than deleted inline — a source with months of clips would time out the request.
+    await session.delete(source)
+
+    await audit.record(
+        session,
+        action="source.deleted",
+        target_type="camera_source",
+        target_id=source_id,
+        org_id=user.org_id,
+        actor_id=user.id,
+        ip=ip,
+    )
+    await session.commit()
+
+    await _notify_ingest(request, "REMOVE", source_id, user.org_id)
+    return OkResponse()
+
+
+# ---------------------------------------------------------------- zones
+
+
+@router.post("/{source_id}/zones", response_model=ZoneOut, status_code=status.HTTP_201_CREATED)
+async def create_zone(
+    source_id: str,
+    body: ZoneCreate,
+    request: Request,
+    session: SessionDep,
+    user: AdminDep,
+) -> ZoneOut:
+    await _load_owned(session, user, source_id)
+
+    zone = Zone(
+        source_id=source_id,
+        name=body.name,
+        polygon=[p.model_dump() for p in body.polygon],
+        color=body.color,
+    )
+    session.add(zone)
+    await session.flush()
+
+    await audit.record(
+        session,
+        action="zone.created",
+        target_type="zone",
+        target_id=zone.id,
+        org_id=user.org_id,
+        actor_id=user.id,
+        metadata={"sourceId": source_id, "name": body.name},
+    )
+    await session.commit()
+
+    await _notify_ingest(request, "RELOAD_TRIGGERS", source_id, user.org_id)
+    return _zone_out(zone)
+
+
+@router.patch("/{source_id}/zones/{zone_id}", response_model=ZoneOut)
+async def update_zone(
+    source_id: str,
+    zone_id: str,
+    body: ZoneUpdate,
+    request: Request,
+    session: SessionDep,
+    user: AdminDep,
+) -> ZoneOut:
+    await _load_owned(session, user, source_id)
+
+    zone = (
+        await session.execute(
+            sa.select(Zone).where(Zone.id == zone_id, Zone.source_id == source_id)
+        )
+    ).scalar_one_or_none()
+    if zone is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Zone not found")
+
+    if body.name is not None:
+        zone.name = body.name
+    if body.color is not None:
+        zone.color = body.color
+    if body.polygon is not None:
+        zone.polygon = [p.model_dump() for p in body.polygon]
+
+    await session.commit()
+    await _notify_ingest(request, "RELOAD_TRIGGERS", source_id, user.org_id)
+    return _zone_out(zone)
+
+
+@router.delete("/{source_id}/zones/{zone_id}", response_model=OkResponse)
+async def delete_zone(
+    source_id: str,
+    zone_id: str,
+    request: Request,
+    session: SessionDep,
+    user: AdminDep,
+) -> OkResponse:
+    await _load_owned(session, user, source_id)
+
+    zone = (
+        await session.execute(
+            sa.select(Zone)
+            .where(Zone.id == zone_id, Zone.source_id == source_id)
+            .options(selectinload(Zone.triggers))
+        )
+    ).scalar_one_or_none()
+    if zone is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Zone not found")
+
+    # Deleting a zone out from under a trigger that requires one would silently convert it to
+    # whole-frame evaluation — a surprising and far noisier rule.
+    if zone.triggers:
+        blocking = [
+            t.name
+            for t in zone.triggers
+            if (preset := get_preset(t.preset_id)) is None
+            or preset.zone_requirement.value != "UNUSED"
+        ]
+        if blocking:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"This zone is used by {len(blocking)} trigger(s): "
+                    f"{', '.join(blocking[:3])}. Detach it there first."
+                ),
+            )
+
+    await session.delete(zone)
+    await session.commit()
+    await _notify_ingest(request, "RELOAD_TRIGGERS", source_id, user.org_id)
+    return OkResponse()

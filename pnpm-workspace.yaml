@@ -1,4 +1,4 @@
+# Only the frontend is a Node package now. The API and both workers are Python and are
+# installed with pip/uv; see the Makefile.
 packages:
-  - "apps/api"
   - "apps/web"
-  - "packages/*"

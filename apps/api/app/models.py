@@ -1,0 +1,716 @@
+"""SQLAlchemy models.
+
+Conventions, each load-bearing:
+
+- Every tenant-owned row carries ``org_id`` and is indexed on it. Tenant scoping goes in the
+  WHERE clause of every query, never as a check after the fetch, so it cannot be forgotten
+  on a later code path.
+- Enums are stored as VARCHAR with a CHECK constraint (``native_enum=False``) rather than as
+  Postgres enum types. Adding a value to a native enum cannot run inside a transaction with
+  other DDL, which makes routine migrations awkward for a product that will keep gaining
+  action types and statuses.
+- JSON columns use JSONB on Postgres and plain JSON elsewhere, so the test suite can run on
+  SQLite without a container.
+- Camera credentials are encrypted at rest and never selected into an API response.
+"""
+
+from __future__ import annotations
+
+import secrets
+from datetime import datetime
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    mapped_column,
+    relationship,
+)
+from visionpilot_core.enums import (
+    ActionTier,
+    ActionType,
+    Capability,
+    DeliveryStatus,
+    DeviceStatus,
+    DeviceTransport,
+    EventStatus,
+    FeedbackVerdict,
+    MediaKind,
+    MediaStatus,
+    ModelProvider,
+    PipelineStage,
+    PlatformRole,
+    SourceKind,
+    SourceStatus,
+    UserRole,
+)
+
+
+def make_id(prefix: str) -> str:
+    """Prefixed, collision-resistant identifier.
+
+    The prefix costs nothing and pays for itself the first time a support ticket quotes an
+    id — ``evt_9f2a…`` is immediately recognisable as an event, where a bare UUID is not.
+    80 bits of entropy from ``token_hex(10)``.
+    """
+    return f"{prefix}_{secrets.token_hex(10)}"
+
+
+def _id_column(prefix: str) -> Mapped[str]:
+    return mapped_column(
+        sa.String(32),
+        primary_key=True,
+        default=lambda: make_id(prefix),
+    )
+
+
+def _enum(enum_cls: type, name: str) -> sa.Enum:
+    return sa.Enum(
+        enum_cls,
+        name=name,
+        native_enum=False,
+        # Store the value, not the Python member name. They coincide today, but relying on
+        # that would break silently the moment someone renames a member.
+        values_callable=lambda e: [m.value for m in e],
+        length=32,
+    )
+
+
+#: JSONB where available; plain JSON keeps SQLite-backed tests working.
+JSON_TYPE = sa.JSON().with_variant(JSONB, "postgresql")
+
+
+def _now() -> datetime:
+    from datetime import UTC
+
+    return datetime.now(UTC)
+
+
+class Base(DeclarativeBase):
+    type_annotation_map = {dict[str, Any]: JSON_TYPE, list[Any]: JSON_TYPE}
+
+
+class TimestampMixin:
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, onupdate=_now, nullable=False
+    )
+
+
+# ============================================================ tenancy & identity
+
+
+class Organization(Base, TimestampMixin):
+    __tablename__ = "organizations"
+
+    id: Mapped[str] = _id_column("org")
+    name: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    slug: Mapped[str] = mapped_column(sa.String(80), unique=True, nullable=False)
+
+    # Retention is a tenant-level compliance control: a tenant promising 30-day retention
+    # must actually stop holding video on day 31.
+    media_retention_days: Mapped[int] = mapped_column(default=30, nullable=False)
+    event_retention_days: Mapped[int] = mapped_column(default=365, nullable=False)
+
+    #: Soft cap so one runaway tenant cannot consume the whole GPU fleet.
+    max_cameras: Mapped[int] = mapped_column(default=10, nullable=False)
+    timezone: Mapped[str] = mapped_column(sa.String(64), default="UTC", nullable=False)
+
+    users: Mapped[list[User]] = relationship(back_populates="org", cascade="all, delete-orphan")
+    sources: Mapped[list[CameraSource]] = relationship(
+        back_populates="org", cascade="all, delete-orphan"
+    )
+    triggers: Mapped[list[Trigger]] = relationship(
+        back_populates="org", cascade="all, delete-orphan"
+    )
+    events: Mapped[list[Event]] = relationship(back_populates="org", cascade="all, delete-orphan")
+    devices: Mapped[list[Device]] = relationship(back_populates="org", cascade="all, delete-orphan")
+    api_keys: Mapped[list[ApiKey]] = relationship(
+        back_populates="org", cascade="all, delete-orphan"
+    )
+
+
+class User(Base, TimestampMixin):
+    __tablename__ = "users"
+    __table_args__ = (sa.Index("ix_users_org", "org_id"),)
+
+    id: Mapped[str] = _id_column("usr")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    email: Mapped[str] = mapped_column(sa.String(320), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(sa.String(128), nullable=False)
+    name: Mapped[str | None] = mapped_column(sa.String(200))
+
+    role: Mapped[UserRole] = mapped_column(
+        _enum(UserRole, "user_role"), default=UserRole.MEMBER, nullable=False
+    )
+    #: Platform-staff capability, deliberately separate so a tenant ADMIN can never reach
+    #: model bindings.
+    platform_role: Mapped[PlatformRole] = mapped_column(
+        _enum(PlatformRole, "platform_role"),
+        default=PlatformRole.NONE,
+        nullable=False,
+    )
+
+    phone_e164: Mapped[str | None] = mapped_column(sa.String(20))
+    is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
+    last_login_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    org: Mapped[Organization] = relationship(back_populates="users")
+    refresh_tokens: Mapped[list[RefreshToken]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    feedback: Mapped[list[Feedback]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class RefreshToken(Base):
+    """Opaque rotating refresh tokens, stored hashed.
+
+    Not JWTs: refresh tokens need server-side revocation, which a stateless signed token
+    cannot give us. Rotated on every use, so a stolen token is single-use and its reuse is
+    detectable.
+    """
+
+    __tablename__ = "refresh_tokens"
+    __table_args__ = (sa.Index("ix_refresh_tokens_user", "user_id"),)
+
+    id: Mapped[str] = _id_column("rft")
+    user_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(sa.String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    user_agent: Mapped[str | None] = mapped_column(sa.String(400))
+    ip: Mapped[str | None] = mapped_column(sa.String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+    user: Mapped[User] = relationship(back_populates="refresh_tokens")
+
+
+class ApiKey(Base):
+    """Bearer credential used by on-premise connectors to register and stream."""
+
+    __tablename__ = "api_keys"
+    __table_args__ = (sa.Index("ix_api_keys_org", "org_id"),)
+
+    id: Mapped[str] = _id_column("key")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    key_hash: Mapped[str] = mapped_column(sa.String(64), unique=True, nullable=False)
+    #: Shown in the UI so a key can be identified without revealing it.
+    key_prefix: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+    org: Mapped[Organization] = relationship(back_populates="api_keys")
+
+
+# ============================================================ camera sources
+
+#: Triggers reference zones many-to-many. A plain association table is enough — there is no
+#: per-link data worth modelling.
+trigger_zones = sa.Table(
+    "trigger_zones",
+    Base.metadata,
+    sa.Column(
+        "trigger_id",
+        sa.ForeignKey("triggers.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    sa.Column("zone_id", sa.ForeignKey("zones.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
+class CameraSource(Base, TimestampMixin):
+    __tablename__ = "camera_sources"
+    __table_args__ = (
+        sa.Index("ix_camera_sources_org", "org_id"),
+        sa.Index("ix_camera_sources_status", "status"),
+    )
+
+    id: Mapped[str] = _id_column("src")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    location: Mapped[str | None] = mapped_column(sa.String(200))
+    kind: Mapped[SourceKind] = mapped_column(
+        _enum(SourceKind, "source_kind"), default=SourceKind.RTSP_DIRECT, nullable=False
+    )
+    status: Mapped[SourceStatus] = mapped_column(
+        _enum(SourceStatus, "source_status"),
+        default=SourceStatus.PENDING,
+        nullable=False,
+    )
+
+    #: AES-256-GCM payload holding the full RTSP URL including any inline credentials.
+    #: Never serialised into an API response.
+    encrypted_url: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    #: Safe-to-display form with userinfo stripped.
+    redacted_url: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+
+    # Discovered on first successful connect.
+    width: Mapped[int | None]
+    height: Mapped[int | None]
+    source_fps: Mapped[float | None]
+    codec: Mapped[str | None] = mapped_column(sa.String(32))
+
+    # Per-source overrides of the global sampling defaults.
+    sample_fps: Mapped[float] = mapped_column(default=3.0, nullable=False)
+    burst_fps: Mapped[float] = mapped_column(default=10.0, nullable=False)
+
+    timezone: Mapped[str] = mapped_column(sa.String(64), default="UTC", nullable=False)
+    last_frame_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    last_error_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    last_error_text: Mapped[str | None] = mapped_column(sa.String(500))
+    #: Consecutive connect failures; drives backoff and the OFFLINE transition.
+    failure_count: Mapped[int] = mapped_column(default=0, nullable=False)
+
+    org: Mapped[Organization] = relationship(back_populates="sources")
+    zones: Mapped[list[Zone]] = relationship(back_populates="source", cascade="all, delete-orphan")
+    triggers: Mapped[list[Trigger]] = relationship(
+        back_populates="source", cascade="all, delete-orphan"
+    )
+    events: Mapped[list[Event]] = relationship(
+        back_populates="source", cascade="all, delete-orphan"
+    )
+
+
+class Zone(Base, TimestampMixin):
+    """Polygon region within a source's frame.
+
+    Coordinates are normalised 0..1, so a zone survives someone swapping the camera for a
+    higher-resolution one — pixel coordinates would silently point at the wrong part of the
+    scene.
+    """
+
+    __tablename__ = "zones"
+    __table_args__ = (sa.Index("ix_zones_source", "source_id"),)
+
+    id: Mapped[str] = _id_column("zone")
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    #: ``[{"x": 0.12, "y": 0.44}, ...]`` — minimum 3 points, enforced in the API schema.
+    polygon: Mapped[list[Any]] = mapped_column(JSON_TYPE, nullable=False)
+    color: Mapped[str] = mapped_column(sa.String(9), default="#2563eb", nullable=False)
+
+    source: Mapped[CameraSource] = relationship(back_populates="zones")
+    triggers: Mapped[list[Trigger]] = relationship(secondary=trigger_zones, back_populates="zones")
+
+
+# ============================================================ triggers
+
+
+class Trigger(Base, TimestampMixin):
+    __tablename__ = "triggers"
+    __table_args__ = (
+        sa.Index("ix_triggers_org", "org_id"),
+        sa.Index("ix_triggers_source_enabled", "source_id", "enabled"),
+    )
+
+    id: Mapped[str] = _id_column("trg")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+
+    #: Registry key from ``visionpilot_core.presets``. Never renamed once shipped.
+    preset_id: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+
+    #: The "Add Context" box. Capped in the API schema because it is interpolated into a
+    #: vision-language prompt. Ignored when the bound preset has supports_context = False.
+    context_prompt: Mapped[str | None] = mapped_column(sa.Text)
+
+    #: Preset-specific settings, validated against the preset's config model.
+    config: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+    #: Minimum confidence to promote a candidate to CONFIRMED.
+    confidence_threshold: Mapped[float] = mapped_column(default=0.6, nullable=False)
+
+    #: Suppression window after a confirmed event. The single most important defence
+    #: against alert storms — without it one loiterer generates hundreds of messages.
+    cooldown_seconds: Mapped[int] = mapped_column(default=180, nullable=False)
+
+    #: Active window. Null means always active.
+    schedule: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE)
+
+    org: Mapped[Organization] = relationship(back_populates="triggers")
+    source: Mapped[CameraSource] = relationship(back_populates="triggers")
+    zones: Mapped[list[Zone]] = relationship(secondary=trigger_zones, back_populates="triggers")
+    actions: Mapped[list[TriggerAction]] = relationship(
+        back_populates="trigger",
+        cascade="all, delete-orphan",
+        order_by="TriggerAction.position",
+    )
+    events: Mapped[list[Event]] = relationship(
+        back_populates="trigger", cascade="all, delete-orphan"
+    )
+
+
+class TriggerAction(Base, TimestampMixin):
+    __tablename__ = "trigger_actions"
+    __table_args__ = (sa.Index("ix_trigger_actions_trigger_pos", "trigger_id", "position"),)
+
+    id: Mapped[str] = _id_column("act")
+    trigger_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("triggers.id", ondelete="CASCADE"), nullable=False
+    )
+    type: Mapped[ActionType] = mapped_column(_enum(ActionType, "action_type"), nullable=False)
+    #: Mirrors the handler's tier. Copied from the handler at write time, never accepted
+    #: from a request — otherwise a client could downgrade a lock action to NOTIFY and skip
+    #: human confirmation.
+    tier: Mapped[ActionTier] = mapped_column(
+        _enum(ActionTier, "action_tier"), default=ActionTier.NOTIFY, nullable=False
+    )
+    enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+    #: Execution order within the trigger; lower runs first, and escalation walks upward.
+    position: Mapped[int] = mapped_column(default=0, nullable=False)
+
+    config: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+    include_thumbnail: Mapped[bool] = mapped_column(default=True, nullable=False)
+    include_clip: Mapped[bool] = mapped_column(default=False, nullable=False)
+
+    #: Escalate to the next action if nobody acknowledges within N seconds. Null disables.
+    escalate_after_seconds: Mapped[int | None]
+
+    trigger: Mapped[Trigger] = relationship(back_populates="actions")
+    deliveries: Mapped[list[ActionDelivery]] = relationship(
+        back_populates="trigger_action", cascade="all, delete-orphan"
+    )
+
+
+# ============================================================ events
+
+
+class Event(Base, TimestampMixin):
+    __tablename__ = "events"
+    __table_args__ = (
+        # Collapses a burst of frames of the same occurrence into one row. The unique
+        # constraint is what makes the event consumer safe to run at-least-once.
+        sa.UniqueConstraint("trigger_id", "dedup_key", name="uq_events_trigger_dedup"),
+        sa.Index("ix_events_org_detected", "org_id", "detected_at"),
+        sa.Index("ix_events_source_detected", "source_id", "detected_at"),
+        sa.Index("ix_events_status", "status"),
+    )
+
+    id: Mapped[str] = _id_column("evt")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    trigger_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("triggers.id", ondelete="CASCADE"), nullable=False
+    )
+
+    status: Mapped[EventStatus] = mapped_column(
+        _enum(EventStatus, "event_status"), default=EventStatus.CANDIDATE, nullable=False
+    )
+    #: Deepest stage this event reached — the cascade audit trail.
+    stage: Mapped[PipelineStage] = mapped_column(
+        _enum(PipelineStage, "pipeline_stage"),
+        default=PipelineStage.STAGE_0_MOTION,
+        nullable=False,
+    )
+
+    confidence: Mapped[float] = mapped_column(nullable=False)
+    #: One-line user-facing description from the preset's interpret(). Must never name the
+    #: underlying model.
+    summary: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+
+    #: When the frame was captured, not when we processed it. Drives clip extraction.
+    captured_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    detected_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+    #: Per-stage raw output plus preset evidence. Kept for debugging, threshold tuning, and
+    #: as the future fine-tuning corpus.
+    detections: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+    #: Which binding produced the decisive verdict. Lets us measure model quality per preset
+    #: and justify a rollback.
+    model_binding_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("model_bindings.id", ondelete="SET NULL")
+    )
+
+    dedup_key: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+
+    org: Mapped[Organization] = relationship(back_populates="events")
+    source: Mapped[CameraSource] = relationship(back_populates="events")
+    trigger: Mapped[Trigger] = relationship(back_populates="events")
+    model_binding: Mapped[ModelBinding | None] = relationship(back_populates="events")
+    media: Mapped[list[EventMedia]] = relationship(
+        back_populates="event", cascade="all, delete-orphan"
+    )
+    deliveries: Mapped[list[ActionDelivery]] = relationship(
+        back_populates="event", cascade="all, delete-orphan"
+    )
+    feedback: Mapped[list[Feedback]] = relationship(
+        back_populates="event", cascade="all, delete-orphan"
+    )
+
+
+class EventMedia(Base, TimestampMixin):
+    __tablename__ = "event_media"
+    __table_args__ = (
+        sa.Index("ix_event_media_event_kind", "event_id", "kind"),
+        # The retention reaper scans on this, hourly, across every tenant.
+        sa.Index("ix_event_media_expires", "expires_at"),
+    )
+
+    id: Mapped[str] = _id_column("med")
+    event_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("events.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[MediaKind] = mapped_column(_enum(MediaKind, "media_kind"), nullable=False)
+    status: Mapped[MediaStatus] = mapped_column(
+        _enum(MediaStatus, "media_status"), default=MediaStatus.PENDING, nullable=False
+    )
+
+    #: Object key in S3/R2. Served to clients only via a short-lived signed URL.
+    storage_key: Mapped[str | None] = mapped_column(sa.String(500))
+    mime_type: Mapped[str | None] = mapped_column(sa.String(64))
+    size_bytes: Mapped[int | None]
+    width: Mapped[int | None]
+    height: Mapped[int | None]
+    duration_ms: Mapped[int | None]
+
+    #: The reaper deletes the object once past this instant.
+    expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    fail_reason: Mapped[str | None] = mapped_column(sa.String(300))
+
+    event: Mapped[Event] = relationship(back_populates="media")
+
+
+# ============================================================ action delivery
+
+
+class ActionDelivery(Base, TimestampMixin):
+    """One row per (event, action, target).
+
+    Fan-out to five phone numbers creates five rows, so a partial failure is visible rather
+    than hidden behind one aggregate status — and each is independently retryable.
+    """
+
+    __tablename__ = "action_deliveries"
+    __table_args__ = (
+        sa.Index("ix_action_deliveries_event", "event_id"),
+        # The retry sweep runs every 30 seconds against exactly this predicate.
+        sa.Index("ix_action_deliveries_due", "status", "next_attempt_at"),
+    )
+
+    id: Mapped[str] = _id_column("dlv")
+    event_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("events.id", ondelete="CASCADE"), nullable=False
+    )
+    trigger_action_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("trigger_actions.id", ondelete="CASCADE"), nullable=False
+    )
+
+    status: Mapped[DeliveryStatus] = mapped_column(
+        _enum(DeliveryStatus, "delivery_status"),
+        default=DeliveryStatus.PENDING,
+        nullable=False,
+    )
+    #: Resolved destination: email address, E.164 number, device id, URL.
+    target: Mapped[str] = mapped_column(sa.String(320), nullable=False)
+
+    #: hash(event, action, target). Unique, so a retry or a duplicated queue message can
+    #: never produce a second 3am phone call.
+    idempotency_key: Mapped[str] = mapped_column(sa.String(64), unique=True, nullable=False)
+
+    attempts: Mapped[int] = mapped_column(default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(default=4, nullable=False)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    provider_message_id: Mapped[str | None] = mapped_column(sa.String(200))
+    error: Mapped[str | None] = mapped_column(sa.String(500))
+
+    sent_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    delivered_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    acked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    #: Populated only for HIGH_CONSEQUENCE actions. For a physical action there must always
+    #: be a named person accountable.
+    confirmed_by_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="SET NULL")
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    event: Mapped[Event] = relationship(back_populates="deliveries")
+    trigger_action: Mapped[TriggerAction] = relationship(back_populates="deliveries")
+    confirmed_by: Mapped[User | None] = relationship()
+
+
+# ============================================================ model routing
+
+
+class ModelBinding(Base, TimestampMixin):
+    """Maps a preset's required capability onto a concrete model.
+
+    This indirection is what keeps model names off every user-facing surface, and what makes
+    promoting a fine-tuned checkpoint a config change rather than a deploy.
+    """
+
+    __tablename__ = "model_bindings"
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "preset_id", "capability", "version", name="uq_model_bindings_scope_version"
+        ),
+        sa.Index("ix_model_bindings_capability_active", "capability", "is_active"),
+    )
+
+    id: Mapped[str] = _id_column("mbd")
+    #: Null means the default binding for this capability, used when a preset has no
+    #: specific override.
+    preset_id: Mapped[str | None] = mapped_column(sa.String(64))
+    capability: Mapped[Capability] = mapped_column(_enum(Capability, "capability"), nullable=False)
+
+    provider: Mapped[ModelProvider] = mapped_column(
+        _enum(ModelProvider, "model_provider"), nullable=False
+    )
+    #: Weights file, hosted model id, or fine-tuned checkpoint reference.
+    model_ref: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    params: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+    is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
+    version: Mapped[int] = mapped_column(default=1, nullable=False)
+    notes: Mapped[str | None] = mapped_column(sa.String(1000))
+
+    events: Mapped[list[Event]] = relationship(back_populates="model_binding")
+
+
+# ============================================================ feedback & audit
+
+
+class Feedback(Base):
+    """The training corpus.
+
+    Every correction here is a labelled example for per-preset fine-tuning. Captured from day
+    one because clips age out with retention — a verdict not recorded now can never be
+    recovered.
+    """
+
+    __tablename__ = "feedback"
+    __table_args__ = (
+        sa.UniqueConstraint("event_id", "user_id", name="uq_feedback_event_user"),
+        sa.Index("ix_feedback_verdict", "verdict"),
+    )
+
+    id: Mapped[str] = _id_column("fbk")
+    event_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("events.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    verdict: Mapped[FeedbackVerdict] = mapped_column(
+        _enum(FeedbackVerdict, "feedback_verdict"), nullable=False
+    )
+    note: Mapped[str | None] = mapped_column(sa.String(1000))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+    event: Mapped[Event] = relationship(back_populates="feedback")
+    user: Mapped[User] = relationship(back_populates="feedback")
+
+
+class AuditLog(Base):
+    """Append-only.
+
+    Required evidence for two things: who authorised a HIGH_CONSEQUENCE action, and a tenant
+    demonstrating recording-consent compliance. There is deliberately no update or delete
+    path in the service layer.
+    """
+
+    __tablename__ = "audit_logs"
+    __table_args__ = (
+        sa.Index("ix_audit_logs_org_created", "org_id", "created_at"),
+        sa.Index("ix_audit_logs_target", "target_type", "target_id"),
+    )
+
+    id: Mapped[str] = _id_column("aud")
+    org_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="SET NULL")
+    )
+    actor_id: Mapped[str | None] = mapped_column(sa.ForeignKey("users.id", ondelete="SET NULL"))
+
+    #: Dotted verb, e.g. "trigger.updated", "action.confirmed".
+    action: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    target_type: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    target_id: Mapped[str | None] = mapped_column(sa.String(64))
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSON_TYPE, default=dict, nullable=False
+    )
+
+    ip: Mapped[str | None] = mapped_column(sa.String(64))
+    user_agent: Mapped[str | None] = mapped_column(sa.String(400))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+# ============================================================ hardware (phase 2)
+
+
+class Device(Base, TimestampMixin):
+    """IoT targets. Modelled now so RELAY actions can reference them when built."""
+
+    __tablename__ = "devices"
+    __table_args__ = (sa.Index("ix_devices_org", "org_id"),)
+
+    id: Mapped[str] = _id_column("dev")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    transport: Mapped[DeviceTransport] = mapped_column(
+        _enum(DeviceTransport, "device_transport"), nullable=False
+    )
+    status: Mapped[DeviceStatus] = mapped_column(
+        _enum(DeviceStatus, "device_status"),
+        default=DeviceStatus.UNPROVISIONED,
+        nullable=False,
+    )
+
+    #: MQTT topic, HTTP endpoint, or BLE characteristic.
+    address: Mapped[str] = mapped_column(sa.String(300), nullable=False)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+    #: The state the device must assume on loss of connectivity or power. Fail-safe is
+    #: mandatory for PHYSICAL and HIGH_CONSEQUENCE actions — a lock must fail UNLOCKED so
+    #: fire egress is never gated on an ML inference or a network link.
+    fail_safe_state: Mapped[bool] = mapped_column(default=False, nullable=False)
+
+    #: True for anything hard to reverse. Forces human confirmation regardless of how the
+    #: action itself was configured.
+    requires_confirmation: Mapped[bool] = mapped_column(default=True, nullable=False)
+
+    last_seen_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    org: Mapped[Organization] = relationship(back_populates="devices")

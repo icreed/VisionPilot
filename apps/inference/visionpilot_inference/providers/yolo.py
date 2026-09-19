@@ -13,7 +13,7 @@ import logging
 from typing import Any
 
 import numpy as np
-from visionpilot_contracts import Box, Detection, Keypoint, Pose
+from visionpilot_core import Box, Detection, Keypoint, Pose
 
 from ..config import settings
 from .base import ProviderError
@@ -163,7 +163,7 @@ class YoloObjectDetector(_UltralyticsBase):
                             x2=x2 / width,
                             y2=y2 / height,
                         ),
-                        trackId=track_id,
+                        track_id=track_id,
                     )
                 )
             output.append(detections)
@@ -250,7 +250,7 @@ class YoloPoseEstimator(_UltralyticsBase):
                         ),
                         confidence=float(box.conf[0].item()),
                         keypoints=points,
-                        trackId=None,
+                        track_id=None,
                     )
                 )
             output.append(poses)

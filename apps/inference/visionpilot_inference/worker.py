@@ -22,14 +22,15 @@ import uuid
 
 import cv2
 import numpy as np
-from visionpilot_contracts import (
-    CONSUMER_GROUPS,
-    REDIS_KEYS,
-    STREAMS,
+from visionpilot_core import (
     BindingIds,
     Bus,
     CandidateFrame,
+    Capability,
+    ConsumerGroups,
     InferenceResult,
+    RedisKeys,
+    Streams,
     TriggerBundle,
     TriggerBundleEntry,
 )
@@ -82,7 +83,7 @@ class InferenceWorker:
     # ---------------- lifecycle ----------------
 
     async def run(self) -> None:
-        await self.bus.ensure_group(STREAMS.CANDIDATES, CONSUMER_GROUPS.INFERENCE)
+        await self.bus.ensure_group(Streams.CANDIDATES, ConsumerGroups.INFERENCE)
         await self.router.refresh()
         log.info("inference worker started as %s", self.consumer)
 
@@ -123,8 +124,8 @@ class InferenceWorker:
 
     async def _tick(self) -> None:
         messages = await self.bus.read_group(
-            STREAMS.CANDIDATES,
-            CONSUMER_GROUPS.INFERENCE,
+            Streams.CANDIDATES,
+            ConsumerGroups.INFERENCE,
             self.consumer,
             count=settings.INFERENCE_BATCH_SIZE,
             block_ms=max(50, settings.BATCH_WINDOW_MS),
@@ -135,15 +136,11 @@ class InferenceWorker:
         candidates: list[tuple[str, CandidateFrame]] = []
         for message_id, fields in messages:
             try:
-                candidates.append(
-                    (message_id, CandidateFrame.model_validate(self.bus.decode(fields)))
-                )
+                candidates.append((message_id, CandidateFrame.model_validate(fields)))
             except Exception as exc:  # noqa: BLE001
                 # Malformed: log and ACK, or it blocks the group forever.
                 log.error("dropping malformed candidate %s: %s", message_id, exc)
-                await self.bus.ack(
-                    STREAMS.CANDIDATES, CONSUMER_GROUPS.INFERENCE, message_id
-                )
+                await self.bus.ack(Streams.CANDIDATES, ConsumerGroups.INFERENCE, message_id)
 
         if not candidates:
             return
@@ -157,43 +154,39 @@ class InferenceWorker:
             # next one is 300ms away — so retrying a failed frame is worth less than the
             # risk of wedging the consumer group on a persistent fault.
             for message_id, _ in candidates:
-                await self.bus.ack(
-                    STREAMS.CANDIDATES, CONSUMER_GROUPS.INFERENCE, message_id
-                )
+                await self.bus.ack(Streams.CANDIDATES, ConsumerGroups.INFERENCE, message_id)
 
     async def _build_jobs(self, candidates: list[CandidateFrame]) -> list[_Job]:
         """Load bundles, fetch frames concurrently, decode."""
         for candidate in candidates:
-            if candidate.sourceId not in self._bundles:
-                await self._load_bundle(candidate.sourceId)
+            if candidate.source_id not in self._bundles:
+                await self._load_bundle(candidate.source_id)
 
         async def fetch(candidate: CandidateFrame) -> _Job | None:
-            bundle = self._bundles.get(candidate.sourceId)
+            bundle = self._bundles.get(candidate.source_id)
             if bundle is None:
                 return None
 
-            wanted = set(candidate.triggerIds)
+            wanted = set(candidate.trigger_ids)
             triggers = [t for t in bundle.triggers if t.id in wanted and t.enabled]
             if not triggers:
                 # Config changed between publish and consume; the frame is now moot.
                 return None
 
             try:
-                jpeg = await self.storage.get_bytes(candidate.frameKey)
+                jpeg = await self.storage.get_bytes(candidate.frame_key)
             except Exception as exc:  # noqa: BLE001
-                log.warning("could not fetch frame %s: %s", candidate.frameKey, exc)
+                log.warning("could not fetch frame %s: %s", candidate.frame_key, exc)
                 return None
 
             frame = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
             if frame is None:
-                log.warning("frame %s did not decode", candidate.frameKey)
+                log.warning("frame %s did not decode", candidate.frame_key)
                 return None
 
             return _Job(candidate, frame, jpeg, triggers, bundle)
 
-        results = await asyncio.gather(
-            *(fetch(c) for c in candidates), return_exceptions=True
-        )
+        results = await asyncio.gather(*(fetch(c) for c in candidates), return_exceptions=True)
 
         jobs: list[_Job] = []
         for result in results:
@@ -204,7 +197,7 @@ class InferenceWorker:
         return jobs
 
     async def _load_bundle(self, source_id: str) -> None:
-        raw = await self.bus.client.get(REDIS_KEYS.trigger_bundle(source_id))
+        raw = await self.bus.client.get(RedisKeys.trigger_bundle(source_id))
         if raw is None:
             return
         try:
@@ -222,28 +215,24 @@ class InferenceWorker:
 
         detect_jobs = [j for j in jobs if union_stage1_request(j.triggers) is not None]
         if detect_jobs:
-            union = union_stage1_request(
-                [t for j in detect_jobs for t in j.triggers]
-            )
+            union = union_stage1_request([t for j in detect_jobs for t in j.triggers])
             assert union is not None
             try:
                 # All triggers in a batch share the capability, so any preset id resolves
                 # the same default binding; a preset-specific override still applies
                 # because per-trigger Stage 1 falls back to its own resolve() path.
                 resolved = self.router.resolve(
-                    "OBJECT_DETECTION", detect_jobs[0].triggers[0].presetId
+                    Capability.OBJECT_DETECTION, detect_jobs[0].triggers[0].preset_id
                 )
                 batched = await resolved.instance.detect(
                     [j.frame for j in detect_jobs],
                     union.classes,
-                    union.minConfidence,
+                    union.min_confidence,
                     resolved.params,
                 )
                 detect_binding = resolved.binding_id
                 for index, job in enumerate(detect_jobs):
-                    detections_by_job[id(job)] = (
-                        batched[index] if index < len(batched) else []
-                    )
+                    detections_by_job[id(job)] = batched[index] if index < len(batched) else []
             except ProviderError as exc:
                 log.error("batched stage 1 failed: %s", exc)
 
@@ -263,10 +252,10 @@ class InferenceWorker:
             assert union2 is not None
             try:
                 resolved = self.router.resolve(
-                    "POSE_ESTIMATION", pose_jobs[0].triggers[0].presetId
+                    Capability.POSE_ESTIMATION, pose_jobs[0].triggers[0].preset_id
                 )
                 batched_poses = await resolved.instance.estimate(
-                    [j.frame for j in pose_jobs], union2.minConfidence, resolved.params
+                    [j.frame for j in pose_jobs], union2.min_confidence, resolved.params
                 )
                 pose_binding = resolved.binding_id
                 for index, job in enumerate(pose_jobs):
@@ -294,33 +283,30 @@ class InferenceWorker:
                     continue
 
                 await self.bus.publish(
-                    STREAMS.EVENTS,
+                    Streams.EVENTS,
                     InferenceResult(
-                        v=1,
-                        orgId=job.candidate.orgId,
-                        sourceId=job.candidate.sourceId,
+                        org_id=job.candidate.org_id,
+                        source_id=job.candidate.source_id,
                         triggerId=trigger.id,
-                        capturedAtMs=job.candidate.capturedAtMs,
-                        deepestStage=outcome.deepest_stage,  # type: ignore[arg-type]
-                        frameKey=job.candidate.frameKey,
-                        frameWidth=job.candidate.frameWidth,
-                        frameHeight=job.candidate.frameHeight,
-                        motionScore=job.candidate.motionScore,
+                        captured_at_ms=job.candidate.captured_at_ms,
+                        deepest_stage=outcome.deepest_stage,  # type: ignore[arg-type]
+                        frame_key=job.candidate.frame_key,
+                        frame_width=job.candidate.frame_width,
+                        frame_height=job.candidate.frame_height,
+                        motion_score=job.candidate.motion_score,
                         detections=outcome.detections,
                         poses=outcome.poses,
                         vlm=outcome.vlm,
-                        bindingIds=BindingIds(
-                            OBJECT_DETECTION=outcome.binding_ids.get("OBJECT_DETECTION"),
-                            POSE_ESTIMATION=outcome.binding_ids.get("POSE_ESTIMATION"),
-                            VISION_LANGUAGE=outcome.binding_ids.get("VISION_LANGUAGE"),
+                        binding_ids=BindingIds(
+                            object_detection=outcome.binding_ids.get("OBJECT_DETECTION"),
+                            pose_estimation=outcome.binding_ids.get("POSE_ESTIMATION"),
+                            vision_language=outcome.binding_ids.get("VISION_LANGUAGE"),
                         ),
-                        latencyMs=round(outcome.latency_ms, 2),
+                        latency_ms=round(outcome.latency_ms, 2),
                         errors=outcome.errors or None,
                     ),
                 )
                 published += 1
 
         if published:
-            log.info(
-                "batch of %d frame(s) -> %d result(s) published", len(jobs), published
-            )
+            log.info("batch of %d frame(s) -> %d result(s) published", len(jobs), published)

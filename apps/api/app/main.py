@@ -1,0 +1,218 @@
+"""Application entrypoint and wiring."""
+
+from __future__ import annotations
+
+import logging
+import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+from fastapi import FastAPI, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from visionpilot_core import Bus
+
+from .config import get_settings
+from .db import dispose_engine
+from .realtime import Realtime
+from .routers import admin, auth, catalog, deliveries, events, health, sources, triggers
+from .services.consumers import ClipConsumer, EventConsumer, SourceControlConsumer
+from .services.orchestrator import ActionOrchestrator
+from .services.storage import Storage
+from .services.sweeps import Sweeps
+from .services.trigger_cache import TriggerCache
+
+log = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Start shared clients, consumers, and sweeps; tear them down cleanly.
+
+    The consumers and sweeps live in the API process for now, which keeps deployment to one
+    service. Nothing here touches the request lifecycle, so moving them into their own process
+    later is a change to this function only — ``RUN_BACKGROUND_WORKERS`` already switches them
+    off per replica.
+    """
+    settings = get_settings()
+
+    bus = Bus(settings.REDIS_URL)
+    storage = Storage(
+        endpoint=settings.S3_ENDPOINT,
+        region=settings.S3_REGION,
+        bucket=settings.S3_BUCKET,
+        access_key=settings.S3_ACCESS_KEY_ID,
+        secret_key=settings.S3_SECRET_ACCESS_KEY,
+    )
+    orchestrator = ActionOrchestrator(storage=storage)
+    realtime: Realtime = app.state.realtime
+    trigger_cache = TriggerCache(bus)
+
+    app.state.bus = bus
+    app.state.storage = storage
+    app.state.orchestrator = orchestrator
+    app.state.trigger_cache = trigger_cache
+
+    consumers: list = []
+    scheduler: AsyncIOScheduler | None = None
+
+    try:
+        await bus.ping()
+    except Exception as exc:  # noqa: BLE001
+        # The HTTP surface is still useful without Redis (readiness will report degraded), so
+        # this is a warning rather than a refusal to boot.
+        log.error("Redis is unreachable at startup: %s", exc)
+
+    if settings.RUN_BACKGROUND_WORKERS:
+        try:
+            await trigger_cache.republish_all()
+        except Exception as exc:  # noqa: BLE001
+            log.error("initial config publish failed: %s", exc)
+
+        consumers = [
+            EventConsumer(bus, orchestrator, realtime),
+            ClipConsumer(bus, orchestrator, realtime),
+            SourceControlConsumer(bus, trigger_cache),
+        ]
+        for consumer in consumers:
+            try:
+                await consumer.start()
+            except Exception as exc:  # noqa: BLE001
+                log.error("could not start %s: %s", type(consumer).__name__, exc)
+
+        sweeps = Sweeps(orchestrator, storage)
+        scheduler = AsyncIOScheduler(timezone="UTC")
+        scheduler.add_job(
+            sweeps.retry_due_deliveries,
+            IntervalTrigger(seconds=30),
+            id="retry-deliveries",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.escalate_unacknowledged,
+            IntervalTrigger(minutes=1),
+            id="escalate",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            trigger_cache.republish_all,
+            IntervalTrigger(minutes=1),
+            id="reconcile-config",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.reap_expired_media,
+            IntervalTrigger(hours=1),
+            id="reap-media",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.reap_expired_events,
+            CronTrigger(hour=3, minute=0),
+            id="reap-events",
+            max_instances=1,
+        )
+        scheduler.start()
+        log.info("background workers running (consumers + %d sweeps)", 5)
+    else:
+        log.info("RUN_BACKGROUND_WORKERS=false — serving HTTP only")
+
+    log.info(
+        "VisionPilot API ready on :%d (notifications dry-run: %s)",
+        settings.API_PORT,
+        settings.NOTIFICATIONS_DRY_RUN,
+    )
+
+    try:
+        yield
+    finally:
+        # Let in-flight deliveries finish rather than being killed mid-send on a deploy.
+        if scheduler is not None:
+            scheduler.shutdown(wait=False)
+        for consumer in consumers:
+            await consumer.stop()
+        await bus.close()
+        await dispose_engine()
+        log.info("shutdown complete")
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+
+    app = FastAPI(
+        title="VisionPilot API",
+        version="0.1.0",
+        description="AI-powered surveillance monitoring control plane.",
+        lifespan=lifespan,
+        # Matches the previous NestJS global prefix, so the frontend needs no change.
+        root_path="",
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.CORS_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    for router in (
+        health.router,
+        auth.router,
+        catalog.router,
+        sources.router,
+        triggers.router,
+        events.router,
+        deliveries.router,
+        admin.router,
+    ):
+        app.include_router(router, prefix="/api")
+
+    @app.exception_handler(Exception)
+    async def unhandled(_request: Request, exc: Exception) -> JSONResponse:
+        """Never leak an internal error to a client.
+
+        A stack trace or SQL fragment in a response body is an information disclosure; the detail
+        belongs in the log where operators can see it.
+        """
+        log.exception("unhandled error: %s", exc)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"message": "Internal server error"},
+        )
+
+    # Socket.IO is mounted by wrapping the ASGI app, so it owns /socket.io and passes everything
+    # else through to FastAPI.
+    app.state.realtime = Realtime(settings.CORS_ORIGINS)
+    return app
+
+
+app = create_app()
+#: What uvicorn should serve: Socket.IO wrapping FastAPI.
+asgi_app = app.state.realtime.asgi_app(app)
+
+
+def run() -> None:
+    import uvicorn
+
+    settings = get_settings()
+    logging.basicConfig(
+        level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        stream=sys.stdout,
+    )
+    uvicorn.run(
+        "app.main:asgi_app",
+        host="0.0.0.0",  # noqa: S104 - containerised; the platform controls exposure
+        port=settings.API_PORT,
+        reload=not settings.is_production,
+    )
+
+
+if __name__ == "__main__":
+    run()

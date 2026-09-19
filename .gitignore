@@ -26,6 +26,10 @@ venv/
 .ruff_cache/
 .mypy_cache/
 *.egg-info/
+# setuptools leaves these behind on an editable/sdist build
+build/
+dist/
+.eggs/
 
 # ML weights - never commit
 *.pt

@@ -12,8 +12,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from visionpilot_contracts import Bus, Capability, ModelRouting, ModelRoutingEntry
-from visionpilot_contracts.constants import REDIS_KEYS
+from visionpilot_core import Bus, Capability, ModelRouting, ModelRoutingEntry
+from visionpilot_core.constants import RedisKeys
 
 from .providers import (
     AnthropicVlm,
@@ -52,12 +52,12 @@ class ModelRouter:
 
     async def refresh(self) -> bool:
         """Reload the routing table. Returns True if it changed."""
-        raw = await self.bus.client.get(REDIS_KEYS.MODEL_ROUTING)
+        raw = await self.bus.client.get(RedisKeys.MODEL_ROUTING)
         if raw is None:
             if self._routing is None:
                 log.warning(
                     "no model routing table at %s — has the API started?",
-                    REDIS_KEYS.MODEL_ROUTING,
+                    RedisKeys.MODEL_ROUTING,
                 )
             return False
 
@@ -81,8 +81,7 @@ class ModelRouter:
             for binding_id in list(self._instances):
                 entry = live.get(binding_id)
                 stale = entry is None or any(
-                    e.bindingId == binding_id
-                    and (e.modelRef, e.provider) != entry
+                    e.bindingId == binding_id and (e.modelRef, e.provider) != entry
                     for e in previous.entries
                 )
                 if stale:
@@ -104,7 +103,7 @@ class ModelRouter:
             (
                 e
                 for e in self._routing.entries
-                if e.capability == capability and e.presetId == preset_id
+                if e.capability == capability and e.preset_id == preset_id
             ),
             None,
         )
@@ -115,7 +114,7 @@ class ModelRouter:
             (
                 e
                 for e in self._routing.entries
-                if e.capability == capability and e.presetId is None
+                if e.capability == capability and e.preset_id is None
             ),
             None,
         )

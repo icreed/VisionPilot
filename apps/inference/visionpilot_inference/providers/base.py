@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
-from visionpilot_contracts import Detection, Pose, VlmVerdict
+from visionpilot_core import Detection, Pose, VlmVerdict
 
 
 @runtime_checkable
@@ -42,8 +42,7 @@ class PoseEstimator(Protocol):
         frames: list[np.ndarray],
         min_confidence: float,
         params: dict[str, Any],
-    ) -> list[list[Pose]]:
-        ...
+    ) -> list[list[Pose]]: ...
 
 
 @runtime_checkable
@@ -55,8 +54,7 @@ class VlmJudge(Protocol):
         frame_jpeg: bytes,
         prompt: str,
         params: dict[str, Any],
-    ) -> VlmVerdict:
-        ...
+    ) -> VlmVerdict: ...
 
 
 class ProviderError(RuntimeError):

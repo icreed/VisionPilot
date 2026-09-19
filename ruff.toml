@@ -1,0 +1,36 @@
+# Shared lint configuration for every Python package in the repo.
+
+line-length = 100
+target-version = "py311"
+
+[lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+ignore = [
+  # UP042: "inherit from enum.StrEnum instead of (str, Enum)".
+  # Kept as (str, Enum) deliberately. StrEnum changes __str__ so f"{Capability.X}" yields the
+  # bare value, whereas (str, Enum) yields "Capability.X". Log lines and error messages across
+  # the codebase rely on the qualified form being visible, and every serialisation path already
+  # uses .value explicitly. Not worth changing the stringification of every enum in the system
+  # for a style preference.
+  "UP042",
+
+  # B008: "do not call a function in a default argument".
+  # This is the entire idiom of FastAPI's Depends()/Query()/Field(); flagging it is a false
+  # positive for this framework.
+  "B008",
+]
+
+[lint.per-file-ignores]
+# Alembic generates these; reformatting them by hand invites merge conflicts and hides what the
+# tool actually produced. The important property is that they run, which the test suite checks.
+"apps/api/alembic/versions/*.py" = ["E501", "I001"]
+
+# Tests legitimately use broad asserts and long constructed fixtures.
+"**/tests/*.py" = ["E501"]
+
+[lint.flake8-bugbear]
+# Worker loops deliberately catch broad Exception so one bad message cannot kill a consumer; each
+# site logs and re-raises CancelledError. Listing the pattern here documents the intent rather
+# than sprinkling noqa comments.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Path"]

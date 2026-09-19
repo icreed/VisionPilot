@@ -43,7 +43,7 @@ export interface CameraSource {
   lastFrameAt: string | null;
   lastErrorText: string | null;
   zones?: Zone[];
-  _count?: { triggers: number };
+  triggerCount?: number;
 }
 
 export type ActionTypeId =
@@ -88,7 +88,7 @@ export interface Trigger {
   zones: Zone[];
   actions: TriggerAction[];
   source?: { id: string; name: string; status: SourceStatus };
-  _count?: { events: number };
+  eventCount?: number;
 }
 
 export interface PresetDescriptor {
@@ -234,7 +234,7 @@ export interface ModelBinding {
   version: number;
   notes: string | null;
   scope: 'PRESET' | 'CAPABILITY_DEFAULT';
-  _count: { events: number };
+  eventCount: number;
 }
 
 /** Payload pushed over the /live socket. */

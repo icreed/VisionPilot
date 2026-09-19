@@ -20,12 +20,12 @@ from datetime import UTC, datetime
 
 import cv2
 import numpy as np
-from visionpilot_contracts import (
-    REDIS_KEYS,
-    STORAGE_KEYS,
-    STREAMS,
+from visionpilot_core import (
     Bus,
     CandidateFrame,
+    RedisKeys,
+    StorageKeys,
+    Streams,
     TriggerBundle,
     is_within_schedule,
 )
@@ -108,9 +108,7 @@ class SourceWorker:
                     settings.RECONNECT_MAX_SECONDS,
                     settings.RECONNECT_BASE_SECONDS * (2 ** min(self._failures - 1, 6)),
                 )
-                log.info(
-                    "source %s reconnecting in %.1fs", self.source_id, delay
-                )
+                log.info("source %s reconnecting in %.1fs", self.source_id, delay)
                 # The previous view is gone; a stale background would fire a burst of
                 # false candidates on the first frames back.
                 self.motion.reset()
@@ -126,7 +124,7 @@ class SourceWorker:
     async def _sleep_or_stop(self, seconds: float) -> None:
         try:
             await asyncio.wait_for(self._stop.wait(), timeout=seconds)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
 
     async def _terminate_process(self) -> None:
@@ -137,14 +135,14 @@ class SourceWorker:
         process.terminate()
         try:
             await asyncio.wait_for(process.wait(), timeout=5)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             process.kill()
             await process.wait()
 
     # ---------------- config ----------------
 
     async def reload_bundle(self) -> None:
-        raw = await self.bus.client.get(REDIS_KEYS.trigger_bundle(self.source_id))
+        raw = await self.bus.client.get(RedisKeys.trigger_bundle(self.source_id))
         if raw is None:
             self.bundle = None
             return
@@ -161,32 +159,47 @@ class SourceWorker:
         return [
             settings.FFMPEG_BINARY,
             "-hide_banner",
-            "-loglevel", "error",
-            "-rtsp_transport", settings.RTSP_TRANSPORT,
+            "-loglevel",
+            "error",
+            "-rtsp_transport",
+            settings.RTSP_TRANSPORT,
             # Give up on a dead camera instead of blocking the task forever.
-            "-stimeout", "10000000",  # microseconds
-            "-i", bundle.streamUrl,
-
+            "-stimeout",
+            "10000000",  # microseconds
+            "-i",
+            bundle.stream_url,
             # Output 1: ring buffer, stream-copied.
-            "-map", "0:v",
+            "-map",
+            "0:v",
             "-an",
-            "-c", "copy",
-            "-f", "segment",
-            "-segment_time", str(settings.SEGMENT_SECONDS),
-            "-segment_format", "mpegts",
-            "-reset_timestamps", "1",
+            "-c",
+            "copy",
+            "-f",
+            "segment",
+            "-segment_time",
+            str(settings.SEGMENT_SECONDS),
+            "-segment_format",
+            "mpegts",
+            "-reset_timestamps",
+            "1",
             # Align cuts to the clock so filename epochs line up with segment content.
-            "-segment_atclocktime", "1",
-            "-strftime", "1",
+            "-segment_atclocktime",
+            "1",
+            "-strftime",
+            "1",
             self.ring.segment_pattern(),
-
             # Output 2: sampled JPEGs for analysis.
-            "-map", "0:v",
+            "-map",
+            "0:v",
             "-an",
-            "-vf", f"fps={sample_fps},{scale}",
-            "-q:v", str(max(2, min(31, 31 - int(settings.JPEG_QUALITY / 4)))),
-            "-f", "image2pipe",
-            "-vcodec", "mjpeg",
+            "-vf",
+            f"fps={sample_fps},{scale}",
+            "-q:v",
+            str(max(2, min(31, 31 - int(settings.JPEG_QUALITY / 4)))),
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
             "pipe:1",
         ]
 
@@ -225,8 +238,7 @@ class SourceWorker:
                 if process.stderr is not None:
                     stderr = await process.stderr.read()
                 raise RuntimeError(
-                    f"ffmpeg exited {process.returncode}: "
-                    f"{stderr.decode('utf-8', 'replace')[:300]}"
+                    f"ffmpeg exited {process.returncode}: {stderr.decode('utf-8', 'replace')[:300]}"
                 )
             await self._terminate_process()
 
@@ -297,7 +309,7 @@ class SourceWorker:
             return
 
         height, width = image.shape[:2]
-        frame_key = STORAGE_KEYS.candidate_frame(self.source_id, captured_at_ms)
+        frame_key = StorageKeys.candidate_frame(self.source_id, captured_at_ms)
 
         try:
             await self.storage.put_bytes(frame_key, frame_bytes, "image/jpeg")
@@ -306,17 +318,16 @@ class SourceWorker:
             return
 
         await self.bus.publish(
-            STREAMS.CANDIDATES,
+            Streams.CANDIDATES,
             CandidateFrame(
-                v=1,
-                sourceId=self.source_id,
-                orgId=bundle.orgId,
-                capturedAtMs=captured_at_ms,
-                frameKey=frame_key,
-                frameWidth=width,
-                frameHeight=height,
-                motionScore=round(min(1.0, score), 4),
-                triggerIds=trigger_ids,
+                source_id=self.source_id,
+                org_id=bundle.org_id,
+                captured_at_ms=captured_at_ms,
+                frame_key=frame_key,
+                frame_width=width,
+                frame_height=height,
+                motion_score=round(min(1.0, score), 4),
+                trigger_ids=trigger_ids,
             ),
         )
 
@@ -324,8 +335,8 @@ class SourceWorker:
 
     async def _effective_fps(self, bundle: TriggerBundle) -> float:
         """Burst rate while a preset has asked for tighter temporal resolution."""
-        burst = await self.bus.client.get(REDIS_KEYS.burst_mode(self.source_id))
-        return bundle.burstFps if burst else bundle.sampleFps
+        burst = await self.bus.client.get(RedisKeys.burst_mode(self.source_id))
+        return bundle.burst_fps if burst else bundle.sample_fps
 
     async def _housekeeping_loop(self) -> None:
         """Prune the ring buffer, heartbeat, and react to config or burst changes.
@@ -344,7 +355,7 @@ class SourceWorker:
             try:
                 self.ring.prune()
                 await self.bus.client.set(
-                    REDIS_KEYS.source_heartbeat(self.source_id),
+                    RedisKeys.source_heartbeat(self.source_id),
                     str(int(time.time())),
                     ex=30,
                 )

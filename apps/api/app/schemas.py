@@ -1,0 +1,480 @@
+"""HTTP request and response models.
+
+All inherit ``CamelModel``, so Python stays snake_case while the wire stays camelCase — the
+existing Next.js client was written against the NestJS API and needs no change.
+
+Request models validate shape only. Anything requiring the preset or action registry (config
+bodies, zone membership, tier assignment) is validated in the router, where the error can name
+the offending preset.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any
+
+from pydantic import Field, field_validator
+from visionpilot_core.contracts import Schedule
+from visionpilot_core.enums import (
+    ActionTier,
+    ActionType,
+    Capability,
+    DeliveryStatus,
+    EventStatus,
+    FeedbackVerdict,
+    MediaKind,
+    MediaStatus,
+    ModelProvider,
+    PipelineStage,
+    PlatformRole,
+    SourceKind,
+    SourceStatus,
+    UserRole,
+)
+from visionpilot_core.schema import CamelModel
+
+# ---------------------------------------------------------------- auth
+
+
+class LoginRequest(CamelModel):
+    email: str
+    password: str
+
+
+class RefreshRequest(CamelModel):
+    refresh_token: str
+
+
+class LogoutRequest(CamelModel):
+    refresh_token: str
+
+
+class UserOut(CamelModel):
+    id: str
+    org_id: str
+    email: str
+    role: UserRole
+    platform_role: PlatformRole
+
+
+class TokenResponse(CamelModel):
+    access_token: str
+    refresh_token: str
+    expires_in: int
+    user: UserOut | None = None
+
+
+# ---------------------------------------------------------------- zones
+
+
+class PointIn(CamelModel):
+    x: Annotated[float, Field(ge=0, le=1)]
+    y: Annotated[float, Field(ge=0, le=1)]
+
+
+class ZoneCreate(CamelModel):
+    name: Annotated[str, Field(min_length=1, max_length=80)]
+    polygon: Annotated[list[PointIn], Field(min_length=3)]
+    color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] = "#2563eb"
+
+    @field_validator("polygon")
+    @classmethod
+    def _reject_degenerate(cls, polygon: list[PointIn]) -> list[PointIn]:
+        """A hairline sliver matches nothing and is almost always a drawing mistake."""
+        width = max(p.x for p in polygon) - min(p.x for p in polygon)
+        height = max(p.y for p in polygon) - min(p.y for p in polygon)
+        if width < 0.02 or height < 0.02:
+            raise ValueError("Zone is too small to be useful — draw a larger area")
+        return polygon
+
+
+class ZoneUpdate(CamelModel):
+    name: Annotated[str, Field(min_length=1, max_length=80)] | None = None
+    polygon: Annotated[list[PointIn], Field(min_length=3)] | None = None
+    color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
+
+
+class ZoneOut(CamelModel):
+    id: str
+    source_id: str
+    name: str
+    color: str
+    polygon: list[dict[str, float]]
+
+
+# ---------------------------------------------------------------- sources
+
+
+class SourceCreate(CamelModel):
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    stream_url: Annotated[str, Field(min_length=1, max_length=500)]
+    location: Annotated[str, Field(max_length=200)] | None = None
+    kind: SourceKind = SourceKind.RTSP_DIRECT
+    timezone: str = "UTC"
+    sample_fps: Annotated[float, Field(ge=0.2, le=30)] = 3.0
+    burst_fps: Annotated[float, Field(ge=0.2, le=30)] = 10.0
+
+    @field_validator("stream_url")
+    @classmethod
+    def _rtsp_only(cls, value: str) -> str:
+        """Scheme allow-list, and it is a security control rather than mere validation.
+
+        Without it the field becomes an SSRF primitive: ``file://``, or ``http://`` pointed at
+        a cloud metadata endpoint, fetched by our own workers from inside the VPC.
+        """
+        lowered = value.strip().lower()
+        if not (lowered.startswith("rtsp://") or lowered.startswith("rtsps://")):
+            raise ValueError("Stream URL must start with rtsp:// or rtsps://")
+        from urllib.parse import urlparse
+
+        parsed = urlparse(value)
+        if not parsed.hostname:
+            raise ValueError("Stream URL must include a host")
+        return value.strip()
+
+
+class SourceUpdate(CamelModel):
+    name: Annotated[str, Field(min_length=1, max_length=120)] | None = None
+    stream_url: Annotated[str, Field(min_length=1, max_length=500)] | None = None
+    location: Annotated[str, Field(max_length=200)] | None = None
+    timezone: str | None = None
+    sample_fps: Annotated[float, Field(ge=0.2, le=30)] | None = None
+    burst_fps: Annotated[float, Field(ge=0.2, le=30)] | None = None
+    #: Explicit enable/disable. The other statuses belong to the ingest worker's connection
+    #: lifecycle and are not settable by a client.
+    enabled: bool | None = None
+
+    _rtsp_only = field_validator("stream_url")(SourceCreate._rtsp_only.__func__)  # type: ignore[attr-defined]
+
+
+class SourceOut(CamelModel):
+    """Note the absence of ``encrypted_url``. The real stream URL never leaves the service."""
+
+    id: str
+    name: str
+    location: str | None
+    kind: SourceKind
+    status: SourceStatus
+    redacted_url: str
+    width: int | None
+    height: int | None
+    sample_fps: float
+    burst_fps: float
+    timezone: str
+    last_frame_at: datetime | None
+    last_error_text: str | None
+    created_at: datetime
+    zones: list[ZoneOut] = Field(default_factory=list)
+    trigger_count: int = 0
+
+
+class SourceDetailOut(SourceOut):
+    triggers: list[TriggerSummaryOut] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------- triggers
+
+
+class TriggerActionCreate(CamelModel):
+    type: ActionType
+    config: dict[str, Any]
+    include_thumbnail: bool = True
+    include_clip: bool = False
+    escalate_after_seconds: Annotated[int, Field(ge=10, le=3600)] | None = None
+    position: Annotated[int, Field(ge=0, le=50)] | None = None
+    enabled: bool = True
+
+
+class TriggerActionUpdate(CamelModel):
+    config: dict[str, Any] | None = None
+    include_thumbnail: bool | None = None
+    include_clip: bool | None = None
+    escalate_after_seconds: Annotated[int, Field(ge=10, le=3600)] | None = None
+    position: Annotated[int, Field(ge=0, le=50)] | None = None
+    enabled: bool | None = None
+
+
+class TriggerActionOut(CamelModel):
+    id: str
+    trigger_id: str
+    type: ActionType
+    tier: ActionTier
+    enabled: bool
+    position: int
+    config: dict[str, Any]
+    include_thumbnail: bool
+    include_clip: bool
+    escalate_after_seconds: int | None
+
+
+class TriggerCreate(CamelModel):
+    source_id: str
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    preset_id: str
+    #: The "Add Context" box. Capped because it is interpolated into a VLM prompt.
+    context_prompt: Annotated[str, Field(max_length=2000)] | None = None
+    config: dict[str, Any] | None = None
+    confidence_threshold: Annotated[float, Field(ge=0, le=1)] | None = None
+    cooldown_seconds: Annotated[int, Field(ge=0, le=86_400)] | None = None
+    schedule: Schedule | None = None
+    zone_ids: list[str] = Field(default_factory=list)
+    enabled: bool = True
+
+
+class TriggerUpdate(CamelModel):
+    """``source_id`` and ``preset_id`` are deliberately absent.
+
+    Moving a trigger between cameras would invalidate its zones and its dwell state; changing
+    the preset would invalidate its config. Deleting and recreating is clearer than silently
+    resetting either.
+    """
+
+    name: Annotated[str, Field(min_length=1, max_length=120)] | None = None
+    context_prompt: Annotated[str, Field(max_length=2000)] | None = None
+    config: dict[str, Any] | None = None
+    confidence_threshold: Annotated[float, Field(ge=0, le=1)] | None = None
+    cooldown_seconds: Annotated[int, Field(ge=0, le=86_400)] | None = None
+    schedule: Schedule | None = None
+    zone_ids: list[str] | None = None
+    enabled: bool | None = None
+
+
+class TriggerSummaryOut(CamelModel):
+    id: str
+    name: str
+    preset_id: str
+    enabled: bool
+
+
+class SourceRefOut(CamelModel):
+    id: str
+    name: str
+    status: SourceStatus
+
+
+class TriggerOut(CamelModel):
+    id: str
+    source_id: str
+    name: str
+    preset_id: str
+    enabled: bool
+    context_prompt: str | None
+    config: dict[str, Any]
+    confidence_threshold: float
+    cooldown_seconds: int
+    schedule: dict[str, Any] | None
+    zones: list[ZoneOut] = Field(default_factory=list)
+    actions: list[TriggerActionOut] = Field(default_factory=list)
+    source: SourceRefOut | None = None
+    event_count: int = 0
+
+
+# ---------------------------------------------------------------- events
+
+
+class TriggerRefOut(CamelModel):
+    id: str
+    name: str
+    preset_id: str
+    #: Resolved from the registry so the browser never needs it.
+    preset_label: str
+
+
+class SourceBriefOut(CamelModel):
+    id: str
+    name: str
+    location: str | None
+
+
+class EventListItemOut(CamelModel):
+    id: str
+    status: EventStatus
+    stage: PipelineStage
+    confidence: float
+    summary: str
+    captured_at: datetime
+    detected_at: datetime
+    source: SourceBriefOut
+    trigger: TriggerRefOut
+    thumbnail_url: str | None
+    has_clip: bool
+    clip_pending: bool
+    delivery_count: int
+    has_feedback: bool
+
+
+class EventPageOut(CamelModel):
+    items: list[EventListItemOut]
+    next_cursor: str | None
+
+
+class EventMediaOut(CamelModel):
+    id: str
+    kind: MediaKind
+    status: MediaStatus
+    duration_ms: int | None
+    width: int | None
+    height: int | None
+    fail_reason: str | None
+    #: Short-lived signed URL, or null while the media is still being produced.
+    url: str | None
+
+
+class UserBriefOut(CamelModel):
+    id: str
+    name: str | None
+    email: str
+
+
+class DeliveryOut(CamelModel):
+    id: str
+    status: DeliveryStatus
+    target: str
+    attempts: int
+    error: str | None
+    sent_at: datetime | None
+    acked_at: datetime | None
+    confirmed_at: datetime | None
+    trigger_action: TriggerActionRefOut
+    confirmed_by: UserBriefOut | None = None
+
+
+class TriggerActionRefOut(CamelModel):
+    type: ActionType
+    tier: ActionTier
+
+
+class FeedbackOut(CamelModel):
+    id: str
+    verdict: FeedbackVerdict
+    note: str | None
+    user: UserBriefOut
+
+
+class ModelBindingRefOut(CamelModel):
+    """Capability and version only.
+
+    Never the provider or checkpoint — tenants see "VisionPilot AI" and nothing more. Platform
+    admins get the full record from the admin router.
+    """
+
+    id: str
+    capability: Capability
+    version: int
+
+
+class EventDetailOut(CamelModel):
+    id: str
+    status: EventStatus
+    stage: PipelineStage
+    confidence: float
+    summary: str
+    captured_at: datetime
+    detected_at: datetime
+    preset_label: str
+    detections: dict[str, Any]
+    source: SourceOut
+    trigger: TriggerOut
+    media: list[EventMediaOut]
+    deliveries: list[DeliveryOut]
+    feedback: list[FeedbackOut]
+    model_binding: ModelBindingRefOut | None
+
+
+class FeedbackCreate(CamelModel):
+    verdict: FeedbackVerdict
+    note: Annotated[str, Field(max_length=1000)] | None = None
+
+
+class TopTriggerOut(CamelModel):
+    trigger_id: str
+    name: str
+    count: int
+
+
+class EventStatsOut(CamelModel):
+    window_days: int
+    total: int
+    by_status: dict[str, int]
+    top_triggers: list[TopTriggerOut]
+    false_positives: int
+    #: The number to watch. Drifting down means a trigger needs tightening.
+    precision_estimate: float | None
+
+
+# ---------------------------------------------------------------- model bindings
+
+
+class BindingCreate(CamelModel):
+    capability: Capability
+    provider: ModelProvider
+    model_ref: Annotated[str, Field(min_length=1, max_length=200)]
+    #: Null means the default binding for this capability.
+    preset_id: str | None = None
+    params: dict[str, Any] | None = None
+    notes: Annotated[str, Field(max_length=1000)] | None = None
+    #: Defaults to false so a new checkpoint can be staged before it serves traffic.
+    activate: bool = False
+
+
+class BindingUpdate(CamelModel):
+    model_ref: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+    params: dict[str, Any] | None = None
+    notes: Annotated[str, Field(max_length=1000)] | None = None
+    is_active: bool | None = None
+
+
+class BindingOut(CamelModel):
+    id: str
+    preset_id: str | None
+    preset_label: str | None
+    capability: Capability
+    provider: ModelProvider
+    model_ref: str
+    params: dict[str, Any]
+    is_active: bool
+    version: int
+    notes: str | None
+    scope: str
+    event_count: int
+
+
+class ResolvedBindingOut(CamelModel):
+    preset_id: str
+    preset_label: str
+    capability: Capability
+    binding_id: str | None
+    provider: ModelProvider | None
+    model_ref: str | None
+    version: int | None
+    source: str
+    #: A preset with no binding cannot run at all. Surfaced loudly on purpose.
+    healthy: bool
+
+
+# ---------------------------------------------------------------- misc
+
+
+class OkResponse(CamelModel):
+    ok: bool = True
+
+
+class HealthResponse(CamelModel):
+    status: str
+    timestamp: datetime
+
+
+class ReadyCheck(CamelModel):
+    ok: bool
+    detail: str | None = None
+
+
+class ReadyResponse(CamelModel):
+    status: str
+    checks: dict[str, ReadyCheck]
+    pipeline: dict[str, int | None]
+
+
+# Resolve the forward references declared above.
+SourceDetailOut.model_rebuild()
+DeliveryOut.model_rebuild()

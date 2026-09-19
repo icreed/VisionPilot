@@ -98,8 +98,8 @@ export default function CamerasPage() {
                   </div>
                   <div className="shrink-0 text-right text-xs text-slate-500">
                     <p>
-                      {source._count?.triggers ?? 0} trigger
-                      {(source._count?.triggers ?? 0) === 1 ? '' : 's'}
+                      {source.triggerCount ?? 0} trigger
+                      {(source.triggerCount ?? 0) === 1 ? '' : 's'}
                     </p>
                     <p className="mt-0.5">
                       {source.lastFrameAt

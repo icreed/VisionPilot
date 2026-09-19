@@ -1,0 +1,201 @@
+"""Request dependencies: authentication, authorisation, and shared services.
+
+These replace the NestJS global guards. FastAPI has no equivalent of a global guard with an
+opt-out decorator, so the posture is inverted: every router that touches tenant data declares
+``dependencies=[Depends(require_member)]`` at include time, and the handful of genuinely
+public routes simply omit it. Enforcement is therefore visible in one place per router
+instead of implied by a decorator on individual handlers.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Annotated
+
+import jwt
+import sqlalchemy as sa
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
+from visionpilot_core.enums import PlatformRole, UserRole
+
+from .db import get_session
+from .models import User
+from .security import decode_access_token
+
+log = logging.getLogger(__name__)
+
+# auto_error=False so a missing header produces our own 401 with a consistent body rather
+# than FastAPI's default shape.
+_bearer = HTTPBearer(auto_error=False)
+
+SessionDep = Annotated[AsyncSession, Depends(get_session)]
+
+
+@dataclass(slots=True)
+class CurrentUser:
+    """Identity attached to an authenticated request."""
+
+    id: str
+    org_id: str
+    email: str
+    role: UserRole
+    platform_role: PlatformRole
+
+    @property
+    def is_platform_admin(self) -> bool:
+        return self.platform_role is PlatformRole.PLATFORM_ADMIN
+
+    def can(self, required: UserRole) -> bool:
+        return required.value in self.role.implied
+
+
+def _unauthorised(detail: str = "Not authenticated") -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=detail,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def get_current_user(
+    session: SessionDep,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)] = None,
+) -> CurrentUser:
+    """Resolve the caller from a bearer token.
+
+    The user row is re-read on every request rather than trusting the token's claims. That
+    costs one indexed primary-key lookup and buys immediate revocation: a deactivated account
+    or a demoted role takes effect at once instead of lingering until the access token
+    expires. For a product that can unlock doors, that tradeoff is not close.
+    """
+    if credentials is None or not credentials.credentials:
+        raise _unauthorised()
+
+    try:
+        claims = decode_access_token(credentials.credentials)
+    except jwt.ExpiredSignatureError:
+        # Distinguished from a bad token so the client knows to refresh rather than re-login.
+        raise _unauthorised("Access token expired") from None
+    except jwt.PyJWTError:
+        raise _unauthorised("Invalid access token") from None
+
+    user = (
+        await session.execute(sa.select(User).where(User.id == claims.user_id))
+    ).scalar_one_or_none()
+
+    if user is None or not user.is_active:
+        raise _unauthorised("Account is inactive or no longer exists")
+
+    return CurrentUser(
+        id=user.id,
+        org_id=user.org_id,
+        email=user.email,
+        role=user.role,
+        platform_role=user.platform_role,
+    )
+
+
+CurrentUserDep = Annotated[CurrentUser, Depends(get_current_user)]
+
+
+def require_role(required: UserRole):
+    """Dependency factory enforcing a minimum tenant role.
+
+    Uses ``UserRole.implied`` so OWNER automatically satisfies an ADMIN requirement — writing
+    the hierarchy out at each call site is how an owner eventually gets locked out of their
+    own account.
+    """
+
+    async def _guard(user: CurrentUserDep) -> CurrentUser:
+        if not user.can(required):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Requires {required.value} access",
+            )
+        return user
+
+    return _guard
+
+
+require_member = require_role(UserRole.MEMBER)
+require_admin = require_role(UserRole.ADMIN)
+require_owner = require_role(UserRole.OWNER)
+
+AdminDep = Annotated[CurrentUser, Depends(require_admin)]
+
+
+async def require_platform_admin(user: CurrentUserDep) -> CurrentUser:
+    """Platform staff only.
+
+    Separate from the tenant role ladder on purpose: a customer's ADMIN must never be able to
+    reach model bindings, so this is not expressible as "a higher UserRole".
+    """
+    if not user.is_platform_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Platform administrator access required",
+        )
+    return user
+
+
+PlatformAdminDep = Annotated[CurrentUser, Depends(require_platform_admin)]
+
+
+def client_ip(request: Request) -> str | None:
+    """Caller IP, honouring one hop of X-Forwarded-For.
+
+    Only the first entry is read and only when the app is behind a proxy it trusts; the header
+    is client-controlled otherwise. Used for audit records, never for authorisation.
+    """
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip() or None
+    return request.client.host if request.client else None
+
+
+ClientIpDep = Annotated[str | None, Depends(client_ip)]
+
+
+def user_agent(request: Request) -> str | None:
+    value = request.headers.get("user-agent")
+    return value[:400] if value else None
+
+
+UserAgentDep = Annotated[str | None, Depends(user_agent)]
+
+
+# ---------------------------------------------------------------- shared services
+
+
+async def get_redis(request: Request) -> AsyncIterator:
+    """The app-wide Redis client, created once during startup."""
+    bus = getattr(request.app.state, "bus", None)
+    if bus is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Redis is not available",
+        )
+    yield bus
+
+
+def get_storage(request: Request):
+    storage = getattr(request.app.state, "storage", None)
+    if storage is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Object storage is not configured",
+        )
+    return storage
+
+
+def get_orchestrator(request: Request):
+    orchestrator = getattr(request.app.state, "orchestrator", None)
+    if orchestrator is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Action orchestrator is not available",
+        )
+    return orchestrator

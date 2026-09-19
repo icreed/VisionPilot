@@ -105,11 +105,7 @@ class RingBuffer:
 
     def segments_covering(self, start_ms: int, end_ms: int) -> list[Segment]:
         """Segments overlapping [start_ms, end_ms], in order."""
-        return [
-            s
-            for s in self.list_segments()
-            if s.end_ms > start_ms and s.start_ms < end_ms
-        ]
+        return [s for s in self.list_segments() if s.end_ms > start_ms and s.start_ms < end_ms]
 
 
 @dataclass
@@ -199,7 +195,7 @@ async def extract_clip(
         )
         try:
             _stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=90)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             process.kill()
             await process.wait()
             return ClipResult(ok=False, error="Clip extraction timed out")
@@ -211,14 +207,25 @@ async def extract_clip(
                 f"{stderr.decode('utf-8', 'replace')[:300]}",
             )
 
-        if not output_path.exists() or output_path.stat().st_size == 0:
+        # stat() runs off-thread: the clips directory is a mounted volume in production, where
+        # a single stat can block for milliseconds. This coroutine shares an event loop with
+        # the frame pump for every camera on this replica, so it must not stall it.
+        #
+        # One stat instead of exists()-then-stat(): the pair is two syscalls with a race in
+        # between, and a missing file already surfaces as OSError here.
+        try:
+            size = (await asyncio.to_thread(output_path.stat)).st_size
+        except OSError:
+            return ClipResult(ok=False, error="ffmpeg produced no clip file")
+
+        if size == 0:
             return ClipResult(ok=False, error="ffmpeg produced an empty clip")
 
         return ClipResult(
             ok=True,
             path=output_path,
             duration_ms=duration_ms,
-            bytes=output_path.stat().st_size,
+            bytes=size,
         )
     except Exception as exc:  # noqa: BLE001 - reported back over the bus
         return ClipResult(ok=False, error=f"{type(exc).__name__}: {exc}")

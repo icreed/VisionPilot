@@ -177,8 +177,8 @@ export default function ModelBindingsPage() {
                 <p className="mt-1 text-xs text-slate-500">
                   {binding.capability.replace(/_/g, ' ').toLowerCase()} ·{' '}
                   {binding.provider.replace(/_/g, ' ').toLowerCase()} ·{' '}
-                  {binding._count.events} event
-                  {binding._count.events === 1 ? '' : 's'} attributed
+                  {binding.eventCount} event
+                  {binding.eventCount === 1 ? '' : 's'} attributed
                 </p>
                 {binding.notes && (
                   <p className="mt-1 text-xs text-slate-600 italic">{binding.notes}</p>

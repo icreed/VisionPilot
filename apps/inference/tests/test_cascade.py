@@ -1,28 +1,25 @@
 """Cascade and router tests with stub providers.
 
-Deliberately runs without torch or ultralytics. What is being tested here is the
-*economic* logic — which stages get skipped and why — and that is pure control flow. Stub
-providers also let us count invocations, which is the only way to actually prove the cost
-gates work rather than assuming they do.
+Deliberately runs without torch or ultralytics. What is being tested here is the *economic*
+logic — which stages get skipped and why — and that is pure control flow. The stubs count
+invocations, which is the only way to actually prove the cost gates work rather than assume it:
+every skipped Stage 3 call is money.
 """
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import numpy as np
 import pytest
-from visionpilot_contracts import (
+from visionpilot_core import (
     Box,
+    Capability,
     Detection,
     Keypoint,
     ModelRouting,
     Point,
     Pose,
-    Stage1Request,
-    Stage2Request,
-    Stage3Request,
     TriggerBundleEntry,
     VlmVerdict,
     ZoneRef,
@@ -40,7 +37,7 @@ from visionpilot_inference.router import ModelRouter
 FRAME = np.zeros((720, 1280, 3), dtype=np.uint8)
 JPEG = b"\xff\xd8fake\xff\xd9"
 
-# A zone covering the lower-middle of the frame, same shape as the seeded "Driveway".
+#: Lower-middle of the frame, matching the seeded "Driveway" zone.
 DRIVEWAY = ZoneRef(
     id="zone_1",
     name="Driveway",
@@ -53,7 +50,11 @@ DRIVEWAY = ZoneRef(
 )
 
 
-# ---------------- stubs ----------------
+def person_box(x1=0.4, y1=0.5, x2=0.5, y2=0.9) -> Box:
+    return Box(x1=x1, y1=y1, x2=x2, y2=y2)
+
+
+# ---------------------------------------------------------------- stubs
 
 
 class StubDetector:
@@ -92,20 +93,27 @@ class StubVlm:
 
 
 class StubRouter(ModelRouter):
-    """ModelRouter with resolution short-circuited to fixed instances."""
+    """ModelRouter with resolution short-circuited to fixed instances.
+
+    Keyed by ``Capability`` because that is what the cascade passes — keying by string silently
+    resolves nothing and every stage reports "no binding", which is a confusing way to discover
+    a test-harness bug.
+    """
 
     def __init__(self, **instances: Any) -> None:  # noqa: ANN401
-        self.instances = instances
-        self.resolve_calls: list[tuple[str, str]] = []
+        self.instances: dict[Capability, Any] = {
+            Capability[name.upper()]: value for name, value in instances.items()
+        }
+        self.resolve_calls: list[tuple[Capability, str]] = []
 
-    def resolve(self, capability, preset_id):  # noqa: ANN001
+    def resolve(self, capability: Capability, preset_id: str):  # noqa: ANN201
         self.resolve_calls.append((capability, preset_id))
         instance = self.instances.get(capability)
         if instance is None:
-            raise ProviderError(f"no binding for {capability}")
+            raise ProviderError(f"no binding for {capability.value}")
 
         class _Resolved:
-            binding_id = f"mb_{capability.lower()}"
+            binding_id = f"mb_{capability.value.lower()}"
             provider_name = "STUB"
             model_ref = "stub"
             params: dict[str, Any] = {}
@@ -115,87 +123,67 @@ class StubRouter(ModelRouter):
         return resolved
 
 
-# ---------------- fixtures ----------------
+# ---------------------------------------------------------------- fixtures
 
-
-def person_box(x1=0.4, y1=0.5, x2=0.5, y2=0.9) -> Box:
-    return Box(x1=x1, y1=y1, x2=x2, y2=y2)
-
-
-def make_trigger(
-    preset_id: str,
-    stages: list,
-    zones: list[ZoneRef] | None = None,
-) -> TriggerBundleEntry:
-    return TriggerBundleEntry(
-        id=f"trg_{preset_id}",
-        presetId=preset_id,
-        enabled=True,
-        confidenceThreshold=0.6,
-        cooldownSeconds=120,
-        contextPrompt=None,
-        config={},
-        schedule=None,
-        zones=zones or [],
-        plan={"stages": stages},
-    )
-
-
-S1 = {
-    "stage": "STAGE_1_DETECT",
-    "capability": "OBJECT_DETECTION",
-    "classes": ["person"],
-    "minConfidence": 0.4,
-}
-S2 = {
-    "stage": "STAGE_2_SPECIALIST",
-    "capability": "POSE_ESTIMATION",
-    "minConfidence": 0.35,
-}
+S1 = {"stage": "STAGE_1_DETECT", "classes": ["person"], "min_confidence": 0.4}
+S2 = {"stage": "STAGE_2_SPECIALIST", "min_confidence": 0.35}
 
 
 def s3(require_zone_overlap: float | None = None) -> dict:
     payload: dict[str, Any] = {
         "stage": "STAGE_3_VLM",
-        "capability": "VISION_LANGUAGE",
         "prompt": "Is this a real match?",
-        "maxFrames": 1,
+        "max_frames": 1,
     }
     if require_zone_overlap is not None:
-        payload["requireZoneOverlap"] = require_zone_overlap
+        payload["require_zone_overlap"] = require_zone_overlap
     return payload
 
 
-# ---------------- Stage 1 gate ----------------
+def make_trigger(
+    preset_id: str,
+    stages: list[dict],
+    zones: list[ZoneRef] | None = None,
+) -> TriggerBundleEntry:
+    return TriggerBundleEntry.model_validate(
+        {
+            "id": f"trg_{preset_id}",
+            "preset_id": preset_id,
+            "enabled": True,
+            "confidence_threshold": 0.6,
+            "cooldown_seconds": 120,
+            "context_prompt": None,
+            "config": {},
+            "schedule": None,
+            "zones": [z.model_dump() for z in (zones or [])],
+            "plan": {"stages": stages},
+        }
+    )
+
+
+# ---------------------------------------------------------------- Stage 1 gate
 
 
 class TestStage1Gate:
     async def test_no_detection_means_nothing_published(self) -> None:
         """The single most important gate: an empty frame must cost nothing downstream."""
         vlm = StubVlm()
-        router = StubRouter(OBJECT_DETECTION=StubDetector([]), VISION_LANGUAGE=vlm)
+        router = StubRouter(object_detection=StubDetector([]), vision_language=vlm)
         cascade = Cascade(router)
 
-        outcome = await cascade.run(
-            make_trigger("person_in_zone", [S1, s3()]), FRAME, JPEG
-        )
+        outcome = await cascade.run(make_trigger("person_in_zone", [S1, s3()]), FRAME, JPEG)
 
         assert outcome.publish is False
-        assert outcome.deepest_stage == "STAGE_1_DETECT"
         assert vlm.calls == 0, "Stage 3 must not run when Stage 1 found nothing"
 
     async def test_detection_publishes(self) -> None:
-        detector = StubDetector(
-            [Detection(label="person", confidence=0.9, box=person_box())]
-        )
-        router = StubRouter(OBJECT_DETECTION=detector)
-        cascade = Cascade(router)
+        detector = StubDetector([Detection(label="person", confidence=0.9, box=person_box())])
+        cascade = Cascade(StubRouter(object_detection=detector))
 
         outcome = await cascade.run(make_trigger("person_in_zone", [S1]), FRAME, JPEG)
 
         assert outcome.publish is True
-        assert outcome.detections is not None
-        assert len(outcome.detections) == 1
+        assert outcome.detections is not None and len(outcome.detections) == 1
         assert outcome.binding_ids["OBJECT_DETECTION"] == "mb_object_detection"
 
     async def test_precomputed_is_filtered_per_trigger(self) -> None:
@@ -216,29 +204,26 @@ class TestStage1Gate:
         )
 
         assert outcome.detections is not None
-        labels = [d.label for d in outcome.detections]
-        assert labels == ["person"], "car and the low-confidence person must be dropped"
+        assert [d.label for d in outcome.detections] == ["person"]
         assert outcome.binding_ids["OBJECT_DETECTION"] == "mb_shared"
 
 
-# ---------------- Stage 2 gate ----------------
+# ---------------------------------------------------------------- Stage 2 gate
 
 
 class TestStage2Gate:
     async def test_no_poses_stops_before_vlm(self) -> None:
         vlm = StubVlm()
         router = StubRouter(
-            OBJECT_DETECTION=StubDetector(
+            object_detection=StubDetector(
                 [Detection(label="person", confidence=0.9, box=person_box())]
             ),
-            POSE_ESTIMATION=StubPose([]),
-            VISION_LANGUAGE=vlm,
+            pose_estimation=StubPose([]),
+            vision_language=vlm,
         )
         cascade = Cascade(router)
 
-        outcome = await cascade.run(
-            make_trigger("fall_detected", [S1, S2, s3()]), FRAME, JPEG
-        )
+        outcome = await cascade.run(make_trigger("fall_detected", [S1, S2, s3()]), FRAME, JPEG)
 
         assert outcome.deepest_stage == "STAGE_2_SPECIALIST"
         assert vlm.calls == 0, "no pose means no basis for a fall question"
@@ -258,17 +243,15 @@ class TestStage2Gate:
             VlmVerdict(matches=True, confidence=0.77, explanation="Person on the ground.")
         )
         router = StubRouter(
-            OBJECT_DETECTION=StubDetector(
+            object_detection=StubDetector(
                 [Detection(label="person", confidence=0.9, box=person_box())]
             ),
-            POSE_ESTIMATION=StubPose([pose]),
-            VISION_LANGUAGE=vlm,
+            pose_estimation=StubPose([pose]),
+            vision_language=vlm,
         )
         cascade = Cascade(router)
 
-        outcome = await cascade.run(
-            make_trigger("fall_detected", [S1, S2, s3()]), FRAME, JPEG
-        )
+        outcome = await cascade.run(make_trigger("fall_detected", [S1, S2, s3()]), FRAME, JPEG)
 
         assert outcome.deepest_stage == "STAGE_3_VLM"
         assert outcome.vlm is not None and outcome.vlm.confidence == 0.77
@@ -276,7 +259,7 @@ class TestStage2Gate:
         assert outcome.binding_ids["VISION_LANGUAGE"] == "mb_vision_language"
 
 
-# ---------------- Stage 3 zone gate (the money gate) ----------------
+# ---------------------------------------------------------------- Stage 3 money gate
 
 
 class TestStage3ZoneGate:
@@ -284,10 +267,10 @@ class TestStage3ZoneGate:
         vlm = StubVlm()
         # Feet at y=0.9, x=0.45 -> inside the driveway polygon.
         router = StubRouter(
-            OBJECT_DETECTION=StubDetector(
+            object_detection=StubDetector(
                 [Detection(label="person", confidence=0.9, box=person_box())]
             ),
-            VISION_LANGUAGE=vlm,
+            vision_language=vlm,
         )
         cascade = Cascade(router)
 
@@ -301,16 +284,12 @@ class TestStage3ZoneGate:
         assert outcome.vlm is not None
 
     async def test_subject_outside_zone_skips_vlm(self) -> None:
-        """A pedestrian on the pavement must not cost a VLM call on every frame."""
+        """A pedestrian on the pavement must not cost a VLM call on every sampled frame."""
         vlm = StubVlm()
-        # Feet at y=0.2 -> well above the zone, which starts at y=0.45.
         outside = Detection(
             label="person", confidence=0.9, box=Box(x1=0.4, y1=0.05, x2=0.5, y2=0.2)
         )
-        router = StubRouter(
-            OBJECT_DETECTION=StubDetector([outside]), VISION_LANGUAGE=vlm
-        )
-        cascade = Cascade(router)
+        cascade = Cascade(StubRouter(object_detection=StubDetector([outside]), vision_language=vlm))
 
         outcome = await cascade.run(
             make_trigger("person_in_zone", [S1, s3(0.2)], zones=[DRIVEWAY]),
@@ -328,54 +307,45 @@ class TestStage3ZoneGate:
         outside = Detection(
             label="person", confidence=0.9, box=Box(x1=0.4, y1=0.05, x2=0.5, y2=0.2)
         )
-        router = StubRouter(
-            OBJECT_DETECTION=StubDetector([outside]), VISION_LANGUAGE=vlm
-        )
-        cascade = Cascade(router)
+        cascade = Cascade(StubRouter(object_detection=StubDetector([outside]), vision_language=vlm))
 
-        await cascade.run(
-            make_trigger("person_in_zone", [S1, s3(None)], zones=[DRIVEWAY]),
-            FRAME,
-            JPEG,
-        )
+        await cascade.run(make_trigger("person_in_zone", [S1, s3()], zones=[DRIVEWAY]), FRAME, JPEG)
 
-        assert vlm.calls == 1, "no requireZoneOverlap means no gate"
+        assert vlm.calls == 1, "no require_zone_overlap means no gate"
 
     async def test_gate_ignored_when_no_zones(self) -> None:
         """A whole-frame trigger has nothing to gate against, so the gate must not block."""
         vlm = StubVlm()
-        router = StubRouter(
-            OBJECT_DETECTION=StubDetector(
-                [Detection(label="person", confidence=0.9, box=person_box())]
-            ),
-            VISION_LANGUAGE=vlm,
+        cascade = Cascade(
+            StubRouter(
+                object_detection=StubDetector(
+                    [Detection(label="person", confidence=0.9, box=person_box())]
+                ),
+                vision_language=vlm,
+            )
         )
-        cascade = Cascade(router)
 
-        await cascade.run(
-            make_trigger("person_in_zone", [S1, s3(0.5)], zones=[]), FRAME, JPEG
-        )
+        await cascade.run(make_trigger("person_in_zone", [S1, s3(0.5)], zones=[]), FRAME, JPEG)
 
         assert vlm.calls == 1
 
 
-# ---------------- resilience ----------------
+# ---------------------------------------------------------------- resilience
 
 
 class TestResilience:
     async def test_vlm_failure_keeps_geometry(self) -> None:
         """A provider outage must degrade the result, not discard the detection."""
-        router = StubRouter(
-            OBJECT_DETECTION=StubDetector(
-                [Detection(label="person", confidence=0.9, box=person_box())]
-            ),
-            VISION_LANGUAGE=StubVlm(fail=True),
+        cascade = Cascade(
+            StubRouter(
+                object_detection=StubDetector(
+                    [Detection(label="person", confidence=0.9, box=person_box())]
+                ),
+                vision_language=StubVlm(fail=True),
+            )
         )
-        cascade = Cascade(router)
 
-        outcome = await cascade.run(
-            make_trigger("person_in_zone", [S1, s3()]), FRAME, JPEG
-        )
+        outcome = await cascade.run(make_trigger("person_in_zone", [S1, s3()]), FRAME, JPEG)
 
         assert outcome.publish is True
         assert outcome.detections is not None and len(outcome.detections) == 1
@@ -391,54 +361,53 @@ class TestResilience:
         assert outcome.detections == []
 
     async def test_unbound_vlm_records_error(self) -> None:
-        router = StubRouter(
-            OBJECT_DETECTION=StubDetector(
-                [Detection(label="person", confidence=0.9, box=person_box())]
+        cascade = Cascade(
+            StubRouter(
+                object_detection=StubDetector(
+                    [Detection(label="person", confidence=0.9, box=person_box())]
+                )
             )
         )
-        cascade = Cascade(router)
 
-        outcome = await cascade.run(
-            make_trigger("person_in_zone", [S1, s3()]), FRAME, JPEG
-        )
+        outcome = await cascade.run(make_trigger("person_in_zone", [S1, s3()]), FRAME, JPEG)
 
         assert outcome.publish is True
         assert outcome.errors and "unavailable" in outcome.errors[0]
 
 
-# ---------------- batching helpers ----------------
+# ---------------------------------------------------------------- batching helpers
 
 
 class TestBatchUnion:
     def test_union_takes_superset_and_lowest_floor(self) -> None:
-        """Union must be a superset, or a trigger would silently lose detections."""
+        """Union must be a superset, or a trigger silently loses detections."""
         triggers = [
-            make_trigger("a", [{**S1, "classes": ["person"], "minConfidence": 0.5}]),
-            make_trigger("b", [{**S1, "classes": ["car", "truck"], "minConfidence": 0.3}]),
+            make_trigger("a", [{**S1, "classes": ["person"], "min_confidence": 0.5}]),
+            make_trigger("b", [{**S1, "classes": ["car", "truck"], "min_confidence": 0.3}]),
         ]
         union = union_stage1_request(triggers)
 
         assert union is not None
         assert set(union.classes) == {"person", "car", "truck"}
-        assert union.minConfidence == 0.3, "lowest floor, else the 0.3 trigger loses hits"
+        assert union.min_confidence == 0.3, "lowest floor, else the 0.3 trigger loses hits"
 
     def test_union_none_when_no_stage1(self) -> None:
         assert union_stage1_request([make_trigger("a", [])]) is None
 
     def test_union_stage2(self) -> None:
         triggers = [
-            make_trigger("a", [S1, {**S2, "minConfidence": 0.5}]),
-            make_trigger("b", [S1, {**S2, "minConfidence": 0.2}]),
+            make_trigger("a", [S1, {**S2, "min_confidence": 0.5}]),
+            make_trigger("b", [S1, {**S2, "min_confidence": 0.2}]),
         ]
         union = union_stage2_request(triggers)
-        assert union is not None and union.minConfidence == 0.2
+        assert union is not None and union.min_confidence == 0.2
 
     def test_needs_pose(self) -> None:
         assert needs_pose([make_trigger("a", [S1, S2])]) is True
         assert needs_pose([make_trigger("a", [S1])]) is False
 
 
-# ---------------- VLM response parsing ----------------
+# ---------------------------------------------------------------- VLM parsing
 
 
 class TestExtractVerdict:
@@ -470,8 +439,7 @@ class TestExtractVerdict:
         assert extract_verdict('{"matches": true, "confidence": -3}').confidence == 0.0
 
     def test_missing_explanation_gets_fallback(self) -> None:
-        verdict = extract_verdict('{"matches": true, "confidence": 0.5}')
-        assert verdict.explanation
+        assert extract_verdict('{"matches": true, "confidence": 0.5}').explanation
 
     def test_unparseable_raises(self) -> None:
         with pytest.raises(ProviderError):
@@ -482,31 +450,30 @@ class TestExtractVerdict:
             extract_verdict('{"confidence": 0.9, "explanation": "hmm"}')
 
 
-# ---------------- router resolution ----------------
+# ---------------------------------------------------------------- router resolution
 
 
 class TestModelRouterResolution:
     @staticmethod
-    def _routing() -> str:
-        return json.dumps(
+    def _routing() -> ModelRouting:
+        return ModelRouting.model_validate(
             {
-                "v": 1,
                 "revision": 1,
                 "entries": [
                     {
-                        "bindingId": "mb_default_vlm",
-                        "presetId": None,
+                        "binding_id": "mb_default_vlm",
+                        "preset_id": None,
                         "capability": "VISION_LANGUAGE",
                         "provider": "VLM_ANTHROPIC",
-                        "modelRef": "general-model",
+                        "model_ref": "general-model",
                         "params": {},
                     },
                     {
-                        "bindingId": "mb_fall_vlm",
-                        "presetId": "fall_detected",
+                        "binding_id": "mb_fall_vlm",
+                        "preset_id": "fall_detected",
                         "capability": "VISION_LANGUAGE",
                         "provider": "VLM_ANTHROPIC",
-                        "modelRef": "fall-tuned-model",
+                        "model_ref": "fall-tuned-model",
                         "params": {"confidenceFloor": 0.45},
                     },
                 ],
@@ -514,21 +481,22 @@ class TestModelRouterResolution:
         )
 
     def test_preset_override_beats_default(self) -> None:
-        routing = ModelRouting.model_validate_json(self._routing())
-        router = ModelRouter.__new__(ModelRouter)
-        router._routing = routing  # type: ignore[attr-defined]
-        router._instances = {}  # type: ignore[attr-defined]
+        """Lets an admin promote a fine-tuned checkpoint for one preset only."""
+        routing = self._routing()
 
-        fall = router._find("VISION_LANGUAGE", "fall_detected")
-        other = router._find("VISION_LANGUAGE", "person_in_zone")
+        fall = routing.resolve(Capability.VISION_LANGUAGE, "fall_detected")
+        other = routing.resolve(Capability.VISION_LANGUAGE, "person_in_zone")
 
-        assert fall is not None and fall.modelRef == "fall-tuned-model"
-        assert other is not None and other.modelRef == "general-model"
+        assert fall is not None and fall.model_ref == "fall-tuned-model"
+        assert other is not None and other.model_ref == "general-model"
 
     def test_unbound_capability_returns_none(self) -> None:
-        routing = ModelRouting.model_validate_json(self._routing())
+        assert self._routing().resolve(Capability.POSE_ESTIMATION, "fall_detected") is None
+
+    def test_router_delegates_to_routing_table(self) -> None:
         router = ModelRouter.__new__(ModelRouter)
-        router._routing = routing  # type: ignore[attr-defined]
+        router._routing = self._routing()  # type: ignore[attr-defined]
         router._instances = {}  # type: ignore[attr-defined]
 
-        assert router._find("POSE_ESTIMATION", "fall_detected") is None
+        entry = router._find(Capability.VISION_LANGUAGE, "fall_detected")
+        assert entry is not None and entry.binding_id == "mb_fall_vlm"

@@ -1,0 +1,275 @@
+"""Scheduled background work.
+
+Retries live here, on a timer reading the database, rather than as in-process timers. An
+in-memory retry vanishes with the process; a row with ``next_attempt_at`` survives a crash, a
+deploy, and a scale-down, and any replica can pick it up.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime, timedelta
+
+import sqlalchemy as sa
+from sqlalchemy.orm import selectinload
+from visionpilot_core.enums import DeliveryStatus
+
+from ..db import session_scope
+from ..models import (
+    ActionDelivery,
+    Event,
+    EventMedia,
+    Organization,
+    TriggerAction,
+)
+from .storage import Storage
+
+log = logging.getLogger(__name__)
+
+
+class Sweeps:
+    """Registered on an APScheduler instance by ``lifespan``."""
+
+    def __init__(self, orchestrator, storage: Storage | None = None) -> None:  # noqa: ANN001
+        self.orchestrator = orchestrator
+        self.storage = storage
+        # Guards against a slow sweep overlapping its next tick.
+        self._running: set[str] = set()
+
+    def _claim(self, name: str) -> bool:
+        if name in self._running:
+            return False
+        self._running.add(name)
+        return True
+
+    def _release(self, name: str) -> None:
+        self._running.discard(name)
+
+    # ------------------------------------------------------------------ retries
+
+    async def retry_due_deliveries(self) -> None:
+        """Every 30s: send anything due."""
+        if not self._claim("retry"):
+            return
+        try:
+            async with session_scope() as session:
+                due = (
+                    (
+                        await session.execute(
+                            sa.select(ActionDelivery.id)
+                            .where(
+                                ActionDelivery.status == DeliveryStatus.PENDING,
+                                sa.or_(
+                                    ActionDelivery.next_attempt_at <= datetime.now(UTC),
+                                    # Planned but never attempted — the common case after a
+                                    # crash between the plan and execute phases.
+                                    sa.and_(
+                                        ActionDelivery.next_attempt_at.is_(None),
+                                        ActionDelivery.attempts == 0,
+                                    ),
+                                ),
+                            )
+                            # Bounded so one backlog burst cannot monopolise the worker.
+                            .order_by(ActionDelivery.created_at.asc())
+                            .limit(100)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+
+            if not due:
+                return
+            log.info("retrying %d pending delivery(ies)", len(due))
+
+            for delivery_id in due:
+                async with session_scope() as session:
+                    await self.orchestrator.execute_delivery(session, delivery_id)
+        except Exception as exc:  # noqa: BLE001
+            log.error("retry sweep failed: %s", exc)
+        finally:
+            self._release("retry")
+
+    # ------------------------------------------------------------------ escalation
+
+    async def escalate_unacknowledged(self) -> None:
+        """Every minute: move an unacknowledged alert to the next action in the chain.
+
+        This is what turns "we sent an SMS" into "somebody actually responded", which for a fall
+        alert is the entire value of the product.
+        """
+        if not self._claim("escalate"):
+            return
+        try:
+            now = datetime.now(UTC)
+
+            async with session_scope() as session:
+                candidates = (
+                    (
+                        await session.execute(
+                            sa.select(ActionDelivery)
+                            .join(
+                                TriggerAction,
+                                TriggerAction.id == ActionDelivery.trigger_action_id,
+                            )
+                            .where(
+                                ActionDelivery.status == DeliveryStatus.SENT,
+                                ActionDelivery.acked_at.is_(None),
+                                ActionDelivery.sent_at.is_not(None),
+                                TriggerAction.escalate_after_seconds.is_not(None),
+                            )
+                            .options(selectinload(ActionDelivery.trigger_action))
+                            .limit(100)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+
+                to_escalate: list[str] = []
+
+                for delivery in candidates:
+                    action = delivery.trigger_action
+                    window = action.escalate_after_seconds
+                    sent_at = delivery.sent_at
+                    if window is None or sent_at is None:
+                        continue
+                    if sent_at.tzinfo is None:
+                        sent_at = sent_at.replace(tzinfo=UTC)
+                    if now - sent_at < timedelta(seconds=window):
+                        continue
+
+                    next_action = (
+                        await session.execute(
+                            sa.select(TriggerAction)
+                            .where(
+                                TriggerAction.trigger_id == action.trigger_id,
+                                TriggerAction.position > action.position,
+                                TriggerAction.enabled.is_(True),
+                            )
+                            .order_by(TriggerAction.position.asc())
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+
+                    if next_action is None:
+                        continue
+
+                    # Already escalated to this action for this event? Skip, or the sweep
+                    # re-escalates every minute forever.
+                    already = (
+                        await session.execute(
+                            sa.select(ActionDelivery.id).where(
+                                ActionDelivery.event_id == delivery.event_id,
+                                ActionDelivery.trigger_action_id == next_action.id,
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if already is not None:
+                        continue
+
+                    log.warning(
+                        "escalating event %s: %s unacknowledged after %ds, escalating to %s",
+                        delivery.event_id,
+                        action.type.value,
+                        window,
+                        next_action.type.value,
+                    )
+                    to_escalate.append(delivery.event_id)
+
+            for event_id in dict.fromkeys(to_escalate):
+                async with session_scope() as session:
+                    await self.orchestrator.plan_deliveries(session, event_id)
+                async with session_scope() as session:
+                    await self.orchestrator.execute_pending(session, event_id)
+        except Exception as exc:  # noqa: BLE001
+            log.error("escalation sweep failed: %s", exc)
+        finally:
+            self._release("escalate")
+
+    # ------------------------------------------------------------------ retention
+
+    async def reap_expired_media(self) -> None:
+        """Hourly: delete footage past its retention date.
+
+        A compliance obligation, not housekeeping: a tenant promising 30-day retention must
+        actually stop holding video on day 31, and unbounded clip storage is also the
+        fastest-growing line on the hosting bill.
+
+        Objects are deleted before their rows, and only what the object store confirmed. A crash
+        between the two leaves an orphaned row that the next sweep retries — the safe direction,
+        since the opposite order loses the pointer to a file that still exists.
+        """
+        if not self._claim("media"):
+            return
+        try:
+            async with session_scope() as session:
+                expired = (
+                    (
+                        await session.execute(
+                            sa.select(EventMedia.id, EventMedia.storage_key)
+                            .where(
+                                EventMedia.expires_at <= datetime.now(UTC),
+                                EventMedia.storage_key.is_not(None),
+                            )
+                            .limit(1000)
+                        )
+                    )
+                    .tuples()
+                    .all()
+                )
+
+            if not expired:
+                return
+
+            keys = [key for _, key in expired if key]
+            deleted = await self.storage.delete_objects(keys) if self.storage else 0
+
+            async with session_scope() as session:
+                await session.execute(
+                    sa.delete(EventMedia).where(EventMedia.id.in_([mid for mid, _ in expired]))
+                )
+
+            log.info(
+                "retention sweep: removed %d/%d object(s) and %d media row(s)",
+                deleted,
+                len(keys),
+                len(expired),
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.error("retention sweep failed: %s", exc)
+        finally:
+            self._release("media")
+
+    async def reap_expired_events(self) -> None:
+        """Daily: prune event metadata past the tenant's longer event retention."""
+        if not self._claim("events"):
+            return
+        try:
+            async with session_scope() as session:
+                orgs = (
+                    (
+                        await session.execute(
+                            sa.select(Organization.id, Organization.event_retention_days)
+                        )
+                    )
+                    .tuples()
+                    .all()
+                )
+
+                for org_id, days in orgs:
+                    cutoff = datetime.now(UTC) - timedelta(days=days)
+                    result = await session.execute(
+                        sa.delete(Event).where(Event.org_id == org_id, Event.detected_at < cutoff)
+                    )
+                    if result.rowcount:
+                        log.info(
+                            "pruned %d event(s) older than %dd for org %s",
+                            result.rowcount,
+                            days,
+                            org_id,
+                        )
+        except Exception as exc:  # noqa: BLE001
+            log.error("event retention sweep failed: %s", exc)
+        finally:
+            self._release("events")

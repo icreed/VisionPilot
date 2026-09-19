@@ -36,7 +36,8 @@ def test_module_imports(module: str) -> None:
 
 def test_bus_comes_from_shared_contracts() -> None:
     """One Bus implementation, in the shared package — not a per-worker copy."""
-    from visionpilot_contracts import Bus as SharedBus
+    from visionpilot_core import Bus as SharedBus
+
     from visionpilot_ingest import main
 
     assert main.Bus is SharedBus
@@ -109,9 +110,7 @@ class TestRingBuffer:
     def _ring(tmp_path: pathlib.Path):
         from visionpilot_ingest.ring_buffer import RingBuffer
 
-        ring = RingBuffer(
-            str(tmp_path), "src_1", retention_seconds=30, segment_seconds=2
-        )
+        ring = RingBuffer(str(tmp_path), "src_1", retention_seconds=30, segment_seconds=2)
         ring.prepare()
         return ring
 
