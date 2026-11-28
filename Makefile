@@ -19,7 +19,7 @@ FIRMWARE  := apps/firmware
 FW_BUILD  := $(FIRMWARE)/build
 FW_SRCS   := $(wildcard $(FIRMWARE)/src/protocol/*.cpp) $(FIRMWARE)/src/safety/safety.cpp \
              $(FIRMWARE)/src/net/topics.cpp $(FIRMWARE)/src/provisioning/provisioning.cpp \
-             $(FIRMWARE)/src/ota/ota_policy.cpp
+             $(FIRMWARE)/src/ota/ota_policy.cpp $(FIRMWARE)/src/ble/ble_layout.cpp
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-web install-models infra infra-down db-upgrade db-downgrade \
@@ -98,7 +98,7 @@ test-py: ## Run the Python suites
 firmware-test: ## Host C++ tests for the firmware logic, plus the Python cross-check
 	@mkdir -p $(FW_BUILD)
 	g++ -std=c++17 -Wall -Wextra -Werror -o $(FW_BUILD)/host_tests $(FIRMWARE)/test/test_main.cpp $(FW_SRCS)
-	$(FW_BUILD)/host_tests $(FIRMWARE)/test/vectors.json
+	$(FW_BUILD)/host_tests $(FIRMWARE)/test/vectors.json $(FIRMWARE)/test/ble_layout.json
 	$(PY) -m pytest $(FIRMWARE)/tests -q
 
 firmware-vectors: ## Regenerate the firmware cross-check vectors from packages/core

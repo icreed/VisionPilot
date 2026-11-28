@@ -28,6 +28,7 @@ struct Json {
   static Json integer(int64_t v) { Json j; j.type = Type::Int; j.i = v; return j; }
   static Json string(const std::string& v) { Json j; j.type = Type::String; j.s = v; return j; }
   static Json object() { Json j; j.type = Type::Object; return j; }
+  static Json array() { Json j; j.type = Type::Array; return j; }
 
   // Object helpers. `set` replaces an existing key.
   const Json* find(const std::string& key) const;

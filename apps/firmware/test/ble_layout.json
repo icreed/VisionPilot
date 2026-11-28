@@ -1,0 +1,47 @@
+{
+  "description": "Shared BLE GATT layout. Hand-maintained. Read by the firmware host tests (test_main.cpp) and by apps/connector/tests/test_ble_layout.py: change both sides together.",
+  "service": "7f4e0001-5a1b-4c2d-9e3f-0a1b2c3d4e5f",
+  "characteristics": {
+    "setup_code": "7f4e0002-5a1b-4c2d-9e3f-0a1b2c3d4e5f",
+    "provision": "7f4e0003-5a1b-4c2d-9e3f-0a1b2c3d4e5f",
+    "status": "7f4e0004-5a1b-4c2d-9e3f-0a1b2c3d4e5f",
+    "report": "7f4e0005-5a1b-4c2d-9e3f-0a1b2c3d4e5f"
+  },
+  "status_ok": "ok",
+  "chunk": 180,
+  "max_report_bytes": 4000,
+  "max_provision_bytes": 1024,
+  "chunk_sizes": [
+    {
+      "total": 0,
+      "sizes": []
+    },
+    {
+      "total": 1,
+      "sizes": [
+        1
+      ]
+    },
+    {
+      "total": 180,
+      "sizes": [
+        180
+      ]
+    },
+    {
+      "total": 181,
+      "sizes": [
+        180,
+        1
+      ]
+    },
+    {
+      "total": 400,
+      "sizes": [
+        180,
+        180,
+        40
+      ]
+    }
+  ]
+}

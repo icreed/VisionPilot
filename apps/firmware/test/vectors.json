@@ -174,6 +174,36 @@
         "ts": 1800000000
       },
       "expected": "{\"device_id\":\"dev_fixture0001\",\"firmware_version\":null,\"online\":true,\"override\":false,\"power_w\":null,\"relay_on\":false,\"rssi\":null,\"signature\":\"6c8c07f07d6d84c31a2a1b9f83dfaaf01060ff0037d56370f388f9e2b06a430d\",\"ts\":1800000000,\"uptime_s\":null}"
+    },
+    {
+      "input": {
+        "relay_on": true,
+        "online": true,
+        "firmware_version": "0.2.0",
+        "uptime_s": 12,
+        "rssi": -70,
+        "override": false,
+        "sensors": [
+          {
+            "name": "Front door",
+            "kind": "CONTACT",
+            "active": true
+          },
+          {
+            "name": "Hall.1",
+            "kind": "MOTION",
+            "active": false
+          },
+          {
+            "name": "Kitchen_smoke-2",
+            "kind": "SMOKE",
+            "active": false
+          }
+        ],
+        "device_id": "dev_fixture0001",
+        "ts": 1800000000
+      },
+      "expected": "{\"device_id\":\"dev_fixture0001\",\"firmware_version\":\"0.2.0\",\"online\":true,\"override\":false,\"power_w\":null,\"relay_on\":true,\"rssi\":-70,\"sensors\":[{\"active\":true,\"kind\":\"CONTACT\",\"name\":\"Front door\"},{\"active\":false,\"kind\":\"MOTION\",\"name\":\"Hall.1\"},{\"active\":false,\"kind\":\"SMOKE\",\"name\":\"Kitchen_smoke-2\"}],\"signature\":\"7ddb4b1ab27d90299974cad7f0ab0b7fd91897e2e6ea1dff62291f515230d8e3\",\"ts\":1800000000,\"uptime_s\":12}"
     }
   ]
 }

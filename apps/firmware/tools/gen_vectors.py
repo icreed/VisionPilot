@@ -183,6 +183,19 @@ def build() -> dict:
             "rssi": None,
             "override": False,
         },
+        {
+            "relay_on": True,
+            "online": True,
+            "firmware_version": "0.2.0",
+            "uptime_s": 12,
+            "rssi": -70,
+            "override": False,
+            "sensors": [
+                {"name": "Front door", "kind": "CONTACT", "active": True},
+                {"name": "Hall.1", "kind": "MOTION", "active": False},
+                {"name": "Kitchen_smoke-2", "kind": "SMOKE", "active": False},
+            ],
+        },
     ):
         report = protocol.build_state_report(key, device_id=DEVICE, now=NOW_DT, **kwargs)
         states.append(

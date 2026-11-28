@@ -32,7 +32,7 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
 - [ ] **P1-08** BLE and temporary AP provisioning, factory reset. Source: HARDWARE.md, Provisioning, Factory reset.
   - Accept: setup code per unit, Wi-Fi credentials never over an unauthenticated channel, AP closes after 10 minutes or on success.
   - Accept: 10 second button hold wipes Wi-Fi, credential and org, restores safe state, re-enters provisioning.
-  - Status: partial. Provisioning window (10 minutes, 5 attempts, closes on success) and the 10 second reset hold are host tested. The temporary AP flow and factory reset are written in `src/provisioning/provisioning_ap.cpp` and `main.cpp`, not compiled or run on hardware. Not done: BLE.
+  - Status: partial. Provisioning window (10 minutes, 5 attempts, closes on success) and the 10 second reset hold are host tested. The temporary AP flow and factory reset are written in `src/provisioning/provisioning_ap.cpp` and `main.cpp`, not compiled or run on hardware. BLE: the GATT layout and provisioning framing are in `src/ble/ble_layout.*` (host tested against the shared `test/ble_layout.json`, which a connector test also reads); the NimBLE glue `src/ble/ble_gatt.cpp` is not compiled or run and is not started from `main.cpp`. Web Bluetooth is not done.
 - [ ] **P1-09** Self-hosted Mosquitto with TLS and per-device ACLs. Source: HARDWARE.md, MQTT broker choice.
   - Accept: compose service, TLS only, per-device ACL (`cmd` subscribe, `state`/`ack`/`hb` publish, no wildcards), only platform services publish to `cmd`.
   - Accept: documented EMQX migration steps and connection limits.
@@ -69,7 +69,7 @@ These are the not-done parts of the partial items above, collected so none is lo
 - Closed in the close-gaps task (tested on SQLite only, not on Postgres, a broker or hardware): automatic broker credential and ACL sync (file regeneration with read-back check and reload command, a real reload is unverified); state report replay record per device (same-second copy still possible); login throttling that third parties cannot use to lock an account, with a step-up hook (Turnstile untested live, no widget in the web form); third-party dispatch no longer holds a DB session during HTTP; auto-off sweep uses `FOR UPDATE SKIP LOCKED` (asserted on the compiled Postgres SQL, not run against Postgres); `requiresConfirmation` defaults to true with an audited opt-out; sources, triggers and deliveries lists return `{items, nextCursor}` (breaking API change).
 - Ed25519 envelope signing, key ids and a timeout alert for commands (P1-03). Only HMAC-SHA256 exists.
 - Ed25519 OTA verifier, download, dual partition rollback, staged rollout, secure boot and flash encryption docs (P1-07). The default verifier refuses every image.
-- BLE provisioning and Web Bluetooth (P1-08).
+- Compiling and running the BLE glue on an ESP32, starting it from `main.cpp`, and Web Bluetooth (P1-08).
 - Heartbeat does not carry safety timers (P1-06). No firmware has been compiled for or run on an ESP32.
 - EMQX migration steps (P1-09) and a real broker run of the Mosquitto config.
 - Batched writes in the MQTT bridge (P1-10). Tested with an in-memory transport only.

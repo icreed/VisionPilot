@@ -17,7 +17,7 @@ The access point closes after 10 minutes, after success, and after 5 wrong setup
 
 ## BLE (planned)
 
-The web app will connect over Web Bluetooth where the browser supports it, authenticate with the setup code and send the same data. Not implemented. Use the access point, or the connector later.
+The layout and framing are implemented in `src/ble` (setup code written first, payload in chunks of at most 180 bytes, status `ok` once the JSON is complete, report characteristic holds the signed state report). The glue is uncompiled and not started from `main.cpp`. Web Bluetooth is not implemented. Use the access point, or the connector later.
 
 ## Factory reset
 

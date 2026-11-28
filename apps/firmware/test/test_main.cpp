@@ -4,6 +4,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "../src/ble/ble_layout.h"
 #include "../src/ota/ota_policy.h"
 #include "../src/protocol/json.h"
 #include "../src/protocol/messages.h"
@@ -141,6 +142,12 @@ static void test_vectors(const char* path) {
     info.rssi = int(rssi->i);
     info.override_active = in->find("override")->b;
     info.ts = in->find("ts")->i;
+    if (const Json* sensors = in->find("sensors")) {
+      for (const Json& sj : sensors->a) {
+        info.sensors.push_back(
+            {sj.find("name")->s, sj.find("kind")->s, sj.find("active")->b});
+      }
+    }
     CHECK_EQ(build_state_report(key, info), item.find("expected")->s);
   }
 }
@@ -315,11 +322,68 @@ static void test_ota() {
   CHECK(!image_matches_manifest(OtaManifest{5, 1000, hash}, std::string(64, 'b')));
 }
 
+// ------------------------------------------------------------------ BLE layout
+
+static void test_ble_layout(const char* path) {
+  Json v;
+  CHECK(parse_json(read_file(path), v));
+  const Json* ch = v.find("characteristics");
+  CHECK_EQ(std::string(kBleServiceUuid), v.find("service")->s);
+  CHECK_EQ(std::string(kBleSetupCodeUuid), ch->find("setup_code")->s);
+  CHECK_EQ(std::string(kBleProvisionUuid), ch->find("provision")->s);
+  CHECK_EQ(std::string(kBleStatusUuid), ch->find("status")->s);
+  CHECK_EQ(std::string(kBleReportUuid), ch->find("report")->s);
+  CHECK_EQ(std::string(kBleStatusOk), v.find("status_ok")->s);
+  CHECK(int64_t(kBleChunk) == v.find("chunk")->i);
+  CHECK(int64_t(kBleMaxReportBytes) == v.find("max_report_bytes")->i);
+  CHECK(int64_t(kBleMaxProvisionBytes) == v.find("max_provision_bytes")->i);
+  for (const Json& item : v.find("chunk_sizes")->a) {
+    std::vector<size_t> got = ble_chunk_sizes(size_t(item.find("total")->i));
+    const Json* want = item.find("sizes");
+    CHECK(got.size() == want->a.size());
+    for (size_t n = 0; n < got.size() && n < want->a.size(); n++) {
+      CHECK(int64_t(got[n]) == want->a[n].i);
+    }
+  }
+  CHECK(ble_report_fits(std::string(kBleMaxReportBytes, 'x')));
+  CHECK(!ble_report_fits(std::string(kBleMaxReportBytes + 1, 'x')));
+
+  {  // provisioning session: code first, chunked payload, status ok only when complete
+    std::string payload = "{\"ssid\":\"net\",\"pass\":\"" + std::string(300, 'p') + "\"}";
+    BleProvisionSession s("123456", 0);
+    CHECK_EQ(s.status(), "denied");
+    CHECK(!s.write_provision(payload.substr(0, 10)));  // refused before the code
+    CHECK(!s.write_setup_code("000000", 1000));
+    CHECK_EQ(s.status(), "denied");
+    CHECK(s.write_setup_code("123456", 2000));
+    size_t pos = 0;
+    for (size_t size : ble_chunk_sizes(payload.size())) {
+      CHECK_EQ(s.status(), "wait");
+      CHECK(s.write_provision(payload.substr(pos, size)));
+      pos += size;
+    }
+    CHECK_EQ(s.status(), kBleStatusOk);
+    CHECK_EQ(s.payload(), payload);
+  }
+  {  // too many wrong codes lock the session; oversize payload fails it
+    BleProvisionSession s("123456", 0);
+    for (int n = 0; n < kMaxSetupCodeAttempts; n++) CHECK(!s.write_setup_code("bad", 10));
+    CHECK(!s.write_setup_code("123456", 20));
+    BleProvisionSession big("123456", 0);
+    CHECK(big.write_setup_code("123456", 5));
+    bool refused = false;
+    for (int n = 0; n < 10 && !refused; n++) refused = !big.write_provision(std::string(180, 'a'));
+    CHECK(refused);
+    CHECK_EQ(big.status(), "error");
+  }
+}
+
 int main(int argc, char** argv) {
   const char* vectors = argc > 1 ? argv[1] : "apps/firmware/test/vectors.json";
   test_sha_hmac();
   test_json();
   test_vectors(vectors);
+  test_ble_layout(argc > 2 ? argv[2] : "apps/firmware/test/ble_layout.json");
   test_nonce_window();
   test_safety();
   test_relay_topics();

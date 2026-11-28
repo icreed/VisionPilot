@@ -141,6 +141,17 @@ std::string build_state_report(const std::string& key_hex, const StateInfo& info
   m.set("uptime_s", info.has_uptime ? Json::integer(info.uptime_s) : Json::null());
   m.set("rssi", info.has_rssi ? Json::integer(info.rssi) : Json::null());
   m.set("override", Json::boolean(info.override_active));
+  if (!info.sensors.empty()) {
+    Json list = Json::array();
+    for (size_t n = 0; n < info.sensors.size() && n < kMaxSensors; n++) {
+      Json s = Json::object();
+      s.set("name", Json::string(info.sensors[n].name));
+      s.set("kind", Json::string(info.sensors[n].kind));
+      s.set("active", Json::boolean(info.sensors[n].active));
+      list.a.push_back(s);
+    }
+    m.set("sensors", list);
+  }
   m.set("ts", Json::integer(info.ts));
   m.set("signature", Json::string(sign(key_hex, m)));
   return canonical_json(m);

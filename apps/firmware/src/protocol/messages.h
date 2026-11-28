@@ -9,6 +9,7 @@
 #include <deque>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace vp {
 
@@ -63,6 +64,15 @@ std::string build_ack(const std::string& key_hex, const std::string& device_id,
                       const std::string& command_id, bool accepted, bool has_state, bool state,
                       const std::string& reason, int64_t ts);
 
+// One sensor input. `kind` is CONTACT, MOTION or SMOKE; `active` means open or triggered.
+struct SensorInfo {
+  std::string name;  // 1..40 chars of [A-Za-z0-9 _.-], validated by the server
+  std::string kind;
+  bool active = false;
+};
+
+const size_t kMaxSensors = 8;  // matches StateReport.sensors max_length on the server
+
 struct StateInfo {
   std::string device_id;
   bool relay_on = false;
@@ -73,6 +83,9 @@ struct StateInfo {
   bool has_rssi = false;
   int rssi = 0;
   bool override_active = false;
+  // Left out of the signed bytes while empty, like the server, so reports without sensors are
+  // unchanged. Entries beyond kMaxSensors are dropped.
+  std::vector<SensorInfo> sensors;
   int64_t ts = 0;
 };
 
