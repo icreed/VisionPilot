@@ -65,9 +65,18 @@ export function SchemaForm({
   );
 }
 
+/** `X | null` arrives as anyOf [X, null]. Render X; an empty field then means "unset". */
+function unwrapNullable(schema: JsonSchema): JsonSchema {
+  if (!schema.anyOf) return schema;
+  const rest = schema.anyOf.filter((entry) => entry.type !== 'null');
+  if (rest.length !== 1) return schema;
+  const { anyOf: _anyOf, ...outer } = schema;
+  return { ...rest[0]!, ...outer };
+}
+
 function SchemaField({
   name,
-  schema,
+  schema: rawSchema,
   value,
   required,
   error,
@@ -82,6 +91,7 @@ function SchemaField({
   disabled?: boolean;
   onChange: (value: unknown) => void;
 }) {
+  const schema = unwrapNullable(rawSchema);
   const label = humaniseKey(name);
   const hint = schema.description;
 

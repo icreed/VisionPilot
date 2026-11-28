@@ -318,10 +318,12 @@ class TestActions:
         body = _render_body(ctx, config)
         assert ctx.event_url in body
 
-    def test_catalog_marks_unbuilt_actions_unavailable(self) -> None:
+    def test_catalog_lists_every_action_as_available(self) -> None:
         catalog = {entry["type"]: entry for entry in describe_actions()}
         assert catalog["EMAIL"]["available"] is True
-        assert catalog["VOICE"]["available"] is False
+        assert catalog["VOICE"]["available"] is True
+        assert catalog["WEBHOOK"]["available"] is True
+        assert catalog["PUSH"]["available"] is True
         # Physical world, so it can never be a plain notification.
         assert catalog["RELAY"]["available"] is True
         assert catalog["RELAY"]["tier"] == "PHYSICAL"

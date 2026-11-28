@@ -15,6 +15,7 @@ const NAV = [
   { href: '/triggers', label: 'Triggers' },
 ];
 const DEVICES_NAV = { href: '/devices', label: 'Devices' };
+const NOTIFICATIONS_NAV = { href: '/settings/notifications', label: 'Notifications' };
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -49,7 +50,13 @@ function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const base = showDevices ? [...NAV, DEVICES_NAV] : NAV;
+  const showNotifications =
+    flags['feature.push'] === true || flags['feature.voice'] === true;
+  const base = [
+    ...NAV,
+    ...(showDevices ? [DEVICES_NAV] : []),
+    ...(showNotifications ? [NOTIFICATIONS_NAV] : []),
+  ];
   const nav = isPlatformAdmin
     ? [
         ...base,

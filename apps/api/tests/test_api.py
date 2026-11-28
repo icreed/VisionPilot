@@ -107,7 +107,7 @@ class TestCatalog:
         actions = {a["type"]: a for a in body["actions"]}
         assert actions["EMAIL"]["available"] is True
         assert actions["RELAY"]["available"] is True
-        assert actions["VOICE"]["available"] is False
+        assert actions["VOICE"]["available"] is True
 
     async def test_config_schema_drives_the_form(
         self, client: AsyncClient, seeded: dict, auth
@@ -449,7 +449,7 @@ class TestTriggerActions:
         assert response.status_code == 201
         assert response.json()["tier"] == "NOTIFY"
 
-    async def test_rejects_unimplemented_action(
+    async def test_rejects_action_whose_flag_is_off(
         self, client: AsyncClient, seeded: dict, auth, trigger_id: str
     ) -> None:
         headers = await auth(seeded["owner_email"])
@@ -459,7 +459,7 @@ class TestTriggerActions:
             json={"type": "VOICE", "config": {}},
         )
         assert response.status_code == 400
-        assert "not available" in response.json()["detail"]
+        assert "not enabled" in response.json()["detail"]
 
     async def test_rejects_invalid_recipient(
         self, client: AsyncClient, seeded: dict, auth, trigger_id: str

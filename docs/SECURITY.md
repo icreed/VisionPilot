@@ -70,6 +70,10 @@ Applies to outbound webhooks, camera URLs entered by users, and connector-reacha
 - Browser camera publish tokens are random, stored as SHA-256, expire after 60 s and are consumed by one conditional UPDATE. The MediaMTX hook is authenticated by a shared secret in its URL (404 otherwise), exempt from the shared write bucket, and limits failures per client address. Reads are allowed only for the ingest user over RTSP. Keep RTSP (8554) and the control API (9997) off the public network.
 - ONVIF discovery returns only addresses whose host equals the datagram's sender, rejects DOCTYPE and ENTITY, and fetches nothing.
 
+### Webhook and push targets
+
+Webhook action URLs and push subscription endpoints are user supplied. Both are sent through `safe_request` (see above): https only, every resolved address must be public, the connection goes to the vetted address, no redirects, capped response size. Push endpoints get a syntax and literal IP check when stored and the full check on each send. Subscription auth secrets are encrypted at rest, and the API never returns an endpoint or key after registration. The service worker caches no API data and accepts only same-origin paths from a push payload.
+
 ## Secrets handling
 
 - Secrets come from environment or a secret manager, never from the repository or logs.

@@ -13,14 +13,21 @@ import os
 from ..enums import ActionTier, ActionType
 from .base import ActionContext, ActionHandler, ActionResult
 from .email import EmailActionHandler, EmailConfig
+from .push import PushActionHandler, PushConfig
 from .relay import RelayActionHandler, RelayConfig
+from .runtime import ActionRuntime, PushOutcome, get_action_runtime, set_action_runtime
 from .sms import SmsActionHandler, SmsConfig
+from .voice import VoiceActionHandler, VoiceConfig
+from .webhook import WebhookActionHandler, WebhookConfig
 
 #: The single place a new action is registered.
 HANDLER_LIST: list[ActionHandler] = [
     EmailActionHandler(),
     SmsActionHandler(),
     RelayActionHandler(),
+    WebhookActionHandler(),
+    PushActionHandler(),
+    VoiceActionHandler(),
 ]
 
 _REGISTRY: dict[ActionType, ActionHandler] = {}
@@ -31,31 +38,9 @@ for _handler in HANDLER_LIST:
 
 
 #: Types the schema and UI know about but that have no handler yet. Surfaced to the web app
-#: as unavailable so the roadmap is visible without pretending they work. Each becomes a
-#: real entry above by adding one module.
-PLANNED_ACTIONS: list[dict] = [
-    {
-        "type": ActionType.VOICE.value,
-        "label": "Place a phone call",
-        "description": (
-            "Calls a number and reads the alert aloud. The right escalation step when an "
-            "SMS goes unacknowledged."
-        ),
-        "tier": ActionTier.NOTIFY.value,
-    },
-    {
-        "type": ActionType.PUSH.value,
-        "label": "Push to the mobile app",
-        "description": ("Sends the alert with snapshot and clip to the VisionPilot mobile app."),
-        "tier": ActionTier.NOTIFY.value,
-    },
-    {
-        "type": ActionType.WEBHOOK.value,
-        "label": "Call a webhook",
-        "description": "POSTs the event payload to your own endpoint for custom integrations.",
-        "tier": ActionTier.NOTIFY.value,
-    },
-]
+#: as unavailable so the roadmap is visible without pretending they work. Empty now that every
+#: ActionType has a handler.
+PLANNED_ACTIONS: list[dict] = []
 
 
 class UnknownActionError(LookupError):
@@ -117,6 +102,16 @@ def is_dry_run() -> bool:
 
 __all__ = [
     "ActionContext",
+    "ActionRuntime",
+    "get_action_runtime",
+    "PushActionHandler",
+    "PushConfig",
+    "PushOutcome",
+    "set_action_runtime",
+    "VoiceActionHandler",
+    "VoiceConfig",
+    "WebhookActionHandler",
+    "WebhookConfig",
     "ActionHandler",
     "ActionResult",
     "describe_actions",

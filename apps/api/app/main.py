@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from visionpilot_core import Bus
 from visionpilot_core.actions.relay import set_relay_dispatcher
+from visionpilot_core.actions.runtime import set_action_runtime
 
 from .clientip import parse_networks
 from .config import get_settings
@@ -38,9 +39,12 @@ from .routers import (
     events,
     flags,
     health,
+    push,
     sources,
     triggers,
+    voice,
 )
+from .services.action_runtime import ActionRuntimeService
 from .services.consumers import ClipConsumer, EventConsumer, SourceControlConsumer
 from .services.devices import DeviceService
 from .services.flags import FlagService
@@ -111,6 +115,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.devices = device_service
     set_relay_dispatcher(device_service)
+    action_runtime = ActionRuntimeService(app.state.flags, safe_request)
+    app.state.action_runtime = action_runtime
+    set_action_runtime(action_runtime)
     if transport is not None:
         try:
             await transport.start()
@@ -208,6 +215,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         for consumer in consumers:
             await consumer.stop()
         set_relay_dispatcher(None)
+        set_action_runtime(None)
         if transport is not None:
             await transport.stop()
         await bus.close()
@@ -267,6 +275,8 @@ def create_app() -> FastAPI:
         deliveries.router,
         devices.router,
         devices.claim_router,
+        push.router,
+        voice.router,
         flags.router,
         admin.router,
         admin_console.router,

@@ -60,6 +60,17 @@ class Settings(BaseSettings):
     TWILIO_AUTH_TOKEN: str = ""
     TWILIO_FROM_NUMBER: str = ""
 
+    # ---------------- web push (feature.push) ----------------
+    #: VAPID key pair. Generate with ``python -m visionpilot_core.webpush``. Empty disables push.
+    VAPID_PRIVATE_KEY: str = ""
+    VAPID_SUBJECT: str = "mailto:admin@example.com"
+
+    # ---------------- voice (feature.voice) ----------------
+    #: The handler also needs the VOICE_REGISTRATION_CONFIRMED environment variable set to
+    #: ``true`` outside dry run (operator declaration that the sending number is registered).
+    VOICE_MAX_CALLS_PER_HOUR: Annotated[int, Field(ge=1)] = 10
+    VOICE_MONTHLY_CAP: Annotated[int, Field(ge=1)] = 100
+
     # ---------------- pipeline ----------------
     CLIP_PRE_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0
     CLIP_POST_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0

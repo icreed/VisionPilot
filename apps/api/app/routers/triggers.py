@@ -24,7 +24,7 @@ from visionpilot_core.enums import ActionType, ZoneRequirement
 from visionpilot_core.presets import UnknownPresetError, require_preset
 
 from ..deps import AdminDep, ClientIpDep, CurrentUserDep, SessionDep, require_member
-from ..models import CameraSource, Event, Trigger, TriggerAction, Zone
+from ..models import CameraSource, Event, Organization, Trigger, TriggerAction, Zone
 from ..pagination import paginate, set_next_cursor
 from ..schemas import (
     OkResponse,
@@ -38,6 +38,7 @@ from ..schemas import (
     ZoneOut,
 )
 from ..services import audit, devices
+from ..services.flags import EvalContext
 
 log = logging.getLogger(__name__)
 
@@ -145,6 +146,29 @@ async def _check_relay_device(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
+_ACTION_FLAGS = {
+    ActionType.WEBHOOK: "feature.webhooks",
+    ActionType.PUSH: "feature.push",
+    ActionType.VOICE: "feature.voice",
+}
+
+
+async def _check_action_flag(
+    request: Request, session: SessionDep, user: CurrentUserDep, action_type: ActionType
+) -> None:
+    """WEBHOOK, PUSH and VOICE ship dark: refuse to add them while their flag is off."""
+    flag = _ACTION_FLAGS.get(action_type)
+    if flag is None:
+        return
+    org = await session.get(Organization, user.org_id)
+    ctx = EvalContext(user_id=user.id, org_id=user.org_id, plan=org.plan if org else None)
+    if not await request.app.state.flags.is_enabled(session, flag, ctx):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f'The "{action_type.value}" action is not enabled for your organisation.',
+        )
+
+
 def _validate_action_config(action_type: ActionType, raw: Any) -> dict[str, Any]:
     try:
         handler = require_action_handler(action_type)
@@ -153,7 +177,7 @@ def _validate_action_config(action_type: ActionType, raw: Any) -> dict[str, Any]
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 f'The "{action_type.value}" action is not available yet. '
-                "Implemented: EMAIL, SMS, RELAY."
+                "Implemented: EMAIL, SMS, RELAY, WEBHOOK, PUSH, VOICE."
             ),
         ) from exc
     try:
@@ -480,6 +504,7 @@ async def delete_trigger(
     status_code=status.HTTP_201_CREATED,
 )
 async def add_action(
+    request: Request,
     trigger_id: str,
     body: TriggerActionCreate,
     session: SessionDep,
@@ -495,10 +520,11 @@ async def add_action(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 f'The "{body.type.value}" action is not available yet. '
-                "Implemented: EMAIL, SMS, RELAY."
+                "Implemented: EMAIL, SMS, RELAY, WEBHOOK, PUSH, VOICE."
             ),
         ) from None
 
+    await _check_action_flag(request, session, user, body.type)
     config = _validate_action_config(body.type, body.config)
     await _check_relay_device(session, user.org_id, body.type, config)
 
@@ -562,6 +588,7 @@ async def add_action(
 
 @router.patch("/{trigger_id}/actions/{action_id}", response_model=TriggerActionOut)
 async def update_action(
+    request: Request,
     trigger_id: str,
     action_id: str,
     body: TriggerActionUpdate,
@@ -584,6 +611,7 @@ async def update_action(
         )
 
     if body.config is not None:
+        await _check_action_flag(request, session, user, action.type)
         action.config = _validate_action_config(action.type, body.config)
         await _check_relay_device(session, user.org_id, action.type, action.config)
     for field in ("include_thumbnail", "include_clip", "enabled", "position"):

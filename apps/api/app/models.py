@@ -893,3 +893,57 @@ class DeviceStateLog(Base):
     online: Mapped[bool] = mapped_column(default=True, nullable=False)
     power_w: Mapped[float | None] = mapped_column()
     at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=_now, nullable=False)
+
+
+# ============================================================ phase 2 actions
+
+
+class PushSubscription(Base, TimestampMixin):
+    """One browser or installed PWA that agreed to receive Web Push."""
+
+    __tablename__ = "push_subscriptions"
+    __table_args__ = (
+        sa.Index("ix_push_subscriptions_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_push_subscriptions_user", "user_id"),
+    )
+
+    id: Mapped[str] = _id_column("pus")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    #: The push service URL. It is a bearer capability: anyone holding it with the keys can
+    #: push to this browser, so it is never returned by the API after registration.
+    endpoint: Mapped[str] = mapped_column(sa.String(1000), unique=True, nullable=False)
+    p256dh: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    #: Encrypted at rest with CREDENTIAL_ENCRYPTION_KEY.
+    auth_encrypted: Mapped[str] = mapped_column(sa.String(300), nullable=False)
+    user_agent: Mapped[str | None] = mapped_column(sa.String(300))
+    last_success_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+class VoiceConsent(Base, TimestampMixin):
+    """Record that an organisation holds consent to call a number. Revoked, never deleted."""
+
+    __tablename__ = "voice_consents"
+    __table_args__ = (
+        sa.Index("ix_voice_consents_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_voice_consents_org_phone", "org_id", "phone"),
+    )
+
+    id: Mapped[str] = _id_column("vcn")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    phone: Mapped[str] = mapped_column(sa.String(20), nullable=False)
+    #: Who the organisation says gave consent, and how, in their own words.
+    holder_name: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    evidence: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    granted_by_id: Mapped[str | None] = mapped_column(sa.String(32))
+    granted_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    revoked_by_id: Mapped[str | None] = mapped_column(sa.String(32))

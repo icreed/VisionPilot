@@ -155,6 +155,8 @@ export interface JsonSchema {
   maxItems?: number;
   format?: string;
   pattern?: string;
+  /** Pydantic emits `anyOf: [X, {type: 'null'}]` for optional fields. */
+  anyOf?: JsonSchema[];
 }
 
 export type EventStatus = 'CANDIDATE' | 'CONFIRMED' | 'SUPPRESSED' | 'DISMISSED';
@@ -426,4 +428,25 @@ export interface DeviceCredentials {
   brokerUrl: string;
   commandTopic: string;
   publishTopics: string[];
+}
+
+// ---------------- Notifications (push, voice) ----------------
+
+export interface PushSubscriptionRecord {
+  id: string;
+  userId: string;
+  service: string;
+  userAgent: string | null;
+  createdAt: string;
+  lastSuccessAt: string | null;
+}
+
+export interface VoiceConsent {
+  id: string;
+  phone: string;
+  holderName: string;
+  evidence: string;
+  grantedAt: string;
+  grantedById: string | null;
+  revokedAt: string | null;
 }

@@ -35,9 +35,9 @@ Cross-cutting requirements that apply to every phase:
 | Item | Status |
 |---|---|
 | EMAIL, SMS actions | built |
-| WEBHOOK action | planned |
-| PUSH action (web push for the PWA) | planned |
-| VOICE action | planned |
+| WEBHOOK action | built, behind `feature.webhooks`, tested with a fake sender |
+| PUSH action (web push for the PWA) | built, behind `feature.push`, crypto checked against the RFC 8291 vector, not tried on a real push service |
+| VOICE action | built, behind `feature.voice`, not tried against Twilio; production needs number registration |
 | PWA as mobile extension of the main platform | planned |
 
 ## Phase 3: On-site connector

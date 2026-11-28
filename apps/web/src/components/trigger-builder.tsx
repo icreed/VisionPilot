@@ -627,9 +627,16 @@ function ActionEditor({
   const [adding, setAdding] = useState(false);
   // Relay actions ship dark: an admin turns them on with the feature flag.
   const relayFlag = useFlag('feature.relay_actions').enabled;
-  const available = catalog.filter(
-    (a) => a.available && (a.type !== 'RELAY' || relayFlag),
-  );
+  const webhookFlag = useFlag('feature.webhooks').enabled;
+  const pushFlag = useFlag('feature.push').enabled;
+  const voiceFlag = useFlag('feature.voice').enabled;
+  const gated: Partial<Record<string, boolean>> = {
+    RELAY: relayFlag,
+    WEBHOOK: webhookFlag,
+    PUSH: pushFlag,
+    VOICE: voiceFlag,
+  };
+  const available = catalog.filter((a) => a.available && gated[a.type] !== false);
   const planned = catalog.filter((a) => !a.available);
 
   const add = (descriptor: ActionDescriptor) => {

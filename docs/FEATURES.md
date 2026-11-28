@@ -95,7 +95,7 @@ A user supplies example images (positive and negative) for a thing the presets d
 
 ## Actions
 
-EMAIL and SMS exist. WEBHOOK, PUSH and VOICE are added as handlers in the existing registry. RELAY is covered in [HARDWARE.md](HARDWARE.md).
+EMAIL, SMS, WEBHOOK, PUSH and VOICE are handlers in the registry. WEBHOOK, PUSH and VOICE are off until their flags (`feature.webhooks`, `feature.push`, `feature.voice`) are enabled. Webhooks are signed and SSRF guarded, push is VAPID Web Push to the PWA service worker, and voice needs a recorded consent per number, honours quiet hours and has an hourly and monthly cap. RELAY is covered in [HARDWARE.md](HARDWARE.md).
 
 ## Connector and third-party devices
 
