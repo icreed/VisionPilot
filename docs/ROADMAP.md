@@ -4,7 +4,7 @@ Target customers are home users and small businesses. Enterprise features come l
 
 Related: [FEATURES.md](FEATURES.md), [HARDWARE.md](HARDWARE.md), [SECURITY.md](SECURITY.md), [SCALABILITY.md](SCALABILITY.md), [ADMIN_AND_FLAGS.md](ADMIN_AND_FLAGS.md), [COMPLIANCE.md](COMPLIANCE.md).
 
-Declared enums already in `packages/core`: ActionType (EMAIL, SMS, VOICE, PUSH, WEBHOOK, RELAY), SourceKind (RTSP_DIRECT, CONNECTOR, EDGE_AGENT), DeviceTransport (MQTT, HTTP, BLUETOOTH).
+Declared enums already in `packages/core`: ActionType (EMAIL, SMS, VOICE, PUSH, WEBHOOK, RELAY), SourceKind (RTSP_DIRECT, CONNECTOR, EDGE_AGENT, BROWSER_CAMERA, HTTP_MJPEG, HLS), DeviceTransport (MQTT, HTTP, BLUETOOTH).
 
 Cross-cutting requirements that apply to every phase:
 
@@ -66,7 +66,8 @@ Cross-cutting requirements that apply to every phase:
 | Accounts: invites, password reset, email verification, two-factor | planned |
 | httpOnly cookie session fix (replaces `sessionStorage` tokens) | planned |
 | Notifications: on-call schedules, quiet hours, per-user channel preferences, PWA push | planned |
-| Camera onboarding: ONVIF discovery, wizard, connection test | planned |
+| Camera onboarding: ONVIF discovery, wizard, connection test | partial: ONVIF WS-Discovery of addresses from the API host is built behind `feature.onvif_discovery` (tested on parsing only); wizard and connection test planned |
+| Browser camera, MJPEG and HLS sources | built behind `feature.browser_camera` and `feature.http_cameras`; tested with fakes, not run against MediaMTX, ffmpeg, real browsers or cameras |
 | Tamper and offline alerts (blocked lens, moved camera) | planned |
 | Plans and limits: metering, quotas, billing, per-tenant model cost tracking | planned |
 | Public API: API keys, outbound webhooks, rate limits | planned |

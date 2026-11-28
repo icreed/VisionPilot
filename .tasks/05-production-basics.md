@@ -29,6 +29,10 @@ Phase 5. Required before real customers. Sources: ROADMAP.md phase 5, FEATURES.m
 
 - [ ] **P5-09** ONVIF discovery. Source: FEATURES.md, Camera onboarding.
   - Accept: WS-Discovery from the connector lists cameras with profiles and stream URIs.
+  - Status: partial. `GET /api/sources/onvif/discover` (`feature.onvif_discovery`) runs WS-Discovery from the API host and returns addresses only. Response parsing is unit tested. Not done: running from the connector, profiles and stream URIs. Multicast not tried on a real network.
+- [ ] **P5-31** Browser camera, MJPEG and HLS sources. Source: FEATURES.md, Camera onboarding. Added with this work.
+  - Accept: `BROWSER_CAMERA` publishes through WHIP to MediaMTX with single-use hashed publish tokens, a persistent streaming banner with Stop, secure-context check and Wake Lock. `HTTP_MJPEG` and `HLS` sources pass the SSRF check. All behind flags (`feature.browser_camera`, `feature.http_cameras`).
+  - Status: partial. Built and tested with fakes (token single use and expiry, flag gating, org isolation, MediaMTX hook decisions, URL rules, ffmpeg arguments). Not verified: MediaMTX config keys and hook payload for the pinned version, WHIP from real browsers (iOS Safari in particular), the kick call, ffmpeg reading MJPEG and HLS, Wake Lock and banner on devices, DNS rebinding gap (see SECURITY.md). Limits and consent: FEATURES.md, HARDWARE.md, COMPLIANCE.md.
 - [ ] **P5-10** Onboarding wizard. Source: FEATURES.md, Camera onboarding.
   - Accept: steps pick camera, credentials, test, zones, preset trigger, review.
 - [ ] **P5-11** Connection test. Source: FEATURES.md, Camera onboarding.

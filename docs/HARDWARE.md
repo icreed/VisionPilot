@@ -99,6 +99,17 @@ The connector is software on a small always-on box (mini PC or single-board comp
 
 Setup: an admin enables `feature.connector`, creates a connector under the connectors API (`POST /api/connectors`) and copies the one-time token. On the site box run `visionpilot-connector claim <token>` once (set `CONNECTOR_API_URL`), then `visionpilot-connector run`. A `CONNECTOR` camera source is created with the connector's id and the LAN RTSP URL.
 
+## Camera sources other than RTSP
+
+| Source | Use | Limits |
+|---|---|---|
+| Browser camera (`BROWSER_CAMERA`) | Trials and temporary setups with a spare phone or laptop. WebRTC (WHIP) to MediaMTX, then internal RTSP to ingest. | HTTPS required for `getUserMedia`. iOS Safari and background tabs pause the stream. Wake Lock reduces this but is not 24/7. Battery, heat and bandwidth cost. Quality depends on the phone's connection. Holder consent needed, see COMPLIANCE.md. |
+| MJPEG (`HTTP_MJPEG`) and HLS (`HLS`) | Cameras or encoders that expose a public http(s) stream. | No credentials in the URL. DNS rebinding gap listed in SECURITY.md. Not run against ffmpeg. |
+| ONVIF discovery | Lists ONVIF cameras on the API host's network. | Addresses only, no profiles or stream URIs. Not run on a real network. The API host is usually not on the customer's LAN, so for homes and shops use discovery from the connector (planned). |
+| RTSP through the connector | Permanent installs. | See On-site connector above. |
+
+Permanent installs should use IP cameras through the connector. A phone is not a substitute for a fixed camera.
+
 ## PWA as mobile extension
 
 The web app is a Progressive Web App and is the mobile extension of the main platform, not a separate product.

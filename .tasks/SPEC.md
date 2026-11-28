@@ -126,6 +126,7 @@ All under `/api`. List endpoints take `cursor` and `limit` and return `items` an
 | Notifications: on-call schedules, quiet hours, channel preferences | P5-06 to P5-08 |
 | Notifications: PWA push | P2-04 |
 | Camera onboarding: ONVIF, wizard, connection test, tamper and offline alerts | P5-09 to P5-13 |
+| Camera onboarding: browser camera, MJPEG and HLS sources | P5-31 |
 | Plans: metering, quotas, billing, cost tracking | P5-14 to P5-17 |
 | Public API: API keys, outbound webhooks, rate limits | P5-18 to P5-20 |
 | Compliance features: export, deletion, retention UI, privacy masking | P5-21 to P5-24 |

@@ -19,7 +19,15 @@ Every feature below is gated by a feature flag (see [ADMIN_AND_FLAGS.md](ADMIN_A
 
 ## Camera onboarding
 
-- **ONVIF discovery.** WS-Discovery from the connector finds cameras on the local network and reads profiles and stream URIs.
+- **ONVIF discovery.** WS-Discovery (`feature.onvif_discovery`) finds cameras on the network of the API host and returns their addresses. It does not read profiles or stream URIs, and it does not create sources. Discovery from the connector, profiles and stream URIs are planned. Multicast discovery has not been run on a real network.
+- **Browser camera.** A phone or laptop browser publishes its camera as a source (`BROWSER_CAMERA`, `feature.browser_camera`) over WebRTC (WHIP) to MediaMTX, which republishes it as internal RTSP for ingest. A persistent banner with a Stop button shows while streaming. Positioned for trials and temporary setups, not permanent installs. Limits:
+  - HTTPS (a secure context) is required for `getUserMedia`. The page refuses to start otherwise.
+  - iOS Safari and other mobile browsers pause or kill the stream when the tab is backgrounded or the screen locks. A Screen Wake Lock is requested to keep the screen on, which reduces this but does not give 24/7 operation.
+  - Battery drain, heat and mobile data use are significant. Keep the phone on power and on Wi-Fi.
+  - Quality depends on the phone's connection and can vary or drop.
+  - The person holding the phone must consent, see [COMPLIANCE.md](COMPLIANCE.md).
+  - Permanent installs should use IP cameras through the connector.
+- **MJPEG and HLS sources.** `HTTP_MJPEG` and `HLS` sources (`feature.http_cameras`) read a public http or https URL. URLs with credentials are refused, so cameras needing basic auth go through the connector. Not run against ffmpeg or real cameras.
 - **Wizard.** Steps: pick camera, enter credentials, test, choose zones, choose preset trigger, review.
 - **Connection test.** Grabs a frame and reports codec, resolution, latency and a snapshot. Credentials are stored encrypted. URLs pass SSRF checks.
 - **Tamper and offline alerts.** Offline when no frames arrive within a threshold. Blocked lens detected by sudden loss of image variance or an all-dark or all-uniform frame. Moved camera detected by a feature-match shift against a reference frame. Each produces an event and notification.

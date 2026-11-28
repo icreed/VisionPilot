@@ -61,3 +61,19 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
 - [ ] **P1-17** Installer warnings and docs. Source: HARDWARE.md, Relay architecture; COMPLIANCE.md.
   - Accept: app and docs show contact rating (for example 30 V DC, 1 A), fail-open or fail-secure choice for locks, and "not for life-safety" notice.
   - Status: partial. Docs (`apps/firmware/docs/wiring.md`) and web warnings in `device-parts.tsx` show the rating, fail-safe choice and notice. Web side is typechecked and built only, no UI tests, so left unticked.
+
+## Known open gaps in phase 1
+
+These are the not-done parts of the partial items above, collected so none is lost. Each stays open until built and tested.
+
+- Ed25519 envelope signing, key ids and a timeout alert for commands (P1-03). Only HMAC-SHA256 exists.
+- Ed25519 OTA verifier, download, dual partition rollback, staged rollout, secure boot and flash encryption docs (P1-07). The default verifier refuses every image.
+- BLE provisioning and Web Bluetooth (P1-08).
+- Heartbeat does not carry safety timers (P1-06). No firmware has been compiled for or run on an ESP32.
+- EMQX migration steps (P1-09) and a real broker run of the Mosquitto config.
+- Batched writes in the MQTT bridge (P1-10). Tested with an in-memory transport only.
+- Notification to the owner when a device goes offline (P1-11). Only an audit entry exists.
+- Shelly Gen1 and MQTT, Tasmota `cmnd/stat/tele` over MQTT, Home Assistant MQTT discovery (P1-12 to P1-14).
+- Per-minute and per-hour rate limits for third-party devices (P1-16).
+- No UI tests for the devices pages, third-party notice or installer warnings (P1-16, P1-17). Typecheck and build only.
+- PWA not verified in a browser. Service worker shell and offline page only.
