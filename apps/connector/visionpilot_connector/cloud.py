@@ -13,6 +13,7 @@ from visionpilot_core.devices import topics
 from visionpilot_core.devices.protocol import Rejection
 
 from . import __version__
+from .clips import ClipMuxer, ClipMuxError
 from .config import Credential
 from .state_queue import StateItem
 
@@ -37,6 +38,8 @@ class CloudApi(Protocol):
     async def upload_frame(
         self, source_id: str, jpeg: bytes, captured_at: float, motion: float = 0.0
     ) -> None: ...
+
+    async def fetch_device_keys(self) -> dict[str, list[bytes]]: ...
 
 
 async def claim(api_url: str, token: str, *, client: httpx.AsyncClient | None = None) -> Credential:
@@ -71,14 +74,16 @@ class CloudClient:
         *,
         client: httpx.AsyncClient | None = None,
         started_at: float | None = None,
+        muxer: ClipMuxer | None = None,
     ) -> None:
+        self._muxer = muxer
         self._url = f"{api_url.rstrip('/')}/api/connectors/heartbeat"
         self._credential = credential
         self._key = bytes.fromhex(credential.signing_key)
         self._http = client or httpx.AsyncClient(timeout=15)
         self._started = started_at if started_at is not None else time.monotonic()
         self._base = f"{api_url.rstrip('/')}/api/connectors"
-        self._last_ts = {"poll": 0, "state": 0}
+        self._last_ts = {"poll": 0, "state": 0, "keys": 0}
 
     def _next_ts(self, endpoint: str) -> int:
         """Strictly increasing per endpoint, as the API requires, even within one second."""
@@ -185,9 +190,100 @@ class CloudClient:
             raise CloudRejected(f"frame upload refused with HTTP {response.status_code}")
 
     async def upload_clip(self, source_id: str, frames: list[bytes], captured_at: float) -> None:
-        """Clips are not uploaded yet: send the newest frame so the event is not lost."""
-        if frames:
-            await self.upload_frame(source_id, frames[-1], captured_at)
+        """Mux the frames into an MP4 and upload it, signed over its SHA-256 like a frame.
+
+        Raises ``CloudRejected`` when no muxer is configured or muxing fails, so the caller can
+        fall back to the newest frame.
+        """
+        if self._muxer is None or not frames:
+            raise CloudRejected("clip upload not configured")
+        try:
+            clip = await self._muxer.mux(frames)
+        except ClipMuxError as exc:
+            raise CloudRejected(f"clip mux failed: {exc}") from exc
+        if len(clip) > proto.MAX_CLIP_BYTES:
+            raise CloudRejected("clip larger than the cloud accepts")
+        ts = proto.epoch()
+        digest = hashlib.sha256(clip).hexdigest()
+        headers = {
+            proto.FRAME_HEADER_CONNECTOR: self._credential.connector_id,
+            proto.FRAME_HEADER_TS: str(ts),
+            proto.FRAME_HEADER_SIGNATURE: proto.clip_signature_for_digest(
+                self._key,
+                connector_id=self._credential.connector_id,
+                source_id=source_id,
+                ts=ts,
+                sha256=digest,
+            ),
+            proto.FRAME_HEADER_SHA256: digest,
+            "content-type": "video/mp4",
+        }
+        try:
+            response = await self._http.post(
+                f"{self._base}/clips/{source_id}", content=clip, headers=headers
+            )
+        except httpx.HTTPError as exc:
+            raise CloudError(f"clip upload failed: {exc.__class__.__name__}") from exc
+        if response.status_code == 429 or response.status_code >= 500:
+            raise CloudError(f"clip upload unavailable (HTTP {response.status_code})")
+        if response.status_code >= 400:
+            raise CloudRejected(f"clip upload refused with HTTP {response.status_code}")
+
+    async def fetch_device_keys(self) -> dict[str, list[bytes]]:
+        """Fetch and open the device keys sealed for this connector, page by page.
+
+        Returns ``{device_id: [current, previous?]}``. A key that does not authenticate is
+        skipped. Keys are never logged and the caller keeps them in memory only.
+        """
+        result: dict[str, list[bytes]] = {}
+        after = ""
+        for _ in range(1000):  # hard bound on pages
+            request = proto.sign_request(
+                self._key,
+                proto.DeviceKeysRequest(
+                    connector_id=self._credential.connector_id,
+                    ts=self._next_ts("keys"),
+                    after=after,
+                ),
+            )
+            reply = proto.DeviceKeysReply.model_validate(
+                await self._post_signed("/device-keys", request.model_dump(mode="json"))
+            )
+            rejection = proto.verify_response(
+                self._key,
+                reply,
+                expected_connector_id=self._credential.connector_id,
+                request_ts=request.ts,
+            )
+            if rejection is not None:
+                raise CloudError(f"device keys reply rejected: {rejection.value}")
+            for entry in reply.keys:
+                current = proto.unwrap_device_key(
+                    self._key,
+                    entry.wrapped,
+                    connector_id=self._credential.connector_id,
+                    device_id=entry.device_id,
+                    version=entry.version,
+                )
+                if current is None:
+                    continue
+                keys = [current]
+                if entry.previous_wrapped:
+                    previous = proto.unwrap_device_key(
+                        self._key,
+                        entry.previous_wrapped,
+                        connector_id=self._credential.connector_id,
+                        device_id=entry.device_id,
+                        version=entry.version,
+                        slot="previous",
+                    )
+                    if previous is not None:
+                        keys.append(previous)
+                result[entry.device_id] = keys
+            if reply.next_cursor is None:
+                return result
+            after = reply.next_cursor
+        raise CloudError("device keys pagination did not end")
 
     async def heartbeat(
         self,

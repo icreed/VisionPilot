@@ -21,7 +21,16 @@ class Settings(BaseSettings):
     STATE_DIR: Path = Path("/var/lib/visionpilot-connector")
     #: JSON file ``{"<device_id>": "<hex signing key>"}`` of devices this connector may command.
     DEVICE_KEYS_FILE: Path | None = None
+    #: Fetch device keys from the cloud (needs ``feature.connector_device_keys``). Keys stay in
+    #: memory and are refreshed on this interval. Keys from DEVICE_KEYS_FILE still apply.
+    DEVICE_KEYS_FROM_CLOUD: bool = False
+    DEVICE_KEYS_REFRESH_S: float = 300.0
     FFMPEG_PATH: str = "ffmpeg"
+    #: Upload muxed MP4 clips instead of single frames (needs RELAY_CLIP_FRAMES > 0, ffmpeg and
+    #: ``feature.connector_clips``). A refused or failed clip falls back to the newest frame.
+    CLIP_UPLOAD_ENABLED: bool = False
+    #: Frame rate used to mux a clip from its frames.
+    CLIP_FPS: float = 2.0
     #: Minimum seconds between uploaded frames per camera.
     RELAY_MIN_INTERVAL_S: float = 2.0
     #: Frames kept per camera to build a clip around a selected frame. 0 disables clips.

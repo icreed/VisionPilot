@@ -41,6 +41,7 @@ class Runtime:
         ble_addresses: list[str] | None = None,
         poll_interval_s: float = 2.0,
         ble_interval_s: float = 30.0,
+        keys_interval_s: float | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.cloud = cloud
@@ -54,6 +55,8 @@ class Runtime:
         self._ble_addresses = ble_addresses or []
         self._poll_interval = poll_interval_s
         self._ble_interval = ble_interval_s
+        self._keys_interval = keys_interval_s
+        self._cloud_key_devices: set[str] = set()
         self._clock = clock
         self._relays: dict[str, tuple[str, asyncio.Task[None]]] = {}
         self.forwarded = 0
@@ -84,6 +87,22 @@ class Runtime:
                 self.dropped_commands += 1
         self.forwarded += forwarded
         return forwarded
+
+    async def sync_keys_once(self) -> int:
+        """Refresh device keys from the cloud. Returns how many devices were updated.
+
+        Devices that came from the cloud earlier and are no longer listed are forgotten, so a
+        revoked or unbound device stops being commandable. On failure the old keys stay.
+        """
+        try:
+            keys = await self.cloud.fetch_device_keys()
+        except CloudError as exc:
+            log.warning("device key sync failed: %s", exc)
+            return 0
+        self.forwarder.forget(self._cloud_key_devices - set(keys))
+        self.forwarder.update_keys(keys)
+        self._cloud_key_devices = set(keys)
+        return len(keys)
 
     async def local_once(self) -> int:
         """Pump local devices into the queue, then send the queue and frames if the cloud is up."""
@@ -159,6 +178,10 @@ class Runtime:
             asyncio.create_task(self._every(1.0, stop, self.local_once)),
             asyncio.create_task(self._every(5.0, stop, relays)),
         ]
+        if self._keys_interval is not None:
+            tasks.append(
+                asyncio.create_task(self._every(self._keys_interval, stop, self.sync_keys_once))
+            )
         if self.ble is not None and self._ble_addresses:
             tasks.append(asyncio.create_task(self._every(self._ble_interval, stop, self.ble_once)))
         try:

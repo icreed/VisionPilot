@@ -67,6 +67,16 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
     ),
     _feature("feature.connector", "On-site connector", enabled=False),
     _feature(
+        "feature.connector_device_keys",
+        "Distribute device signing keys to a connector, with rotation overlap",
+        enabled=False,
+    ),
+    _feature(
+        "feature.connector_clips",
+        "Accept signed video clip uploads from a connector",
+        enabled=False,
+    ),
+    _feature(
         "feature.browser_camera",
         "Use a phone or laptop camera as a source (WebRTC to MediaMTX)",
         enabled=False,

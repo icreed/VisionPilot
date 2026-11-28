@@ -222,6 +222,9 @@ class TestPersistence:
                     raise CloudError("down")
                 sent.append(jpeg)
 
+            async def upload_clip(self, source_id, frames, captured_at) -> None:  # noqa: ANN001
+                raise CloudRejected("no clips")
+
         uploader = QueuedUploader(Cloud(), FrameQueue(path=tmp_path / "f.db"))
         await uploader.upload_frame("s", b"1", 0.0)
         await uploader.upload_frame("s", b"2", 0.0)
@@ -238,6 +241,9 @@ class TestPersistence:
     async def test_refused_frame_is_dropped_not_retried(self, tmp_path) -> None:  # noqa: ANN001
         class Cloud:
             async def upload_frame(self, *a, **k) -> None:  # noqa: ANN002, ANN003
+                raise CloudRejected("415")
+
+            async def upload_clip(self, *a, **k) -> None:  # noqa: ANN002, ANN003
                 raise CloudRejected("415")
 
         queue = FrameQueue(path=tmp_path / "f.db")
@@ -704,3 +710,218 @@ class TestMasks:
         stats = await relay.run_source(source, clock=lambda: 0.0)
         assert stats.masked_failures == 1 and len(sent) == 1
         assert decode_jpeg(sent[0])[10, 10].max() < 20
+
+
+# ------------------------------------------------------------------ device keys and clips
+
+
+class FakeMuxer:
+    def __init__(self, out: bytes | Exception) -> None:
+        self.out = out
+
+    async def mux(self, frames: list[bytes]) -> bytes:
+        if isinstance(self.out, Exception):
+            raise self.out
+        return self.out
+
+
+def _keys_handler(pages: dict[str, tuple[list[tuple[str, bytes, bytes | None]], str | None]]):  # noqa: ANN202
+    def handler(request: httpx.Request) -> httpx.Response:
+        req = proto.DeviceKeysRequest.model_validate_json(request.content)
+        assert proto.verify_request(KEY, req, expected_connector_id="con_1") is None
+        entries_in, nxt = pages[req.after]
+        entries = []
+        for device_id, current, previous in entries_in:
+            entries.append(
+                proto.DeviceKeyEntry(
+                    device_id=device_id,
+                    version=2,
+                    wrapped=proto.wrap_device_key(
+                        KEY, current, connector_id="con_1", device_id=device_id, version=2
+                    ),
+                    previous_wrapped=proto.wrap_device_key(
+                        KEY,
+                        previous,
+                        connector_id="con_1",
+                        device_id=device_id,
+                        version=2,
+                        slot="previous",
+                    )
+                    if previous
+                    else None,
+                )
+            )
+        reply = proto.DeviceKeysReply(
+            connector_id="con_1", request_ts=req.ts, ts=req.ts, keys=entries, next_cursor=nxt
+        )
+        return httpx.Response(200, json=proto.sign_request(KEY, reply).model_dump(mode="json"))
+
+    return handler
+
+
+class TestDeviceKeys:
+    async def test_fetch_follows_pages_and_opens_sealed_keys(self) -> None:
+        old = b"\x07" * 32
+        pages: dict[str, tuple[list[tuple[str, bytes, bytes | None]], str | None]] = {
+            "": ([("dev_a", DEV_KEY, old)], "dev_a"),
+            "dev_a": ([("dev_b", old, None)], None),
+        }
+        cloud = CloudClient("https://api", CRED, client=http(_keys_handler(pages)))
+        assert await cloud.fetch_device_keys() == {"dev_a": [DEV_KEY, old], "dev_b": [old]}
+
+    async def test_reply_signed_with_another_key_is_rejected(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            req = proto.DeviceKeysRequest.model_validate_json(request.content)
+            reply = proto.DeviceKeysReply(connector_id="con_1", request_ts=req.ts, ts=req.ts)
+            return httpx.Response(
+                200, json=proto.sign_request(b"\x09" * 32, reply).model_dump(mode="json")
+            )
+
+        cloud = CloudClient("https://api", CRED, client=http(handler))
+        with pytest.raises(CloudError):
+            await cloud.fetch_device_keys()
+
+    async def test_key_sealed_for_another_connector_is_skipped(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            req = proto.DeviceKeysRequest.model_validate_json(request.content)
+            entry = proto.DeviceKeyEntry(
+                device_id="dev_a",
+                version=1,
+                wrapped=proto.wrap_device_key(
+                    b"\x09" * 32, DEV_KEY, connector_id="con_1", device_id="dev_a", version=1
+                ),
+            )
+            reply = proto.DeviceKeysReply(
+                connector_id="con_1", request_ts=req.ts, ts=req.ts, keys=[entry]
+            )
+            return httpx.Response(200, json=proto.sign_request(KEY, reply).model_dump(mode="json"))
+
+        cloud = CloudClient("https://api", CRED, client=http(handler))
+        assert await cloud.fetch_device_keys() == {}
+
+    async def test_forwarder_accepts_old_or_new_key_during_overlap_then_forgets(self) -> None:
+        class Sink:
+            got: list[str] = []  # noqa: RUF012
+
+            async def deliver(self, device_id: str, payload: bytes) -> None:
+                self.got.append(device_id)
+
+        sink = Sink()
+        forwarder = CommandForwarder({}, sink)
+        new_key = b"\x08" * 32
+        forwarder.update_keys({DEVICE: [new_key, DEV_KEY]})
+        for key in (DEV_KEY, new_key):
+            env = protocol.build_command(
+                key, device_id=DEVICE, command_id="command-1", state=True, duration_s=None
+            )
+            assert await forwarder.handle(env.model_dump_json()) is None
+        bad = protocol.build_command(
+            b"\x01" * 32, device_id=DEVICE, command_id="command-1", state=True, duration_s=None
+        )
+        assert await forwarder.handle(bad.model_dump_json()) is not None
+        forwarder.forget({DEVICE})
+        env = protocol.build_command(
+            new_key, device_id=DEVICE, command_id="command-1", state=True, duration_s=None
+        )
+        assert await forwarder.handle(env.model_dump_json()) is not None
+
+    async def test_runtime_sync_replaces_keys_and_forgets_revoked(self) -> None:
+        class Sink:
+            async def deliver(self, device_id: str, payload: bytes) -> None: ...
+
+        class KeyCloud(FakeCloud):
+            keys: dict[str, list[bytes]] = {}  # noqa: RUF012
+
+            async def fetch_device_keys(self) -> dict[str, list[bytes]]:
+                if self.fail:
+                    raise CloudError("down")
+                return self.keys
+
+        cloud = KeyCloud()
+        forwarder = CommandForwarder({}, Sink())
+        runtime = Runtime(
+            cloud=cloud,  # type: ignore[arg-type]
+            agent=Agent(cloud, StateQueue(), []),  # type: ignore[arg-type]
+            queue=StateQueue(),
+            forwarder=forwarder,
+        )
+        cloud.keys = {"dev_a": [DEV_KEY], "dev_b": [DEV_KEY]}
+        assert await runtime.sync_keys_once() == 2
+        cloud.fail = True
+        assert await runtime.sync_keys_once() == 0
+        assert forwarder.device_ids() == {"dev_a", "dev_b"}
+        cloud.fail = False
+        cloud.keys = {"dev_a": [DEV_KEY]}
+        await runtime.sync_keys_once()
+        assert forwarder.device_ids() == {"dev_a"}
+
+
+class TestClipUpload:
+    async def test_clip_is_muxed_and_signed_over_its_digest(self) -> None:
+        import hashlib
+
+        seen: list[httpx.Request] = []
+        clip = b"\x00\x00\x00\x18ftypmp42" + b"1" * 50
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(202, json={"accepted": True})
+
+        cloud = CloudClient("https://api", CRED, client=http(handler), muxer=FakeMuxer(clip))
+        await cloud.upload_clip("src_1", [b"a", b"b"], 0.0)
+        request = seen[0]
+        assert request.url.path == "/api/connectors/clips/src_1"
+        digest = hashlib.sha256(clip).hexdigest()
+        assert request.headers[proto.FRAME_HEADER_SHA256] == digest
+        assert (
+            proto.verify_clip_header(
+                KEY,
+                connector_id="con_1",
+                source_id="src_1",
+                ts=int(request.headers[proto.FRAME_HEADER_TS]),
+                signature=request.headers[proto.FRAME_HEADER_SIGNATURE],
+                sha256=digest,
+            )
+            is None
+        )
+        assert request.content == clip
+
+    async def test_without_muxer_or_on_mux_failure_the_clip_is_rejected_locally(self) -> None:
+        from visionpilot_connector.clips import ClipMuxError
+
+        cloud = CloudClient("https://api", CRED, client=http(lambda r: httpx.Response(500)))
+        with pytest.raises(CloudRejected):
+            await cloud.upload_clip("s", [b"a"], 0.0)
+        failing = CloudClient(
+            "https://api",
+            CRED,
+            client=http(lambda r: httpx.Response(500)),
+            muxer=FakeMuxer(ClipMuxError("boom")),
+        )
+        with pytest.raises(CloudRejected):
+            await failing.upload_clip("s", [b"a"], 0.0)
+
+    async def test_uploader_falls_back_to_the_newest_frame(self) -> None:
+        class Sink:
+            def __init__(self, clip_error: Exception | None) -> None:
+                self.clip_error = clip_error
+                self.frames: list[bytes] = []
+                self.clips = 0
+
+            async def upload_clip(self, source_id, frames, captured_at) -> None:  # noqa: ANN001
+                if self.clip_error:
+                    raise self.clip_error
+                self.clips += 1
+
+            async def upload_frame(self, source_id, jpeg, captured_at, motion=0.0) -> None:  # noqa: ANN001
+                self.frames.append(jpeg)
+
+        ok = Sink(None)
+        uploader = QueuedUploader(ok, FrameQueue(max_items=5, max_bytes=1000))  # type: ignore[arg-type]
+        await uploader.upload_clip("s", [b"1", b"2"], 0.0)
+        assert ok.clips == 1 and ok.frames == [] and uploader.clips_sent == 1
+        for err in (CloudRejected("no"), CloudError("down")):
+            sink = Sink(err)
+            uploader = QueuedUploader(sink, FrameQueue(max_items=5, max_bytes=1000))  # type: ignore[arg-type]
+            await uploader.upload_clip("s", [b"1", b"2"], 0.0)
+            assert sink.frames == [b"2"] or len(uploader._queue) == 1  # noqa: SLF001

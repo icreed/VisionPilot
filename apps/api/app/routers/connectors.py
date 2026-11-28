@@ -32,13 +32,17 @@ from ..schemas import (
     ConnectorCreate,
     ConnectorCreatedOut,
     ConnectorOut,
+    DeviceKeyRotatedOut,
     OkResponse,
 )
 from ..services import audit
 from ..services import connectors as svc
+from ..services import devices as device_svc
 from ..services.flags import EvalContext
 
 FLAG = "feature.connector"
+KEYS_FLAG = "feature.connector_device_keys"
+CLIPS_FLAG = "feature.connector_clips"
 
 router = APIRouter(
     prefix="/connectors",
@@ -56,6 +60,8 @@ STATE_LIMIT = (120, 60.0)
 #: The signature covers the body hash, so the body is read before it can be checked. This
 #: per-IP budget bounds what an unauthenticated caller can make the API read (2 MB each).
 FRAME_LIMIT = (300, 60.0)
+KEYS_LIMIT = (30, 60.0)
+CLIP_LIMIT = (30, 60.0)
 #: Oldest queued device report the cloud will accept from a connector, in seconds.
 MAX_QUEUED_STATE_AGE = 24 * 3600
 
@@ -87,13 +93,15 @@ async def _limit(request: Request, key: str, rule: tuple[int, float]) -> None:
         )
 
 
-async def _org_flag_on(request: Request, session: SessionDep, org_id: str) -> bool:
+async def _org_flag_on(
+    request: Request, session: SessionDep, org_id: str, flag: str = FLAG
+) -> bool:
     plan = (
         await session.execute(sa.select(Organization.plan).where(Organization.id == org_id))
     ).scalar_one_or_none()
     return bool(
         await request.app.state.flags.is_enabled(
-            session, FLAG, EvalContext(org_id=org_id, plan=plan)
+            session, flag, EvalContext(org_id=org_id, plan=plan)
         )
     )
 
@@ -145,6 +153,48 @@ async def register_connector(
     expires = connector.registration_expires_at
     assert expires is not None
     return ConnectorCreatedOut(connector=_out(connector), token=token, expires_at=expires)
+
+
+@router.post(
+    "/{connector_id}/devices/{device_id}/rotate-key",
+    response_model=DeviceKeyRotatedOut,
+    dependencies=[Depends(require_flag(KEYS_FLAG))],
+)
+async def rotate_device_key(
+    connector_id: str, device_id: str, session: SessionDep, user: AdminDep, ip: ClientIpDep
+) -> DeviceKeyRotatedOut:
+    """Issue a new key for a device bound to this connector. The old key overlaps for 24 h.
+
+    The connector picks the new key up on its next key sync. The device itself must be given
+    the key (it is shown once here) before the overlap ends. Keys are never written to logs.
+    """
+    connector = await svc.load_connector(session, user.org_id, connector_id)
+    device = await device_svc.load_device(session, user.org_id, device_id)
+    if connector is None or device is None or device.connector_id != connector.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
+    try:
+        new_key = device_svc.rotate_signing_key(device)
+    except device_svc.DeviceError:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Device has no credentials") from None
+    expires = device.previous_key_expires_at
+    assert expires is not None
+    await audit.record(
+        session,
+        action="connector.device_key_rotated",
+        target_type="device",
+        target_id=device.id,
+        org_id=user.org_id,
+        actor_id=user.id,
+        metadata={"connector_id": connector.id, "key_version": device.key_version},
+        ip=ip,
+    )
+    await session.commit()
+    return DeviceKeyRotatedOut(
+        device_id=device.id,
+        key_version=device.key_version,
+        signing_key=new_key,
+        previous_key_expires_at=expires,
+    )
 
 
 @router.post("/{connector_id}/revoke", response_model=OkResponse)
@@ -213,13 +263,32 @@ async def heartbeat(
     return result
 
 
-async def _gate(request: Request, session: SessionDep, connector_id: str) -> None:
+async def _gate(
+    request: Request, session: SessionDep, connector_id: str, *extra_flags: str
+) -> None:
     """Common precheck: unknown connector or flag off for its org answers one uniform 401."""
     org_id = (
         await session.execute(sa.select(Connector.org_id).where(Connector.id == connector_id))
     ).scalar_one_or_none()
     if org_id is None or not await _org_flag_on(request, session, org_id):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid request")
+    for flag in extra_flags:
+        if not await _org_flag_on(request, session, org_id, flag):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid request")
+
+
+@agent_router.post("/device-keys", response_model=proto.DeviceKeysReply)
+async def device_keys(
+    body: proto.DeviceKeysRequest, request: Request, session: SessionDep, ip: ClientIpDep
+) -> proto.DeviceKeysReply:
+    """Keys of this connector's devices, sealed per connector, paginated by device id."""
+    await _limit(request, f"connector-keys:{ip or 'unknown'}", KEYS_LIMIT)
+    await _gate(request, session, body.connector_id, KEYS_FLAG)
+    result = await svc.distribute_device_keys(session, body)
+    if not isinstance(result, proto.DeviceKeysReply):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid request")
+    await session.commit()
+    return result
 
 
 @agent_router.post("/commands/poll", response_model=proto.CommandPollReply)
@@ -391,3 +460,75 @@ async def upload_frame(
         ),
     )
     return JSONResponse({"accepted": True}, status_code=202)
+
+
+@agent_router.post("/clips/{source_id}")
+async def upload_clip(
+    source_id: str, request: Request, session: SessionDep, ip: ClientIpDep
+) -> JSONResponse:
+    """MP4 clip from a connector camera, stored through ``services/storage.py``.
+
+    Same order as frames: headers, flag, signature over the claimed digest and declared size
+    are checked before any body byte is read, the body is then read under a streaming cap and
+    its digest must equal the signed one.
+    """
+    await _limit(request, f"connector-clip:{ip or 'unknown'}", CLIP_LIMIT)
+    headers = request.headers
+    connector_id = headers.get(proto.FRAME_HEADER_CONNECTOR, "")
+    signature = headers.get(proto.FRAME_HEADER_SIGNATURE, "")
+    try:
+        ts = int(headers.get(proto.FRAME_HEADER_TS, ""))
+    except ValueError:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request") from None
+    await _gate(request, session, connector_id, CLIPS_FLAG)
+    found = await svc.frame_auth(session, connector_id, source_id)
+    if found is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
+    connector, source, key = found
+    digest = headers.get(proto.FRAME_HEADER_SHA256, "").lower()
+    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
+    if (
+        proto.verify_clip_header(
+            key,
+            connector_id=connector.id,
+            source_id=source_id,
+            ts=ts,
+            signature=signature,
+            sha256=digest,
+        )
+        is not None
+    ):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
+    declared = headers.get("content-length", "")
+    if not declared.isdigit():
+        raise HTTPException(status.HTTP_411_LENGTH_REQUIRED, "Length required")
+    if int(declared) > proto.MAX_CLIP_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Clip too large")
+    body = await _read_capped(request, proto.MAX_CLIP_BYTES)
+    if body is None:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Clip too large")
+    if not hmac.compare_digest(hashlib.sha256(body).hexdigest(), digest):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
+    try:
+        fresh = await request.app.state.bus.client.set(
+            f"vp:connector-clip:{signature}", 1, nx=True, ex=proto.MAX_SKEW_SECONDS * 2
+        )
+    except Exception:  # noqa: BLE001 - any store failure must not let a replay through
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Try again") from None
+    if not fresh:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
+    if body[4:8] != b"ftyp":
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Not an MP4")
+    clip_key = StorageKeys.connector_clip(source.org_id, source.id, ts * 1000, digest)
+    await request.app.state.storage.put_bytes(clip_key, body, "video/mp4")
+    await audit.record(
+        session,
+        action="connector.clip_uploaded",
+        target_type="camera_source",
+        target_id=source.id,
+        org_id=source.org_id,
+        metadata={"connector_id": connector.id, "bytes": len(body), "key": clip_key},
+    )
+    await session.commit()
+    return JSONResponse({"accepted": True, "key": clip_key}, status_code=202)

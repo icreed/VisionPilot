@@ -89,6 +89,14 @@ class StorageKeys:
         return f"{org_id}/{source_id}/clips/{event_id}.mp4"
 
     @staticmethod
+    def connector_clip(org_id: str, source_id: str, captured_at_ms: int, digest: str) -> str:
+        """Clip uploaded by a connector. Under the org prefix so tenant lifecycle rules apply.
+
+        The digest prefix keeps two clips signed in the same second from overwriting each other.
+        """
+        return f"{org_id}/{source_id}/connector-clips/{captured_at_ms}-{digest[:12]}.mp4"
+
+    @staticmethod
     def candidate_frame(source_id: str, captured_at_ms: int) -> str:
         """Frames awaiting evaluation.
 

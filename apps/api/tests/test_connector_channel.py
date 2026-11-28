@@ -619,3 +619,317 @@ class TestFrameUpload:
 async def test_claim_returns_org_id(env) -> None:  # noqa: ANN001
     assert env["claimed"]["orgId"] == env["org"]
     assert isinstance(Connector.last_poll_ts, object)
+
+
+# ---------------------------------------------------------------- key distribution and clips
+
+
+async def _enable(session_factory, app, *keys: str) -> None:  # noqa: ANN001
+    async with session_factory() as session:
+        for key in keys:
+            await session.execute(
+                sa.text("UPDATE feature_flags SET enabled = 1 WHERE key = :k"), {"k": key}
+            )
+        await session.commit()
+    app.state.flags.invalidate()
+
+
+def _keys_request(env: dict, after: str = "", ts: int | None = None, key: bytes | None = None):  # noqa: ANN202
+    return proto.sign_request(
+        key or env["key"],
+        proto.DeviceKeysRequest(connector_id=env["cid"], ts=ts or protocol.epoch(), after=after),
+    ).model_dump(mode="json")
+
+
+def _open(env: dict, reply: proto.DeviceKeysReply) -> dict[str, list[bytes]]:
+    out: dict[str, list[bytes]] = {}
+    for entry in reply.keys:
+        keys = [
+            proto.unwrap_device_key(
+                env["key"],
+                entry.wrapped,
+                connector_id=env["cid"],
+                device_id=entry.device_id,
+                version=entry.version,
+            )
+        ]
+        if entry.previous_wrapped:
+            keys.append(
+                proto.unwrap_device_key(
+                    env["key"],
+                    entry.previous_wrapped,
+                    connector_id=env["cid"],
+                    device_id=entry.device_id,
+                    version=entry.version,
+                    slot="previous",
+                )
+            )
+        out[entry.device_id] = [k for k in keys if k is not None]
+    return out
+
+
+class TestDeviceKeyDistribution:
+    async def test_flag_off_is_uniform_401(self, env) -> None:  # noqa: ANN001
+        response = await env["client"].post("/api/connectors/device-keys", json=_keys_request(env))
+        assert response.status_code == 401
+
+    async def test_keys_are_sealed_per_connector_and_signed(self, env, session_factory) -> None:  # noqa: ANN001
+        await _enable(session_factory, env["client"]._app, "feature.connector_device_keys")  # type: ignore[attr-defined]
+        device_id, dev_key = await _bound_device(env, session_factory)
+        response = await env["client"].post("/api/connectors/device-keys", json=_keys_request(env))
+        assert response.status_code == 200, response.text
+        assert dev_key.hex() not in response.text
+        reply = proto.DeviceKeysReply.model_validate(response.json())
+        assert (
+            proto.verify_response(
+                env["key"], reply, expected_connector_id=env["cid"], request_ts=reply.request_ts
+            )
+            is None
+        )
+        assert _open(env, reply) == {device_id: [dev_key]}
+        # Another connector's key cannot open it.
+        entry = reply.keys[0]
+        assert (
+            proto.unwrap_device_key(
+                b"\x05" * 32,
+                entry.wrapped,
+                connector_id=env["cid"],
+                device_id=device_id,
+                version=entry.version,
+            )
+            is None
+        )
+        # Bound to the device and version.
+        assert (
+            proto.unwrap_device_key(
+                env["key"],
+                entry.wrapped,
+                connector_id=env["cid"],
+                device_id="dev_other",
+                version=entry.version,
+            )
+            is None
+        )
+        async with session_factory() as session:
+            rows = (
+                await session.execute(
+                    sa.text("SELECT action, metadata FROM audit_logs WHERE action = :a"),
+                    {"a": "connector.device_keys_distributed"},
+                )
+            ).all()
+        assert rows and dev_key.hex() not in str(rows)
+
+    async def test_auth_failures_and_replay(self, env, session_factory) -> None:  # noqa: ANN001
+        await _enable(session_factory, env["client"]._app, "feature.connector_device_keys")  # type: ignore[attr-defined]
+        url = "/api/connectors/device-keys"
+        client = env["client"]
+        assert (
+            await client.post(url, json=_keys_request(env, key=b"\x02" * 32))
+        ).status_code == 401
+        assert (
+            await client.post(url, json=_keys_request(env, ts=protocol.epoch() - 3600))
+        ).status_code == 401
+        body = _keys_request(env)
+        assert (await client.post(url, json=body)).status_code == 200
+        assert (await client.post(url, json=body)).status_code == 401
+        unknown = dict(_keys_request(env), connector_id="con_nope")
+        assert (await client.post(url, json=unknown)).status_code == 401
+
+    async def test_only_own_devices_and_keyset_pagination(
+        self, env, session_factory, monkeypatch
+    ) -> None:  # noqa: ANN001
+        await _enable(session_factory, env["client"]._app, "feature.connector_device_keys")  # type: ignore[attr-defined]
+        monkeypatch.setattr(proto, "MAX_KEYS_PAGE", 2)
+        ids = [(await _bound_device(env, session_factory))[0] for _ in range(3)]
+        async with session_factory() as session:
+            unbound = Device(
+                org_id=env["org"],
+                name="x",
+                transport="MQTT",
+                address="a",
+                signing_key_encrypted=encrypt_secret("aa" * 32),
+            )
+            session.add(unbound)
+            await session.commit()
+        seen: list[str] = []
+        after = ""
+        for i in range(5):
+            response = await env["client"].post(
+                "/api/connectors/device-keys",
+                json=_keys_request(env, after=after, ts=protocol.epoch() + i),
+            )
+            assert response.status_code == 200, response.text
+            reply = proto.DeviceKeysReply.model_validate(response.json())
+            seen += [e.device_id for e in reply.keys]
+            if reply.next_cursor is None:
+                break
+            after = reply.next_cursor
+        assert seen == sorted(ids)
+
+    async def test_rotation_overlaps_and_is_audited(self, env, session_factory) -> None:  # noqa: ANN001
+        app = env["client"]._app  # type: ignore[attr-defined]
+        await _enable(session_factory, app, "feature.connector_device_keys")
+        device_id, old_key = await _bound_device(env, session_factory)
+        url = f"/api/connectors/{env['cid']}/devices/{device_id}/rotate-key"
+        rotated = await env["client"].post(url, headers=env["headers"])
+        assert rotated.status_code == 200, rotated.text
+        new_key = bytes.fromhex(rotated.json()["signingKey"])
+        assert new_key != old_key and rotated.json()["keyVersion"] == 2
+        reply = proto.DeviceKeysReply.model_validate(
+            (
+                await env["client"].post("/api/connectors/device-keys", json=_keys_request(env))
+            ).json()
+        )
+        assert _open(env, reply) == {device_id: [new_key, old_key]}
+        # A report signed with the old key still verifies during the overlap, and so does
+        # one signed with the new key.
+        for key in (old_key, new_key):
+            report = protocol.build_state_report(key, device_id=device_id, relay_on=True)
+            await env["service"].handle_message(
+                topics.topic(env["org"], device_id, topics.HEARTBEAT),
+                report.model_dump_json().encode(),
+            )
+            async with session_factory() as session:
+                device = await session.get(Device, device_id)
+                assert device is not None and device.last_report_sig == report.signature
+        # After the overlap the old key is no longer accepted and not distributed.
+        async with session_factory() as session:
+            device = await session.get(Device, device_id)
+            assert device is not None
+            device.previous_key_expires_at = datetime.now(UTC) - timedelta(minutes=1)
+            await session.commit()
+        stale = protocol.build_state_report(old_key, device_id=device_id, relay_on=False)
+        await env["service"].handle_message(
+            topics.topic(env["org"], device_id, topics.HEARTBEAT), stale.model_dump_json().encode()
+        )
+        async with session_factory() as session:
+            device = await session.get(Device, device_id)
+            assert device is not None and device.last_report_sig != stale.signature
+        reply = proto.DeviceKeysReply.model_validate(
+            (
+                await env["client"].post(
+                    "/api/connectors/device-keys",
+                    json=_keys_request(env, ts=protocol.epoch() + 2),
+                )
+            ).json()
+        )
+        assert _open(env, reply) == {device_id: [new_key]}
+        async with session_factory() as session:
+            actions = (
+                (await session.execute(sa.text("SELECT action FROM audit_logs"))).scalars().all()
+            )
+        assert "connector.device_key_rotated" in actions
+
+    async def test_rotation_is_admin_org_scoped_and_flagged(
+        self, env, session_factory, seeded, auth
+    ) -> None:  # noqa: ANN001
+        device_id, _ = await _bound_device(env, session_factory)
+        url = f"/api/connectors/{env['cid']}/devices/{device_id}/rotate-key"
+        # Flag off.
+        assert (await env["client"].post(url, headers=env["headers"])).status_code == 404
+        await _enable(session_factory, env["client"]._app, "feature.connector_device_keys")  # type: ignore[attr-defined]
+        assert (await env["client"].post(url)).status_code in (401, 403)
+        other = f"/api/connectors/{env['cid']}/devices/dev_missing/rotate-key"
+        assert (await env["client"].post(other, headers=env["headers"])).status_code == 404
+
+
+def _clip_headers(env: dict, source_id: str, body: bytes, **kw) -> dict[str, str]:  # noqa: ANN003
+    ts = kw.get("ts", protocol.epoch())
+    digest = hashlib.sha256(body).hexdigest()
+    return {
+        proto.FRAME_HEADER_CONNECTOR: env["cid"],
+        proto.FRAME_HEADER_TS: str(ts),
+        proto.FRAME_HEADER_SIGNATURE: proto.clip_signature_for_digest(
+            kw.get("key", env["key"]),
+            connector_id=env["cid"],
+            source_id=source_id,
+            ts=ts,
+            sha256=digest,
+        ),
+        proto.FRAME_HEADER_SHA256: digest,
+    }
+
+
+MP4 = b"\x00\x00\x00\x18ftypmp42" + b"0" * 100
+
+
+class TestClipUpload:
+    async def test_signed_clip_is_stored_and_audited(self, env, session_factory) -> None:  # noqa: ANN001
+        await _enable(session_factory, env["client"]._app, "feature.connector_clips")  # type: ignore[attr-defined]
+        source_id = await _frame_source(env, session_factory)
+        response = await env["client"].post(
+            f"/api/connectors/clips/{source_id}",
+            content=MP4,
+            headers=_clip_headers(env, source_id, MP4),
+        )
+        assert response.status_code == 202, response.text
+        key = response.json()["key"]
+        assert key.startswith(f"{env['org']}/{source_id}/connector-clips/")
+        assert env["storage"].puts[key] == MP4
+        async with session_factory() as session:
+            actions = (
+                (await session.execute(sa.text("SELECT action FROM audit_logs"))).scalars().all()
+            )
+        assert "connector.clip_uploaded" in actions
+
+    async def test_flag_off_and_auth_failures(self, env, session_factory, monkeypatch) -> None:  # noqa: ANN001
+        from app.routers import connectors as router
+
+        reads: list[int] = []
+        original = router._read_capped
+
+        async def spy(request, limit):  # noqa: ANN001, ANN202
+            reads.append(limit)
+            return await original(request, limit)
+
+        monkeypatch.setattr(router, "_read_capped", spy)
+        source_id = await _frame_source(env, session_factory)
+        url = f"/api/connectors/clips/{source_id}"
+        client = env["client"]
+        good = _clip_headers(env, source_id, MP4)
+        assert (await client.post(url, content=MP4, headers=good)).status_code == 401  # flag off
+        await _enable(session_factory, client._app, "feature.connector_clips")  # type: ignore[attr-defined]
+        bad_key = _clip_headers(env, source_id, MP4, key=b"\x02" * 32)
+        assert (await client.post(url, content=MP4, headers=bad_key)).status_code == 401
+        stale = _clip_headers(env, source_id, MP4, ts=protocol.epoch() - 3600)
+        assert (await client.post(url, content=MP4, headers=stale)).status_code == 401
+        # A frame signature is not a clip signature.
+        frame_sig = _frame_headers(env, source_id, MP4)
+        frame_sig.pop(proto.FRAME_HEADER_MOTION)
+        assert (await client.post(url, content=MP4, headers=frame_sig)).status_code == 401
+        assert reads == []
+        # Digest does not match the body: read, then refused.
+        other = MP4 + b"1"
+        assert (
+            await client.post(url, content=other, headers=_clip_headers(env, source_id, MP4))
+        ).status_code == 401
+        # Replay of an accepted clip.
+        assert (await client.post(url, content=MP4, headers=good)).status_code == 202
+        assert (await client.post(url, content=MP4, headers=good)).status_code == 401
+        assert len(env["storage"].puts) == 1
+
+    async def test_size_cap_and_other_connectors_camera(
+        self, env, session_factory, seeded, monkeypatch
+    ) -> None:  # noqa: ANN001
+        await _enable(session_factory, env["client"]._app, "feature.connector_clips")  # type: ignore[attr-defined]
+        monkeypatch.setattr(proto, "MAX_CLIP_BYTES", 500)
+        source_id = await _frame_source(env, session_factory)
+        url = f"/api/connectors/clips/{source_id}"
+        huge = MP4 + b"0" * 1000
+        response = await env["client"].post(
+            url, content=huge, headers=_clip_headers(env, source_id, huge)
+        )
+        assert response.status_code == 413
+        # Not an MP4.
+        junk = b"x" * 50
+        response = await env["client"].post(
+            url, content=junk, headers=_clip_headers(env, source_id, junk)
+        )
+        assert response.status_code == 415
+        # A camera of another org is a uniform 401.
+        foreign = f"/api/connectors/clips/{seeded['source_id']}"
+        response = await env["client"].post(
+            foreign, content=MP4, headers=_clip_headers(env, seeded["source_id"], MP4)
+        )
+        assert response.status_code == 401
+        assert env["storage"].puts == {}

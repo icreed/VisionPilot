@@ -27,26 +27,48 @@ class DeviceSink(Protocol):
 
 class CommandForwarder:
     def __init__(self, keys: dict[str, bytes], sink: DeviceSink) -> None:
-        self._keys = keys
+        # More than one key per device only during a rotation overlap.
+        self._keys: dict[str, list[bytes]] = {d: [k] for d, k in keys.items()}
         self._sink = sink
         self._nonces = {device_id: NonceWindow() for device_id in keys}
+
+    def update_keys(self, keys: dict[str, list[bytes]]) -> None:
+        """Replace the keys of the given devices (from the cloud). Held in memory only."""
+        for device_id, device_keys in keys.items():
+            if not device_keys:
+                continue
+            self._keys[device_id] = list(device_keys)
+            self._nonces.setdefault(device_id, NonceWindow())
+
+    def forget(self, device_ids: set[str]) -> None:
+        """Drop devices the cloud no longer lists (revoked or unbound)."""
+        for device_id in device_ids:
+            self._keys.pop(device_id, None)
+            self._nonces.pop(device_id, None)
+
+    def device_ids(self) -> set[str]:
+        return set(self._keys)
 
     async def handle(self, raw: bytes | str, *, now: datetime | None = None) -> Rejection | None:
         """Return ``None`` when forwarded, otherwise why it was dropped."""
         envelope = protocol.parse_command(raw)
         if envelope is None:
             return Rejection.MALFORMED
-        key = self._keys.get(envelope.device_id)
-        if key is None:
+        keys = self._keys.get(envelope.device_id)
+        if not keys:
             # Unknown device: cannot verify, so it is not forwarded. Same answer as a bad key.
             return Rejection.BAD_SIGNATURE
-        rejection = protocol.verify_command(
-            key,
-            envelope,
-            expected_device_id=envelope.device_id,
-            nonces=self._nonces[envelope.device_id],
-            now=now,
-        )
+        rejection: Rejection | None = Rejection.BAD_SIGNATURE
+        for key in keys:
+            rejection = protocol.verify_command(
+                key,
+                envelope,
+                expected_device_id=envelope.device_id,
+                nonces=self._nonces[envelope.device_id],
+                now=now,
+            )
+            if rejection is None:
+                break
         if rejection is not None:
             log.warning("dropped command %s: %s", envelope.command_id, rejection.value)
             return rejection

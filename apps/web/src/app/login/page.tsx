@@ -16,11 +16,28 @@ interface TurnstileApi {
     options: { sitekey: string; callback: (token: string) => void },
   ) => string;
   remove: (id: string) => void;
+  reset: (id: string) => void;
 }
 
 /** Cloudflare Turnstile widget. Loads the provider script only when a challenge is needed. */
-function StepUpChallenge({ onToken }: { onToken: (token: string) => void }) {
+function StepUpChallenge({
+  onToken,
+  resetSignal,
+}: {
+  onToken: (token: string) => void;
+  /** Increment to reset the widget. A Turnstile token is single use, so every failed attempt needs a fresh one. */
+  resetSignal: number;
+}) {
   const host = useRef<HTMLDivElement>(null);
+  const widget = useRef<string | null>(null);
+
+  useEffect(() => {
+    const turnstile = (window as unknown as { turnstile?: TurnstileApi })
+      .turnstile;
+    if (resetSignal > 0 && turnstile && widget.current) {
+      turnstile.reset(widget.current);
+    }
+  }, [resetSignal]);
 
   useEffect(() => {
     let widgetId: string | null = null;
@@ -32,6 +49,7 @@ function StepUpChallenge({ onToken }: { onToken: (token: string) => void }) {
         sitekey: TURNSTILE_SITE_KEY,
         callback: onToken,
       });
+      widget.current = widgetId;
     };
     const existing = document.querySelector<HTMLScriptElement>(
       `script[src="${TURNSTILE_SRC}"]`,
@@ -50,6 +68,7 @@ function StepUpChallenge({ onToken }: { onToken: (token: string) => void }) {
       const turnstile = (window as unknown as { turnstile?: TurnstileApi })
         .turnstile;
       if (turnstile && widgetId) turnstile.remove(widgetId);
+      widget.current = null;
     };
   }, [onToken]);
 
@@ -65,6 +84,7 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [stepUp, setStepUp] = useState(false);
   const [stepUpToken, setStepUpToken] = useState('');
+  const [resetSignal, setResetSignal] = useState(0);
 
   useEffect(() => {
     if (!loading && user) router.replace('/dashboard');
@@ -77,10 +97,13 @@ export default function LoginPage() {
     try {
       await login(email, password, stepUpToken || undefined);
     } catch (exception) {
+      // The token was spent by this attempt whatever the outcome. Drop it and reset the
+      // widget so the next attempt cannot resend a used token.
+      setStepUpToken('');
+      setResetSignal((n) => n + 1);
       if (exception instanceof ApiError && exception.code === 'step_up_required') {
         // Too many failures against this account: ask for a challenge instead of locking it.
         setStepUp(true);
-        setStepUpToken('');
         setError(
           TURNSTILE_SITE_KEY
             ? 'Complete the verification below, then sign in again.'
@@ -135,7 +158,10 @@ export default function LoginPage() {
             </Field>
 
             {stepUp && TURNSTILE_SITE_KEY && (
-              <StepUpChallenge onToken={setStepUpToken} />
+              <StepUpChallenge
+                onToken={setStepUpToken}
+                resetSignal={resetSignal}
+              />
             )}
 
             <Button type="submit" loading={busy} className="w-full">

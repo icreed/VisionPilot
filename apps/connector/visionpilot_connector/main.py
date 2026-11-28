@@ -9,6 +9,7 @@ import sys
 from visionpilot_core import connector as proto
 
 from .agent import Agent
+from .clips import FfmpegClipMuxer
 from .cloud import CloudClient, CloudError, claim
 from .commands import CommandForwarder
 from .config import Settings, load_credential, load_device_keys, save_credential
@@ -36,7 +37,12 @@ async def _claim(settings: Settings, token: str) -> int:
 async def _run(settings: Settings) -> int:
     credential = load_credential(settings)
     org_id = settings.ORG_ID or credential.org_id
-    cloud = CloudClient(settings.API_URL, credential)
+    muxer = (
+        FfmpegClipMuxer(settings.FFMPEG_PATH, settings.CLIP_FPS)
+        if settings.CLIP_UPLOAD_ENABLED
+        else None
+    )
+    cloud = CloudClient(settings.API_URL, credential, muxer=muxer)
     capabilities: list[proto.Capability] = ["rtsp_relay"]
     queue = StateQueue(
         settings.STATE_QUEUE_MAX, settings.STATE_QUEUE_PATH or settings.STATE_DIR / "state.db"
@@ -112,6 +118,7 @@ async def _run(settings: Settings) -> int:
         ble_addresses=settings.BLE_SENSOR_ADDRESSES,
         poll_interval_s=settings.COMMAND_POLL_INTERVAL_S,
         ble_interval_s=settings.BLE_POLL_INTERVAL_S,
+        keys_interval_s=settings.DEVICE_KEYS_REFRESH_S if settings.DEVICE_KEYS_FROM_CLOUD else None,
     )
     stop = asyncio.Event()
     if mqtt_client is not None:

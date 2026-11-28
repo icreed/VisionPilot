@@ -25,11 +25,12 @@ from visionpilot_core.crypto import (
 )
 from visionpilot_core.devices import topics
 from visionpilot_core.devices.protocol import Rejection
-from visionpilot_core.enums import ConnectorStatus, SourceKind, SourceStatus
+from visionpilot_core.enums import ConnectorStatus, DeviceStatus, SourceKind, SourceStatus
 
 from ..config import get_settings
 from ..models import CameraSource, Connector, ConnectorCommand, Device
 from . import audit
+from . import devices as device_svc
 
 #: How long a registration token stays valid.
 REGISTRATION_TTL = timedelta(hours=24)
@@ -206,7 +207,7 @@ async def revoke(session: AsyncSession, connector: Connector) -> None:
 # ---------------------------------------------------------------- signed endpoints
 
 
-_Signed = TypeVar("_Signed", proto.CommandPoll, proto.StateBatch)
+_Signed = TypeVar("_Signed", proto.CommandPoll, proto.StateBatch, proto.DeviceKeysRequest)
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,6 +379,100 @@ async def accept_state(
         accepted=len(allowed),
     )
     return proto.sign_message(auth.key, receipt), allowed
+
+
+async def distribute_device_keys(
+    session: AsyncSession, request: proto.DeviceKeysRequest, *, now: datetime | None = None
+) -> proto.DeviceKeysReply | Rejection:
+    """Seal the keys of the devices bound to this connector, one keyset page at a time.
+
+    Only devices in the connector's own org and bound to it are included. Each key is sealed
+    under a wrap key derived from this connector's signing key, so the reply is useless to any
+    other party, and the reply is signed. Keys are never logged and the audit row records only
+    how many were sent. During a rotation overlap the previous key is sent too, so the
+    connector can verify commands in flight either way.
+    """
+    auth = await _authenticate(session, request, Connector.last_keys_ts, now=now)
+    if isinstance(auth, Rejection):
+        return auth
+    connector = auth.connector
+    rows = (
+        (
+            await session.execute(
+                sa.select(Device)
+                .where(
+                    Device.org_id == connector.org_id,
+                    Device.connector_id == connector.id,
+                    Device.status != DeviceStatus.REVOKED,
+                    Device.signing_key_encrypted.is_not(None),
+                    Device.id > request.after,
+                )
+                .order_by(Device.id)
+                .limit(proto.MAX_KEYS_PAGE + 1)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    page = rows[: proto.MAX_KEYS_PAGE]
+    stamp = now or datetime.now(UTC)
+    entries: list[proto.DeviceKeyEntry] = []
+    for device in page:
+        assert device.signing_key_encrypted is not None
+        try:
+            current = bytes.fromhex(decrypt_secret(device.signing_key_encrypted))
+            previous: bytes | None = None
+            if device.previous_signing_key_encrypted and device_svc.previous_key_valid(
+                device, stamp
+            ):
+                previous = bytes.fromhex(decrypt_secret(device.previous_signing_key_encrypted))
+        except SecretDecryptionError:
+            continue  # unreadable key: leave the device out, the connector will not forward
+        expires = _aware(device.previous_key_expires_at)
+        entries.append(
+            proto.DeviceKeyEntry(
+                device_id=device.id,
+                version=device.key_version,
+                wrapped=proto.wrap_device_key(
+                    auth.key,
+                    current,
+                    connector_id=connector.id,
+                    device_id=device.id,
+                    version=device.key_version,
+                ),
+                previous_wrapped=(
+                    proto.wrap_device_key(
+                        auth.key,
+                        previous,
+                        connector_id=connector.id,
+                        device_id=device.id,
+                        version=device.key_version,
+                        slot="previous",
+                    )
+                    if previous is not None
+                    else None
+                ),
+                previous_expires_at=int(expires.timestamp())
+                if previous is not None and expires is not None
+                else None,
+            )
+        )
+    await audit.record(
+        session,
+        action="connector.device_keys_distributed",
+        target_type="connector",
+        target_id=connector.id,
+        org_id=connector.org_id,
+        metadata={"count": len(entries)},
+    )
+    reply = proto.DeviceKeysReply(
+        connector_id=connector.id,
+        request_ts=request.ts,
+        ts=proto.epoch(now),
+        keys=entries,
+        next_cursor=page[-1].id if len(rows) > proto.MAX_KEYS_PAGE and page else None,
+    )
+    return proto.sign_message(auth.key, reply)
 
 
 async def frame_auth(

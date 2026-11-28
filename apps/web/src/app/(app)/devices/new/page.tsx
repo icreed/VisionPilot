@@ -1,13 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { useFlag } from '@/lib/flags';
 import { formatDateTime } from '@/lib/format';
 import { Alert, Button, Card, CardHeader, Field, Input, Select } from '@/components/ui';
 import { InstallerWarnings } from '@/components/device-parts';
-import type { Device, DeviceKind, DeviceProvision } from '@/lib/types';
+import type { Connector, Device, DeviceKind, DeviceProvision, Page } from '@/lib/types';
 
 const KINDS: { value: DeviceKind; label: string; hint: string }[] = [
   { value: 'RELAY', label: 'VisionPilot relay', hint: 'Our ESP32 dry-contact relay.' },
@@ -19,6 +20,69 @@ const KINDS: { value: DeviceKind; label: string; hint: string }[] = [
 
 type Step = 'details' | 'safety' | 'done';
 
+const CONNECTOR_PAGE_SIZE = 50;
+const CONNECTOR_MAX_PAGES = 10;
+
+/** Active connectors of this org, following the cursor, for the "commanded via" picker. */
+function ConnectorPicker({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (id: string) => void;
+}) {
+  const { enabled } = useFlag('feature.connector');
+  const [items, setItems] = useState<Connector[]>([]);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    (async () => {
+      const found: Connector[] = [];
+      let cursor: string | null = null;
+      for (let i = 0; i < CONNECTOR_MAX_PAGES; i += 1) {
+        const query = new URLSearchParams({
+          status: 'ACTIVE',
+          limit: String(CONNECTOR_PAGE_SIZE),
+        });
+        if (cursor) query.set('cursor', cursor);
+        const page: Page<Connector> = await api.get<Page<Connector>>(
+          `/connectors?${query.toString()}`,
+        );
+        found.push(...page.items);
+        cursor = page.nextCursor;
+        if (!cursor) break;
+      }
+      if (!cancelled) setItems(found);
+    })().catch(() => {
+      if (!cancelled) setFailed(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled]);
+
+  if (!enabled) return null;
+  return (
+    <Field
+      label="Commanded through"
+      hint="Pick an on-site connector to reach this relay over the local network. Leave on Cloud to use the cloud broker."
+    >
+      <Select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">Cloud broker</option>
+        {items.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name}
+            {c.online ? '' : ' (offline)'}
+          </option>
+        ))}
+      </Select>
+      {failed && <p className="mt-1 text-xs text-red-600">Could not load connectors.</p>}
+    </Field>
+  );
+}
+
 export default function NewDevicePage() {
   const { canManage } = useAuth();
   const [step, setStep] = useState<Step>('details');
@@ -27,6 +91,7 @@ export default function NewDevicePage() {
   const [address, setAddress] = useState('');
   const [secret, setSecret] = useState('');
   const [configText, setConfigText] = useState('{}');
+  const [connectorId, setConnectorId] = useState('');
   const [failSafe, setFailSafe] = useState<'' | 'off' | 'on'>('');
   const [maxOn, setMaxOn] = useState(300);
   const [requiresConfirmation, setRequiresConfirmation] = useState(true);
@@ -73,6 +138,7 @@ export default function NewDevicePage() {
         requiresConfirmation,
         acknowledgeConfirmationOptOut: !requiresConfirmation,
         confirmTarget: thirdParty ? confirmTarget : false,
+        connectorId: kind === 'RELAY' && connectorId ? connectorId : undefined,
       });
       setCreated(device);
       if (kind === 'RELAY') {
@@ -117,6 +183,9 @@ export default function NewDevicePage() {
             <Field label="Name" required>
               <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} />
             </Field>
+            {kind === 'RELAY' && (
+              <ConnectorPicker value={connectorId} onChange={setConnectorId} />
+            )}
             {thirdParty && (
               <>
                 <Field label="Address" required hint="Public https address of the device or hub.">

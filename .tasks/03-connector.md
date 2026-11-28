@@ -27,4 +27,5 @@ Phase 3. Depends on the device gateway work in phase 1. Sources: ROADMAP.md phas
 
 - [x] Cloud to connector command channel, frame upload endpoint, persistent state and frame queues, mask wiring, connector web page, real BLE and local MQTT clients, edge stages 0 and 1.
 - [ ] Not verified here: a mini PC or container run, ffmpeg, real cameras, a broker, BLE hardware, Postgres and Redis behind the new endpoints.
-- [ ] Follow-ups: key distribution for device keys on the connector, clip upload, firmware BLE GATT service, connector picker in the add-device form, measuring edge reduction on real footage, cloud-side privacy masks (P5-24 remains open for ingest).
+- [x] Round 2: device key distribution with per-connector sealing and rotation overlap (`feature.connector_device_keys`), signed clip upload with a size cap (`feature.connector_clips`), connector picker in the add-device form, Turnstile widget reset after a failed login. Built and tested with fakes on SQLite; not run against ffmpeg, a real browser, Postgres, Redis or S3. The device side of a key rotation (the device learning the new key) is not built.
+- [ ] Follow-ups: firmware BLE GATT service, device-side key rotation, linking connector clips to events and retention, measuring edge reduction on real footage, cloud-side privacy masks (P5-24 remains open for ingest).

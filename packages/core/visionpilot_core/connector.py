@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 from datetime import datetime
 from typing import Literal, TypeVar
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel, ConfigDict, Field
 
 from .devices.protocol import (
@@ -40,6 +43,10 @@ MAX_STATE_BATCH = 100
 MAX_POLL_COMMANDS = 20
 #: Upper bound on one uploaded frame. The API enforces it before reading the whole body.
 MAX_FRAME_BYTES = 2_000_000
+#: Upper bound on one uploaded clip (MP4). Checked from the declared length before reading.
+MAX_CLIP_BYTES = 20_000_000
+#: Device keys per page of the key distribution reply.
+MAX_KEYS_PAGE = 50
 
 Capability = Literal["rtsp_relay", "ble_gateway", "mqtt_gateway"]
 
@@ -216,8 +223,97 @@ class StateReceipt(BaseModel):
     signature: str = ""
 
 
-S = TypeVar("S", ConnectorHeartbeat, CommandPoll, StateBatch)
-R = TypeVar("R", HeartbeatReply, CommandPollReply, StateReceipt)
+# ---------------------------------------------------------------- device key distribution
+#
+# The connector must hold the signing key of each device it may command. Keys are never sent
+# in the clear and never stored by the connector on disk: the reply carries each key sealed with
+# AES-GCM under a wrap key derived from that connector's own signing key, and bound (as AAD) to
+# the connector id, device id and key version. Another connector, or a key moved to another
+# device or version, fails to open. The whole reply is also signed.
+
+
+class DeviceKeyEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str
+    #: Increases on every rotation.
+    version: int = Field(ge=1)
+    #: Current key, sealed (``hex(nonce):hex(ciphertext)``).
+    wrapped: str = Field(max_length=300)
+    #: Previous key, sealed, present only during the rotation overlap.
+    previous_wrapped: str | None = Field(default=None, max_length=300)
+    previous_expires_at: int | None = None
+
+
+class DeviceKeysRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connector_id: str
+    ts: int
+    #: Keyset cursor: the last device id of the previous page, empty for the first page.
+    after: str = Field(default="", max_length=64)
+    signature: str = ""
+
+
+class DeviceKeysReply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connector_id: str
+    request_ts: int
+    ts: int
+    keys: list[DeviceKeyEntry] = Field(default_factory=list, max_length=MAX_KEYS_PAGE)
+    #: Pass as ``after`` to get the next page, ``None`` on the last page.
+    next_cursor: str | None = None
+    signature: str = ""
+
+
+def _wrap_key(connector_key: bytes) -> bytes:
+    return hmac.new(connector_key, b"visionpilot/device-key-wrap/v1", hashlib.sha256).digest()
+
+
+def _wrap_aad(connector_id: str, device_id: str, version: int, slot: str) -> bytes:
+    return f"{connector_id}|{device_id}|{version}|{slot}".encode()
+
+
+def wrap_device_key(
+    connector_key: bytes,
+    device_key: bytes,
+    *,
+    connector_id: str,
+    device_id: str,
+    version: int,
+    slot: str = "current",
+) -> str:
+    nonce = os.urandom(12)
+    sealed = AESGCM(_wrap_key(connector_key)).encrypt(
+        nonce, device_key, _wrap_aad(connector_id, device_id, version, slot)
+    )
+    return f"{nonce.hex()}:{sealed.hex()}"
+
+
+def unwrap_device_key(
+    connector_key: bytes,
+    wrapped: str,
+    *,
+    connector_id: str,
+    device_id: str,
+    version: int,
+    slot: str = "current",
+) -> bytes | None:
+    """Open a sealed device key. ``None`` for anything that does not authenticate."""
+    try:
+        nonce_hex, sealed_hex = wrapped.split(":", 1)
+        return AESGCM(_wrap_key(connector_key)).decrypt(
+            bytes.fromhex(nonce_hex),
+            bytes.fromhex(sealed_hex),
+            _wrap_aad(connector_id, device_id, version, slot),
+        )
+    except (ValueError, InvalidTag):
+        return None
+
+
+S = TypeVar("S", ConnectorHeartbeat, CommandPoll, StateBatch, DeviceKeysRequest)
+R = TypeVar("R", HeartbeatReply, CommandPollReply, StateReceipt, DeviceKeysReply)
 
 
 def sign_request(key: bytes, request: S) -> S:
@@ -324,6 +420,54 @@ def verify_frame_header(
     return None
 
 
+# ---------------------------------------------------------------- clip upload
+#
+# Same scheme as frames, with a ``kind`` field in the signed payload so a frame signature can
+# never be accepted as a clip signature or the other way round.
+
+CLIP_HEADER_DURATION = "x-clip-duration-ms"
+
+
+def clip_signature_for_digest(
+    key: bytes, *, connector_id: str, source_id: str, ts: int, sha256: str
+) -> str:
+    return sign_bytes(
+        key,
+        canonical_json(
+            {
+                "kind": "clip",
+                "connector_id": connector_id,
+                "source_id": source_id,
+                "ts": ts,
+                "sha256": sha256,
+            }
+        ),
+    )
+
+
+def verify_clip_header(
+    key: bytes,
+    *,
+    connector_id: str,
+    source_id: str,
+    ts: int,
+    signature: str,
+    sha256: str,
+    now: datetime | None = None,
+) -> Rejection | None:
+    expected = clip_signature_for_digest(
+        key, connector_id=connector_id, source_id=source_id, ts=ts, sha256=sha256
+    )
+    if not hmac.compare_digest(expected, signature):
+        return Rejection.BAD_SIGNATURE
+    drift = ts - epoch(now)
+    if drift > MAX_SKEW_SECONDS:
+        return Rejection.NOT_YET_VALID
+    if -drift > MAX_SKEW_SECONDS:
+        return Rejection.EXPIRED
+    return None
+
+
 def verify_frame(
     key: bytes,
     *,
@@ -349,6 +493,16 @@ def verify_frame(
 
 
 __all__ = [
+    "CLIP_HEADER_DURATION",
+    "DeviceKeyEntry",
+    "DeviceKeysReply",
+    "DeviceKeysRequest",
+    "MAX_CLIP_BYTES",
+    "MAX_KEYS_PAGE",
+    "clip_signature_for_digest",
+    "unwrap_device_key",
+    "verify_clip_header",
+    "wrap_device_key",
     "CommandPoll",
     "CommandPollReply",
     "FRAME_HEADER_CONNECTOR",

@@ -128,6 +128,49 @@ def _signing_key(device: Device) -> bytes:
     return bytes.fromhex(decrypt_secret(device.signing_key_encrypted))
 
 
+#: How long the previous key still verifies reports after a rotation.
+KEY_OVERLAP = timedelta(hours=24)
+
+
+def _aware_dt(value: datetime | None) -> datetime | None:
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
+
+
+def previous_key_valid(device: Device, now: datetime | None = None) -> bool:
+    expires = _aware_dt(device.previous_key_expires_at)
+    return (
+        device.previous_signing_key_encrypted is not None
+        and expires is not None
+        and expires > (now or datetime.now(UTC))
+    )
+
+
+def _verification_keys(device: Device) -> list[bytes]:
+    """Current key first, then the previous one while the rotation overlap lasts."""
+    keys = [_signing_key(device)]
+    if device.previous_signing_key_encrypted and previous_key_valid(device):
+        keys.append(bytes.fromhex(decrypt_secret(device.previous_signing_key_encrypted)))
+    return keys
+
+
+def rotate_signing_key(device: Device, *, now: datetime | None = None) -> str:
+    """Issue a new signing key. The old one keeps verifying reports for ``KEY_OVERLAP``.
+
+    Returns the new key in hex. The caller shows it once and must never log it.
+    """
+    if not device.signing_key_encrypted:
+        raise DeviceError("Device has no credentials")
+    stamp = now or datetime.now(UTC)
+    new_key = secrets.token_hex(32)
+    device.previous_signing_key_encrypted = device.signing_key_encrypted
+    device.previous_key_expires_at = stamp + KEY_OVERLAP
+    device.signing_key_encrypted = encrypt_secret(new_key)
+    device.key_version = device.key_version + 1
+    return new_key
+
+
 # ------------------------------------------------------------------ registry operations
 
 
@@ -263,6 +306,8 @@ async def revoke_device(session: AsyncSession, device: Device) -> list[str]:
     device.revoked_at = datetime.now(UTC)
     device.mqtt_password_hash = None
     device.signing_key_encrypted = None
+    device.previous_signing_key_encrypted = None
+    device.previous_key_expires_at = None
     device.secret_encrypted = None
     device.provisioning_token_hash = None
     device.provisioning_expires_at = None
@@ -760,19 +805,25 @@ class DeviceService:
                     if payload.strip().lower() == b"offline":
                         await self.set_offline(session, device, "Last will received")
                     return
-                key = _signing_key(device)
+                keys = _verification_keys(device)
                 if parsed.leaf == topics.ACK:
                     ack = protocol.parse_report(protocol.AckMessage, payload)
-                    if ack is None or protocol.verify_report(
-                        key, ack, expected_device_id=device.id, now=received_at
+                    if ack is None or all(
+                        protocol.verify_report(
+                            key, ack, expected_device_id=device.id, now=received_at
+                        )
+                        for key in keys
                     ):
                         log.warning("rejected ack for %s", device.id)
                         return
                     await self._apply_ack(session, device, ack)
                 else:
                     report = protocol.parse_report(protocol.StateReport, payload)
-                    if report is None or protocol.verify_report(
-                        key, report, expected_device_id=device.id, now=received_at
+                    if report is None or all(
+                        protocol.verify_report(
+                            key, report, expected_device_id=device.id, now=received_at
+                        )
+                        for key in keys
                     ):
                         log.warning("rejected %s report for %s", parsed.leaf, device.id)
                         return

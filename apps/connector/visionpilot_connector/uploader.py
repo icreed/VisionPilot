@@ -16,6 +16,10 @@ class FrameSink(Protocol):
         self, source_id: str, jpeg: bytes, captured_at: float, motion: float = 0.0
     ) -> None: ...
 
+    async def upload_clip(
+        self, source_id: str, frames: list[bytes], captured_at: float
+    ) -> None: ...
+
 
 class QueuedUploader:
     """Implements the relay's ``Uploader``. Retriable failures queue the frame on disk.
@@ -30,6 +34,7 @@ class QueuedUploader:
         self._cloud = cloud
         self._queue = queue
         self.sent = 0
+        self.clips_sent = 0
         self.queued = 0
         self.rejected = 0
 
@@ -52,8 +57,19 @@ class QueuedUploader:
         self.queued += 1
 
     async def upload_clip(self, source_id: str, frames: list[bytes], captured_at: float) -> None:
-        if frames:
-            await self.upload_frame(source_id, frames[-1], captured_at)
+        """Send the clip. Clips are not queued offline (large); on any failure the newest frame
+        goes through the normal frame path, which queues it, so the event is not lost."""
+        if not frames:
+            return
+        if len(self._queue) == 0:
+            try:
+                await self._cloud.upload_clip(source_id, frames, captured_at)
+            except CloudError as exc:
+                log.info("clip for %s not uploaded, sending newest frame: %s", source_id, exc)
+            else:
+                self.clips_sent += 1
+                return
+        await self.upload_frame(source_id, frames[-1], captured_at)
 
     async def drain(self) -> int:
         async def send(frame: QueuedFrame) -> None:

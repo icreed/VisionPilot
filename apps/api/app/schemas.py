@@ -625,6 +625,15 @@ class ConnectorCreate(CamelModel):
     name: Annotated[str, Field(min_length=1, max_length=120)]
 
 
+class DeviceKeyRotatedOut(CamelModel):
+    """The new key is shown once. The previous key keeps verifying reports until the expiry."""
+
+    device_id: str
+    key_version: int
+    signing_key: str
+    previous_key_expires_at: datetime
+
+
 class ConnectorOut(CamelModel):
     """No credential material. ``online`` is derived from the last heartbeat."""
 

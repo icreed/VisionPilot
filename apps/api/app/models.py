@@ -365,6 +365,9 @@ class Connector(Base, TimestampMixin):
     last_poll_ts: Mapped[int] = mapped_column(
         sa.BigInteger, default=0, server_default="0", nullable=False
     )
+    last_keys_ts: Mapped[int] = mapped_column(
+        sa.BigInteger, default=0, server_default="0", nullable=False
+    )
     last_state_ts: Mapped[int] = mapped_column(
         sa.BigInteger, default=0, server_default="0", nullable=False
     )
@@ -912,6 +915,12 @@ class Device(Base, TimestampMixin):
     mqtt_password_hash: Mapped[str | None] = mapped_column(sa.String(200))
     #: Per-device HMAC key, AES-GCM encrypted. Needed server-side to sign commands.
     signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    #: Bumped on every key rotation. Part of what a connector's sealed copy is bound to.
+    key_version: Mapped[int] = mapped_column(default=1, server_default="1", nullable=False)
+    #: Previous key kept until ``previous_key_expires_at`` so reports signed before the device
+    #: picked up the new key still verify. Wiped on revoke.
+    previous_signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    previous_key_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     #: Third-party bearer token, password or header value, encrypted. Never returned.
     secret_encrypted: Mapped[str | None] = mapped_column(sa.String(1000))
     provisioning_token_hash: Mapped[str | None] = mapped_column(
