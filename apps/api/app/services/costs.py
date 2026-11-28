@@ -1,0 +1,83 @@
+"""Per-tenant model cost: records written from inference results, and the margin report.
+
+Costs are integers in millionths of a US dollar so sums never accumulate float error. They come
+from the ``cost_micros_per_call`` param on the model binding that served the call, set by a
+platform admin; a binding without it reports zero.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
+from visionpilot_core import ModelUsage
+
+from ..models import ModelCost, Organization, Plan
+
+FLAG = "feature.cost_tracking"
+MICROS_PER_CENT = 10_000
+
+
+async def record_usage(
+    session: AsyncSession,
+    org_id: str,
+    source_id: str | None,
+    trigger_id: str | None,
+    usage: list[ModelUsage],
+) -> int:
+    """Add one ``ModelCost`` row per usage entry. The caller commits."""
+    for entry in usage:
+        session.add(
+            ModelCost(
+                org_id=org_id,
+                source_id=source_id,
+                trigger_id=trigger_id,
+                kind=entry.kind,
+                binding_id=entry.binding_id,
+                calls=entry.calls,
+                cost_micros=entry.cost_micros,
+            )
+        )
+    if usage:
+        await session.flush()
+    return len(usage)
+
+
+def period_bounds(period: str) -> tuple[datetime, datetime]:
+    """``YYYYMM`` to ``[start, end)`` in UTC. Raises ``ValueError`` on a malformed period."""
+    if len(period) != 6 or not period.isdigit():
+        raise ValueError("period must be YYYYMM")
+    year, month = int(period[:4]), int(period[4:])
+    if not 1 <= month <= 12:
+        raise ValueError("period must be YYYYMM")
+    start = datetime(year, month, 1, tzinfo=UTC)
+    end = datetime(year + month // 12, month % 12 + 1, 1, tzinfo=UTC)
+    return start, end
+
+
+def margin_query(period: str, *, only_with_cost: bool = True) -> sa.Select:
+    """Per-org revenue (the plan's monthly price) against model cost for ``period``."""
+    start, end = period_bounds(period)
+    window = [
+        ModelCost.org_id == Organization.id,
+        ModelCost.created_at >= start,
+        ModelCost.created_at < end,
+    ]
+    cost = (
+        sa.select(sa.func.coalesce(sa.func.sum(ModelCost.cost_micros), 0))
+        .where(*window)
+        .correlate(Organization)
+        .scalar_subquery()
+    )
+    query = sa.select(
+        Organization.id,
+        Organization.name,
+        Organization.created_at,
+        Organization.plan,
+        sa.func.coalesce(Plan.price_cents, 0).label("price_cents"),
+        cost.label("cost_micros"),
+    ).outerjoin(Plan, Plan.key == Organization.plan)
+    if only_with_cost:
+        query = query.where(sa.exists().where(*window).correlate(Organization))
+    return query

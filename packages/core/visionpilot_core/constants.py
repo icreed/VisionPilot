@@ -75,6 +75,12 @@ class RedisKeys:
         """Stage 3 spend counter per org, for budget alarms."""
         return f"vp:spend:{org_id}:{bucket}"
 
+    @staticmethod
+    def quota_block(org_id: str, metric: str) -> str:
+        """Set by the API while an org is over a hard limit. The inference worker reads it
+        before an expensive call, so it needs no database access."""
+        return f"vp:quota-block:{org_id}:{metric}"
+
 
 class StorageKeys:
     """Object key layout. Prefixed by org so lifecycle rules can be set per tenant."""

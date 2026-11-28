@@ -69,7 +69,7 @@ Cross-cutting requirements that apply to every phase:
 | Camera onboarding: ONVIF discovery, wizard, connection test | partial: ONVIF discovery from the API host, profile and stream URI reads (`feature.onvif_profiles`, canned SOAP only), the wizard (`feature.onboarding_wizard`, built only) and the connection test (`feature.connection_test`, fake grabber) are built; discovery from the connector is not, and nothing ran against a real camera or network |
 | Browser camera, MJPEG and HLS sources | built behind `feature.browser_camera` and `feature.http_cameras`; tested with fakes, not run against MediaMTX, ffmpeg, real browsers or cameras |
 | Tamper and offline alerts (blocked lens, moved camera) | built behind `feature.camera_offline_alerts` and `feature.tamper_alerts`; detectors tested on synthetic frames and the sweep on SQLite; thresholds never tried on a real camera |
-| Plans and limits: metering, quotas, billing, per-tenant model cost tracking | planned |
+| Plans and limits: metering, quotas, billing, per-tenant model cost tracking | built behind `feature.metering`, `feature.quotas`, `feature.billing`, `feature.cost_tracking`; tested on SQLite with a fake billing provider and locally signed webhooks; Stripe, Postgres partitions and the web pages not run |
 | Public API: API keys, outbound webhooks, rate limits | planned |
 | Compliance: tenant export and deletion, retention settings UI, privacy masking and blur zones | planned |
 | Operations: metrics, tracing, deployment config, load testing, Postgres test run | planned |

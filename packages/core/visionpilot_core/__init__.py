@@ -42,6 +42,7 @@ from .contracts import (
     Keypoint,
     ModelRouting,
     ModelRoutingEntry,
+    ModelUsage,
     Point,
     Pose,
     PresetVerdict,
@@ -136,6 +137,7 @@ __all__ = [
     "ZoneRequirement",
     # contracts
     "BindingIds",
+    "ModelUsage",
     "Box",
     "CandidateFrame",
     "ClipReady",

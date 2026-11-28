@@ -640,3 +640,78 @@ export interface CameraAlert {
   createdAt: string;
   resolvedAt: string | null;
 }
+
+// ---------------- Plans, usage, billing, cost ----------------
+
+export interface UsageMetric {
+  metric: string;
+  used: number;
+  limit: number | null;
+  state: 'ok' | 'warn' | 'blocked';
+  limitSource: 'plan' | 'override' | 'none';
+  dimensions: Record<string, number>;
+}
+
+export interface UsageSummary {
+  period: string;
+  plan: string;
+  quotasEnabled: boolean;
+  metrics: UsageMetric[];
+}
+
+export interface PlanInfo {
+  key: string;
+  name: string;
+  priceCents: number;
+  softThresholdPct: number;
+  limits: Record<string, number | null>;
+  purchasable: boolean;
+}
+
+export interface PlanState {
+  planKey: string;
+  status: string;
+  provider: string | null;
+  currentPeriodEnd: string | null;
+  hasCustomer: boolean;
+}
+
+export interface AdminPlan {
+  key: string;
+  name: string;
+  priceCents: number;
+  softThresholdPct: number;
+  limits: Record<string, number | null>;
+  processorPriceId: string | null;
+  active: boolean;
+  updatedAt: string;
+}
+
+export interface QuotaOverride {
+  id: string;
+  orgId: string;
+  metric: string;
+  limitValue: number | null;
+  expiresAt: string | null;
+  reason: string;
+  createdAt: string;
+}
+
+export interface BillingEventRow {
+  id: string;
+  provider: string;
+  eventId: string;
+  type: string;
+  orgId: string | null;
+  outcome: string;
+  receivedAt: string;
+}
+
+export interface MarginRow {
+  orgId: string;
+  orgName: string;
+  plan: string;
+  revenueMicros: number;
+  costMicros: number;
+  marginMicros: number;
+}

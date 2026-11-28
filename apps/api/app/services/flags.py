@@ -131,6 +131,26 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         enabled=True,
     ),
     _feature(
+        "feature.metering",
+        "Per-org usage counters: cameras, frames, VLM calls, actions by channel, storage",
+        enabled=False,
+    ),
+    _feature(
+        "feature.quotas",
+        "Plan limits with soft warning, hard block and admin override",
+        enabled=False,
+    ),
+    _feature(
+        "feature.billing",
+        "Hosted checkout and portal, plan state from processor webhooks",
+        enabled=False,
+    ),
+    _feature(
+        "feature.cost_tracking",
+        "Per-tenant model cost records and the margin report",
+        enabled=False,
+    ),
+    _feature(
         "feature.oncall",
         "On-call schedules with escalation to the next person when a page is not acknowledged",
         enabled=False,

@@ -20,6 +20,7 @@ const RULES_NAV = { href: '/rules', label: 'Rules' };
 const SENSORS_NAV = { href: '/sensors', label: 'Sensors' };
 const SECURITY_NAV = { href: '/settings/security', label: 'Security' };
 const TEAM_NAV = { href: '/settings/team', label: 'Team' };
+const USAGE_NAV = { href: '/settings/usage', label: 'Usage' };
 const NOTIFICATIONS_NAV = { href: '/settings/notifications', label: 'Notifications' };
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -69,21 +70,29 @@ function AppShell({ children }: { children: React.ReactNode }) {
     flags['feature.oncall'] === true ||
     flags['feature.quiet_hours'] === true ||
     flags['feature.channel_prefs'] === true;
+  const showUsage = flags['feature.metering'] === true || flags['feature.billing'] === true;
   const base = [
     ...NAV,
     ...(showDevices ? [DEVICES_NAV] : []),
     ...(showConnectors ? [CONNECTORS_NAV] : []),
     ...(showRules ? [RULES_NAV, SENSORS_NAV] : []),
     ...(showNotifications ? [NOTIFICATIONS_NAV] : []),
+    ...(showUsage ? [USAGE_NAV] : []),
     ...(showSecurity ? [SECURITY_NAV] : []),
     ...(canManage && flags['feature.invites'] === true ? [TEAM_NAV] : []),
   ];
+  const showAdminBilling =
+    flags['feature.quotas'] === true ||
+    flags['feature.metering'] === true ||
+    flags['feature.cost_tracking'] === true ||
+    flags['feature.billing'] === true;
   const nav = isPlatformAdmin
     ? [
         ...base,
         { href: '/admin/models', label: 'AI models' },
         { href: '/admin/flags', label: 'Flags' },
         { href: '/admin/users', label: 'Users' },
+        ...(showAdminBilling ? [{ href: '/admin/billing', label: 'Plans and cost' }] : []),
       ]
     : base;
 

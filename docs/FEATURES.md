@@ -40,6 +40,14 @@ Every feature below is gated by a feature flag (see [ADMIN_AND_FLAGS.md](ADMIN_A
 - **Billing.** A payment processor handles cards (checkout, portal, webhooks). Plan state follows processor webhooks. The platform never stores card data.
 - **Per-tenant model cost tracking.** Each model call records tokens or compute cost by org, camera and trigger. Used for margin reports and for the evaluation harness.
 
+Built (flags `feature.metering`, `feature.quotas`, `feature.billing`, `feature.cost_tracking`, all default off):
+
+- `usage_meter` holds one row per org, month (`YYYYMM`), metric and dimension (the action channel for `actions`). It is range-partitioned by month on Postgres. Metrics: `cameras`, `frames`, `vlm_calls`, `actions`, `storage_bytes`. `GET /api/usage/summary` and `/api/usage/history` (paginated) read it.
+- Plans (`free`, `pro`, `business` seeded, editable at `/api/admin/plans`) define limits per metric and a soft threshold percent. A quota override per org and metric (`PUT /api/admin/orgs/{id}/quota-overrides/{metric}`) wins over the plan until it expires. A metric with no limit is unlimited.
+- Hard limit: creating a camera answers 403 `{code: "quota_exceeded", metric, used, limit, plan, message}`; planning actions for an event sends nothing; the inference worker skips the VLM stage. Soft limit: `X-Quota-Warning` on camera create and one `quota.soft_limit` audit row per org, metric and month.
+- Billing: `POST /api/billing/checkout` and `/portal` return a processor-hosted URL. Plan state changes only through `POST /api/billing/webhooks/{provider}` (signature checked over the raw body, duplicates answer `duplicate`). Cancelling returns the org to `free`.
+- Cost: `GET /api/admin/cost/margin?period=YYYYMM` (plan price against model cost per org) and `/api/admin/cost/breakdown?orgId=&groupBy=camera|trigger`. Set `cost_micros_per_call` (millionths of a dollar) in the model binding params to give a model a price.
+
 ## Public API
 
 - **API keys.** Prefix plus secret, secret shown once and stored hashed. Scoped (read, write, per resource), revocable, with last-used time.

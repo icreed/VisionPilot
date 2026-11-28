@@ -1490,3 +1490,145 @@ class CameraAlert(Base, TimestampMixin):
     summary: Mapped[str] = mapped_column(sa.String(300), nullable=False)
     detail: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
     resolved_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+# ---------------------------------------------------------------- plans, metering, billing
+
+
+class Plan(Base, TimestampMixin):
+    """A commercial plan. ``limits`` maps a metric name to a monthly cap (or a cap on cameras
+    and storage). A metric absent from ``limits`` is unlimited."""
+
+    __tablename__ = "plans"
+
+    id: Mapped[str] = _id_column("pln")
+    key: Mapped[str] = mapped_column(sa.String(32), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    price_cents: Mapped[int] = mapped_column(default=0, nullable=False)
+    #: Percent of a limit at which the soft warning starts.
+    soft_threshold_pct: Mapped[int] = mapped_column(default=80, nullable=False)
+    limits: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    #: The processor's price id for hosted checkout. Empty for plans that are not sold online.
+    processor_price_id: Mapped[str | None] = mapped_column(sa.String(120))
+    active: Mapped[bool] = mapped_column(default=True, nullable=False)
+
+
+class OrgPlanState(Base):
+    """Which plan an org is on and the processor ids that tie it to a subscription.
+
+    Only opaque processor ids are kept. No card number, expiry or billing address is stored; the
+    hosted checkout and portal pages collect and hold them.
+    """
+
+    __tablename__ = "org_plan_state"
+    __table_args__ = (sa.Index("ix_org_plan_state_customer", "customer_id"),)
+
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    plan_key: Mapped[str] = mapped_column(sa.String(32), default="free", nullable=False)
+    #: active | trialing | past_due | canceled
+    status: Mapped[str] = mapped_column(sa.String(16), default="active", nullable=False)
+    provider: Mapped[str | None] = mapped_column(sa.String(24))
+    customer_id: Mapped[str | None] = mapped_column(sa.String(120))
+    subscription_id: Mapped[str | None] = mapped_column(sa.String(120))
+    current_period_end: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Provider timestamp of the newest event applied. Older events are ignored.
+    last_event_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, onupdate=_now, nullable=False
+    )
+
+
+class UsageMeter(Base):
+    """Monthly per-org counters. Partitioned by ``period`` on Postgres (see the migration).
+
+    The primary key leads with ``period`` because Postgres requires the partition key in every
+    unique constraint. ``dimension`` is the action channel for ``actions`` and empty otherwise.
+    Counters are additive except the gauges (``cameras``, ``storage_bytes``), which are
+    overwritten with the latest snapshot.
+    """
+
+    __tablename__ = "usage_meter"
+    __table_args__ = {"info": {"partitioned": True}}
+
+    period: Mapped[str] = mapped_column(sa.String(6), primary_key=True)
+    org_id: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    metric: Mapped[str] = mapped_column(sa.String(24), primary_key=True)
+    dimension: Mapped[str] = mapped_column(sa.String(24), primary_key=True, default="")
+    value: Mapped[int] = mapped_column(sa.BigInteger, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class QuotaOverride(Base, TimestampMixin):
+    """A platform-admin override of one metric's limit for one org. ``limit_value`` null means
+    unlimited. An expired override is ignored."""
+
+    __tablename__ = "quota_overrides"
+    __table_args__ = (sa.UniqueConstraint("org_id", "metric", name="uq_quota_override_org_metric"),)
+
+    id: Mapped[str] = _id_column("qov")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    metric: Mapped[str] = mapped_column(sa.String(24), nullable=False)
+    limit_value: Mapped[int | None] = mapped_column(sa.BigInteger)
+    expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    reason: Mapped[str] = mapped_column(sa.String(300), nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class BillingEvent(Base):
+    """One processor webhook event. ``(provider, event_id)`` is unique, which is what makes
+    redelivery harmless. The payload is not kept, only its hash, so nothing the processor sent
+    beyond the fields we act on is stored."""
+
+    __tablename__ = "billing_events"
+    __table_args__ = (
+        sa.UniqueConstraint("provider", "event_id", name="uq_billing_event_provider_event"),
+        sa.Index("ix_billing_events_received_id", "received_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("bev")
+    provider: Mapped[str] = mapped_column(sa.String(24), nullable=False)
+    event_id: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    type: Mapped[str] = mapped_column(sa.String(60), nullable=False)
+    org_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: applied | ignored
+    outcome: Mapped[str] = mapped_column(sa.String(40), nullable=False)
+    payload_sha256: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class ModelCost(Base):
+    """Cost of model calls for one inference result, by org, camera and trigger.
+
+    ``cost_micros`` is millionths of a US dollar. Rows are append-only and meant to be rolled up
+    and pruned (see docs/SCALABILITY.md); the margin report reads them with a ``created_at``
+    range and the ``(org_id, created_at)`` index.
+    """
+
+    __tablename__ = "model_costs"
+    __table_args__ = (
+        sa.Index("ix_model_costs_org_created", "org_id", "created_at"),
+        sa.Index("ix_model_costs_created", "created_at"),
+    )
+
+    id: Mapped[str] = _id_column("mco")
+    org_id: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    source_id: Mapped[str | None] = mapped_column(sa.String(32))
+    trigger_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: detect | pose | vlm
+    kind: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    binding_id: Mapped[str | None] = mapped_column(sa.String(32))
+    calls: Mapped[int] = mapped_column(default=1, nullable=False)
+    cost_micros: Mapped[int] = mapped_column(sa.BigInteger, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )

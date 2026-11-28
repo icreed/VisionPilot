@@ -57,14 +57,18 @@ Phase 5. Required before real customers. Sources: ROADMAP.md phase 5, FEATURES.m
 
 ## Plans, limits, billing, cost
 
-- [ ] **P5-14** Metering. Source: FEATURES.md, Plans.
+- [x] **P5-14** Metering. Source: FEATURES.md, Plans.
   - Accept: per-org counters for cameras, frames analysed, VLM calls, actions by channel, storage bytes, in a partitioned `usage_meter`.
-- [ ] **P5-15** Quotas. Source: FEATURES.md, Plans.
+  - Status: built behind `feature.metering`. `usage_meter` is range-partitioned by month on Postgres and a plain table on SQLite (migration `d6f8a0b2c456`); the Postgres DDL has not been run. Counters are buffered (memory or Redis) and flushed as multi-row upserts every `METER_FLUSH_SECONDS`; cameras and storage are gauges refreshed every 15 minutes. `frames` counts published inference results, not every sampled frame. Tested on SQLite.
+- [x] **P5-15** Quotas. Source: FEATURES.md, Plans.
   - Accept: plan limits with soft warning and hard block with a clear error, admin override per org.
-- [ ] **P5-16** Billing. Source: FEATURES.md, Plans; COMPLIANCE.md, PCI.
+  - Status: built behind `feature.quotas`. Camera create answers 403 `quota_exceeded` (metric, used, limit, plan) and sets `X-Quota-Warning` from the soft threshold; action planning skips dispatch at the hard limit; the inference worker skips Stage 3 while a Redis block key is set. Admin overrides (per org and metric, optional expiry, null means unlimited) are audited. Counters can overshoot by one flush interval across replicas.
+- [x] **P5-16** Billing. Source: FEATURES.md, Plans; COMPLIANCE.md, PCI.
   - Accept: hosted checkout and portal, plan state follows processor webhooks (signature verified, idempotent), no card data stored.
-- [ ] **P5-17** Per-tenant model cost tracking. Source: FEATURES.md, Plans.
+  - Status: built behind `feature.billing`. Provider interface with a fake and a Stripe-shaped adapter (HMAC-SHA256 `t=,v1=` signatures, 5 minute replay window, unique `(provider, event_id)`, out-of-order events ignored). Tested with locally signed payloads and an injected transport. The adapter has not talked to Stripe.
+- [x] **P5-17** Per-tenant model cost tracking. Source: FEATURES.md, Plans.
   - Accept: every model call records cost by org, camera and trigger, with margin report.
+  - Status: built behind `feature.cost_tracking`. Inference results carry `model_usage`; the API stores one `model_costs` row per entry and serves a cursor-paginated margin report and a camera or trigger breakdown. Cost comes from `cost_micros_per_call` in the model binding params, zero when unset. Shared detector and pose cost is attributed to the first trigger that publishes on a frame, so frames that publish nothing carry no recorded detector cost.
 
 ## Public API
 

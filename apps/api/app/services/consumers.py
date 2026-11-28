@@ -115,8 +115,17 @@ class EventConsumer(_Loop):
 
     name = "api-events"
 
-    def __init__(self, bus: Bus, orchestrator, realtime=None, flags=None) -> None:  # noqa: ANN001
+    def __init__(
+        self,
+        bus: Bus,
+        orchestrator,  # noqa: ANN001
+        realtime=None,  # noqa: ANN001
+        flags=None,  # noqa: ANN001
+        accounting=None,  # noqa: ANN001
+    ) -> None:
         self.flags = flags
+        #: Meters frames and VLM calls and records model cost. ``None`` disables both.
+        self.accounting = accounting
         self.stream = Streams.EVENTS
         self.group = ConsumerGroups.API_EVENTS
         super().__init__(bus)
@@ -127,6 +136,14 @@ class EventConsumer(_Loop):
         result = Bus.decode(InferenceResult, fields)
 
         async with session_scope() as session:
+            if self.accounting is not None:
+                try:
+                    async with session.begin_nested():
+                        await self.accounting.record_inference(session, result)
+                except Exception as exc:  # noqa: BLE001
+                    # Accounting must never stop an alert from being raised.
+                    log.warning("accounting failed for trigger %s: %s", result.trigger_id, exc)
+
             trigger = (
                 await session.execute(
                     sa.select(Trigger)

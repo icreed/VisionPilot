@@ -250,6 +250,20 @@ class BindingIds(_Model):
     vision_language: str | None = None
 
 
+class ModelUsage(_Model):
+    """One model call (or batch share) and what it cost, for per-tenant cost tracking.
+
+    ``cost_micros`` is millionths of a US dollar, taken from the ``cost_micros_per_call`` key of
+    the serving binding's params. A binding without that key reports zero, which the margin
+    report shows as zero rather than guessing.
+    """
+
+    kind: Literal["detect", "pose", "vlm"]
+    binding_id: str | None = None
+    calls: Annotated[int, Field(ge=1)] = 1
+    cost_micros: Annotated[int, Field(ge=0)] = 0
+
+
 class InferenceResult(_Model):
     """Raw cascade output for one (frame, trigger) pair.
 
@@ -274,6 +288,8 @@ class InferenceResult(_Model):
     vlm: VlmVerdict | None = None
 
     binding_ids: BindingIds | None = None
+    #: Model calls made for this pair, for metering and cost tracking.
+    model_usage: list[ModelUsage] | None = None
     #: Total wall-clock ms in the cascade; watch for GPU saturation.
     latency_ms: float | None = None
     #: Non-fatal stage errors, so a partial result is still actionable.

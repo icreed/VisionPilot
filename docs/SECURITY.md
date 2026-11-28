@@ -174,6 +174,14 @@ Append-only table (no update or delete in application code, revoked at database 
 
 `Content-Security-Policy` (no inline scripts, nonces where required), `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, `frame-ancestors 'none'`. CORS allow-list of known origins only. The PWA service worker caches no authenticated API responses.
 
+## Billing and quotas
+
+- The processor webhook is a public route. It is behind `feature.billing`, limited by the global body size cap, and verifies `HMAC-SHA256("{t}.{raw body}")` with `BILLING_WEBHOOK_SECRET` using a constant-time compare before parsing anything. Timestamps more than 5 minutes off are refused, so a captured request cannot be replayed later. A bad or missing signature answers 400 with a fixed body and writes nothing.
+- Idempotency is a unique `(provider, event_id)` row inserted before any state change. An event older than the newest one already applied is recorded and ignored, so a delayed delivery cannot move a plan backwards. Plan changes come only from webhooks; returning from checkout changes nothing.
+- Checkout and portal need an admin role and a rate limit (10 per minute per user). Return URLs come from `BILLING_RETURN_URL`, never from the request.
+- Quota errors name the metric, used and limit only. Overrides and plan edits are platform-admin only, need a reason, and write audit rows (`quota.override_set`, `quota.override_removed`, `plan.updated`, `billing.plan_changed`).
+- The Redis keys `vp:quota-block:{org}:vlm_calls` let the inference worker skip Stage 3 without database access. Redis failing opens (the call proceeds), because losing detections is worse than a brief overshoot.
+
 ## Monitoring and incident response
 
 - Alerts on spikes in 401/403/429, failed signature verifications from devices, impersonation use, and unusual per-org cost.

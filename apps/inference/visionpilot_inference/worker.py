@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 
 import cv2
@@ -29,19 +30,28 @@ from visionpilot_core import (
     Capability,
     ConsumerGroups,
     InferenceResult,
+    ModelUsage,
     RedisKeys,
     Streams,
     TriggerBundle,
     TriggerBundleEntry,
 )
 
-from .cascade import Cascade, needs_pose, union_stage1_request, union_stage2_request
+from .cascade import (
+    Cascade,
+    call_cost_micros,
+    needs_pose,
+    union_stage1_request,
+    union_stage2_request,
+)
 from .config import settings
 from .providers import ProviderError
 from .router import ModelRouter
 from .storage import Storage
 
 log = logging.getLogger(__name__)
+
+QUOTA_CACHE_SECONDS = 10.0
 
 
 class _Job:
@@ -79,6 +89,8 @@ class InferenceWorker:
         self.consumer = f"inference-{uuid.uuid4().hex[:8]}"
         self._stop = asyncio.Event()
         self._bundles: dict[str, TriggerBundle] = {}
+        #: org id -> (checked at, blocked), see ``_vlm_blocked``.
+        self._quota_cache: dict[str, tuple[float, bool]] = {}
 
     # ---------------- lifecycle ----------------
 
@@ -205,6 +217,25 @@ class InferenceWorker:
         except Exception as exc:  # noqa: BLE001
             log.error("invalid bundle for source %s: %s", source_id, exc)
 
+    async def _vlm_blocked(self, org_id: str) -> bool:
+        """True while the API reports ``org_id`` over a hard ``vlm_calls`` quota.
+
+        The answer is cached for ``QUOTA_CACHE_SECONDS`` so a busy org costs one Redis read per
+        interval, not one per frame. A Redis failure fails open: dropping detections because the
+        quota key could not be read is worse than a few extra VLM calls.
+        """
+        now = time.monotonic()
+        cached = self._quota_cache.get(org_id)
+        if cached is not None and now - cached[0] < QUOTA_CACHE_SECONDS:
+            return cached[1]
+        try:
+            blocked = bool(await self.bus.client.exists(RedisKeys.quota_block(org_id, "vlm_calls")))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("quota lookup failed for %s: %s", org_id, exc)
+            blocked = False
+        self._quota_cache[org_id] = (now, blocked)
+        return blocked
+
     async def _process_batch(self, jobs: list[_Job]) -> None:
         if not jobs:
             return
@@ -212,6 +243,9 @@ class InferenceWorker:
         # ---- shared Stage 1, one GPU call for the whole batch ----
         detections_by_job: dict[int, list] = {}
         detect_binding: str | None = None
+        #: Each frame's share of the batch's per-call price, in millionths of a dollar.
+        detect_share = 0
+        pose_share = 0
 
         detect_jobs = [j for j in jobs if union_stage1_request(j.triggers) is not None]
         if detect_jobs:
@@ -231,6 +265,7 @@ class InferenceWorker:
                     resolved.params,
                 )
                 detect_binding = resolved.binding_id
+                detect_share = call_cost_micros(resolved.params) // max(1, len(detect_jobs))
                 for index, job in enumerate(detect_jobs):
                     detections_by_job[id(job)] = batched[index] if index < len(batched) else []
             except ProviderError as exc:
@@ -258,6 +293,7 @@ class InferenceWorker:
                     [j.frame for j in pose_jobs], union2.min_confidence, resolved.params
                 )
                 pose_binding = resolved.binding_id
+                pose_share = call_cost_micros(resolved.params) // max(1, len(pose_jobs))
                 for index, job in enumerate(pose_jobs):
                     poses_by_job[id(job)] = (
                         batched_poses[index] if index < len(batched_poses) else []
@@ -268,6 +304,18 @@ class InferenceWorker:
         # ---- per-trigger cascade (Stage 3 is the only unshared stage) ----
         published = 0
         for job in jobs:
+            # Stages 1 and 2 are shared by every trigger on the frame, so their cost is
+            # attributed once, to the first trigger that publishes.
+            shared_usage: list[ModelUsage] = []
+            if id(job) in detections_by_job:
+                shared_usage.append(
+                    ModelUsage(kind="detect", binding_id=detect_binding, cost_micros=detect_share)
+                )
+            if id(job) in poses_by_job:
+                shared_usage.append(
+                    ModelUsage(kind="pose", binding_id=pose_binding, cost_micros=pose_share)
+                )
+            vlm_allowed = not await self._vlm_blocked(job.candidate.org_id)
             for trigger in job.triggers:
                 outcome = await self.cascade.run(
                     trigger=trigger,
@@ -277,6 +325,7 @@ class InferenceWorker:
                     precomputed_detection_binding=detect_binding,
                     precomputed_poses=poses_by_job.get(id(job)),
                     precomputed_pose_binding=pose_binding,
+                    vlm_allowed=vlm_allowed,
                 )
 
                 if not outcome.publish:
@@ -302,10 +351,12 @@ class InferenceWorker:
                             pose_estimation=outcome.binding_ids.get("POSE_ESTIMATION"),
                             vision_language=outcome.binding_ids.get("VISION_LANGUAGE"),
                         ),
+                        model_usage=[*shared_usage, *outcome.usage] or None,
                         latency_ms=round(outcome.latency_ms, 2),
                         errors=outcome.errors or None,
                     ),
                 )
+                shared_usage = []
                 published += 1
 
         if published:

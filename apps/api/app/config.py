@@ -81,6 +81,24 @@ class Settings(BaseSettings):
     FFMPEG_BINARY: str = "ffmpeg"
     FFPROBE_BINARY: str = "ffprobe"
 
+    # ---------------- billing (feature.billing) ----------------
+    #: ``fake`` is for development and tests. ``stripe`` talks to Stripe Checkout and the portal.
+    BILLING_PROVIDER: str = "fake"
+    #: Processor secret API key. Server side only; never returned or logged.
+    BILLING_API_KEY: str = ""
+    #: Shared secret the processor signs webhooks with.
+    BILLING_WEBHOOK_SECRET: str = ""
+    #: Where hosted pages send the customer afterwards. Must be an https URL of this product.
+    BILLING_RETURN_URL: str = "http://localhost:3000/settings/usage"
+    #: Webhook timestamps older than this are rejected (replay window).
+    BILLING_WEBHOOK_TOLERANCE_SECONDS: Annotated[int, Field(ge=30)] = 300
+
+    # ---------------- metering (feature.metering) ----------------
+    #: Counters are buffered and written in one batch per interval, not per frame.
+    METER_FLUSH_SECONDS: Annotated[int, Field(ge=1)] = 10
+    #: ``memory`` buffers in the API process, ``redis`` buffers in Redis so replicas share it.
+    METER_BUFFER: str = "memory"
+
     # ---------------- pipeline ----------------
     CLIP_PRE_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0
     CLIP_POST_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0

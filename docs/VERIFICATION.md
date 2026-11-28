@@ -81,6 +81,22 @@ Tested on SQLite with fake channel senders, a fake frame grabber, canned SOAP an
 - [ ] A camera that stays moved keeps its tamper alert open until its view returns or ingest restarts (no re-baseline action is built). Decide on a manual re-baseline.
 - [ ] Health report load: 1,000 or more cameras, check Redis stream length and the `last_frame_at` write rate on Postgres.
 
+## Plans, metering, billing and cost (phase 5)
+
+Tested on SQLite with a fake billing provider, an injected Stripe transport, locally signed webhooks, fake Redis objects and stub inference providers (`apps/api/tests/test_billing_metering.py`, `apps/inference/tests/test_cost_quota.py`). Not run:
+
+- [ ] Apply migration `d6f8a0b2c456` on Postgres and downgrade once. The partitioned `usage_meter` DDL (`PARTITION BY RANGE (period)`, default partition, monthly partitions) only exists in the Postgres branch and was never executed. Check `\d+ usage_meter`, that an insert for next month lands in its partition, that an insert for a far-off month lands in `usage_meter_default`, and that `ON CONFLICT (period, org_id, metric, dimension)` upserts work on the partitioned parent.
+- [ ] Run the `ensure_usage_partitions` sweep statements on Postgres (`CREATE TABLE IF NOT EXISTS ... PARTITION OF`) twice and confirm the second run changes nothing.
+- [ ] Stripe: with test-mode keys, create a checkout session (`POST /api/billing/checkout` with a plan whose `processorPriceId` is a real test price), pay with a Stripe test card on the hosted page, and confirm the webhook moves the org to the plan. The adapter's form field names and event mapping were written from the Stripe documentation and never run against Stripe. Send the same event twice with `stripe events resend` and confirm one `billing_events` row. Test `invoice.payment_failed`, `customer.subscription.deleted` and a portal session.
+- [ ] Webhook secret handling behind your proxy: confirm the raw body reaches the API unmodified (a proxy that re-encodes JSON breaks the signature).
+- [ ] `METER_BUFFER=redis` with two API replicas: confirm counts from both land in `usage_meter` once, using the real `RENAME` and `HGETALL` on Redis (only a fake was tested).
+- [ ] Inference: set `cost_micros_per_call` on a VLM binding, run a real frame through Stage 3 and confirm `model_costs` and `vlm_calls` move. Set an org over its VLM limit and confirm the worker skips Stage 3 within about 10 seconds (the worker caches the Redis key) and resumes after an override.
+- [ ] Frames metric: `frames` counts published inference results, so a frame that Stage 1 drops is not counted. Decide whether a sampled-frame count should come from ingest.
+- [ ] At-least-once redelivery of an inference result counts its frame and cost twice. Check how often this happens under load.
+- [ ] Load: 300k orgs, measure a flush of tens of thousands of counters and the 15 minute gauge snapshot on Postgres.
+- [ ] Web: `/settings/usage` and `/admin/billing` were type-checked and built only. Click through the upgrade redirect, the override form and the margin report.
+- [ ] Hosted checkout and portal need `BILLING_RETURN_URL` to be the real web origin and the processor to allow it.
+
 ## Camera sources and ingest
 
 - [ ] ffmpeg: MJPEG and HLS URL sources through the egress proxy, including a redirect to a private address (expect refusal).
@@ -113,4 +129,5 @@ Tested on SQLite with fake channel senders, a fake frame grabber, canned SOAP an
 | P2 real delivery | No FCM, Twilio or provider accounts. |
 | P3 connector run, clip to event link, retention | Needs a container host, ffmpeg and real cameras. Linking clips to events is a feature still to design. |
 | P4 UI and evaluator load | Needs a browser, Postgres and Redis. |
-| Phases 5 and 6 | Out of scope for this task. |
+| P5-14 to P5-17 on Postgres and Stripe | No Postgres, Redis or processor account here. See the section above. |
+| Phases 5 (remaining items) and 6 | Out of scope for this task. |

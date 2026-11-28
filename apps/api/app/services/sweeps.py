@@ -24,7 +24,7 @@ from ..models import (
     Organization,
     TriggerAction,
 )
-from . import oncall
+from . import metering, oncall
 from .storage import Storage
 
 log = logging.getLogger(__name__)
@@ -41,7 +41,11 @@ class Sweeps:
         broker_sync=None,  # noqa: ANN001
         dispatcher=None,  # noqa: ANN001
         camera_health=None,  # noqa: ANN001
+        accounting=None,  # noqa: ANN001
+        redis=None,  # noqa: ANN001
     ) -> None:
+        self.accounting = accounting
+        self.redis = redis
         self.broker_sync = broker_sync
         self.dispatcher = dispatcher
         self.camera_health = camera_health
@@ -421,3 +425,46 @@ class Sweeps:
             log.error("event retention sweep failed: %s", exc)
         finally:
             self._release("events")
+
+    # ------------------------------------------------------------------ metering
+
+    async def flush_usage(self) -> None:
+        """Every few seconds: write buffered usage counters in one batch."""
+        if self.accounting is None or not self._claim("meter-flush"):
+            return
+        try:
+            async with session_scope() as session:
+                await self.accounting.flush(session, self.redis)
+        except Exception as exc:  # noqa: BLE001
+            log.error("usage flush failed: %s", exc)
+        finally:
+            self._release("meter-flush")
+
+    async def snapshot_usage_gauges(self) -> None:
+        """Every 15 minutes: refresh the camera and storage gauges from live tables."""
+        if self.accounting is None or not self._claim("meter-gauges"):
+            return
+        try:
+            async with session_scope() as session:
+                written = await metering.snapshot_gauges(session)
+            log.debug("usage gauges refreshed: %d counters", written)
+        except Exception as exc:  # noqa: BLE001
+            log.error("usage gauge snapshot failed: %s", exc)
+        finally:
+            self._release("meter-gauges")
+
+    async def ensure_usage_partitions(self) -> None:
+        """Monthly: create the next months' ``usage_meter`` partitions (Postgres only)."""
+        if not self._claim("meter-partitions"):
+            return
+        try:
+            async with session_scope() as session:
+                if session.get_bind().dialect.name != "postgresql":
+                    return
+                now = datetime.now(UTC)
+                for statement in metering.partition_statements(now.year, now.month, 14):
+                    await session.execute(sa.text(statement))
+        except Exception as exc:  # noqa: BLE001
+            log.error("usage partition maintenance failed: %s", exc)
+        finally:
+            self._release("meter-partitions")

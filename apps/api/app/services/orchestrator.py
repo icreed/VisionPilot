@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +35,7 @@ from ..config import get_settings
 from ..db import rowcount
 from ..models import ActionDelivery, Event, Trigger
 from . import audit, devices
+from .metering import ACTIONS as ACTIONS_METRIC
 from .notifications import AlertMessage, DeliveryGate, severity_for_preset
 from .storage import Storage
 
@@ -46,6 +48,8 @@ class ActionOrchestrator:
         #: Applies per-user channel preferences and quiet hours. Set at startup; ``None`` means
         #: every delivery goes straight to its handler.
         self.gate = gate
+        #: ``Accounting`` (quota check and action metering). ``None`` means no limits apply.
+        self.accounting: Any = None
 
     # ------------------------------------------------------------------ phase 1
 
@@ -64,6 +68,19 @@ class ActionOrchestrator:
             return 0
 
         rows: list[dict] = []
+
+        if self.accounting is not None:
+            decision = await self.accounting.quotas.check(session, event.org_id, ACTIONS_METRIC)
+            if decision is not None and decision.state == "blocked":
+                # Hard limit: the event is still recorded and visible, but nothing is sent.
+                log.warning(
+                    "actions quota reached for org %s; event %s not dispatched",
+                    event.org_id,
+                    event_id,
+                )
+                return 0
+
+        actions_by_id = {a.id: a.type.value for a in event.trigger.actions}
 
         for action in sorted(event.trigger.actions, key=lambda a: a.position):
             if not action.enabled:
@@ -118,6 +135,8 @@ class ActionOrchestrator:
         if not rows:
             return 0
 
+        planned: dict[str, int] = {}
+
         # Insert one at a time, tolerating the unique-key collision. Replanning the same event
         # is then a no-op, which is what lets the event consumer be safely at-least-once.
         inserted = 0
@@ -133,8 +152,13 @@ class ActionOrchestrator:
                 continue
             session.add(ActionDelivery(**row))
             inserted += 1
+            channel = actions_by_id.get(row["trigger_action_id"], "UNKNOWN")
+            planned[channel] = planned.get(channel, 0) + 1
 
         await session.flush()
+
+        if self.accounting is not None and planned:
+            await self.accounting.record_actions(session, event.org_id, planned)
 
         if inserted:
             log.info("planned %d delivery(ies) for event %s", inserted, event_id)

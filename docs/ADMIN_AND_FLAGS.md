@@ -141,6 +141,10 @@ All default off and are editable in the admin flags page like any other flag.
 |---|---|
 | `feature.oncall` | `/api/oncall/*` (schedules, shifts, pages, acknowledge) and paging of the on-call schedule by camera alerts |
 | `feature.quiet_hours` | Quiet hour fields of `/api/notifications/prefs`, `GET /api/notifications/held`, and holding or downgrading in the dispatcher and the delivery gate |
+| `feature.metering` | `/api/usage/*`, `/api/admin/orgs/{id}/usage`, and counting frames, VLM calls and actions |
+| `feature.quotas` | Plan limits (camera create, action planning, VLM block key), `/api/admin/plans`, `/api/admin/orgs/{id}/quota-overrides` |
+| `feature.billing` | `/api/billing/*`, the processor webhook and `/api/admin/billing/events` |
+| `feature.cost_tracking` | Writing `model_costs` rows and `/api/admin/cost/*` |
 | `feature.channel_prefs` | The channel choice of `/api/notifications/prefs`, and honouring it in the dispatcher and the delivery gate |
 
 With a flag off the stored values are kept but ignored, and the defaults apply. The settings page shows only the cards whose flag is on.

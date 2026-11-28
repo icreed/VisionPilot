@@ -121,3 +121,11 @@ Each run records the result, bottleneck and the capacity numbers that replace th
 
 - `app/pagination.py` signs cursors with HMAC (keyed from `JWT_SECRET`) and binds a filter hash. Admin lists return `{items, nextCursor}`.
 - **Breaking API change:** `GET /api/sources`, `/api/triggers` and `/api/deliveries` now return `{items, nextCursor}` like every other list. They used to return a bare array with the cursor in the `X-Next-Cursor` header. The header is gone and no longer exposed through CORS. Clients must read `items` and pass `nextCursor` back as `cursor`. Pages default to 50 rows and cap at 200. The bundled web app was updated. `GET /api/deliveries/awaiting-confirmation` is still a bare array (a bounded queue).
+
+## Metering and cost (phase 5)
+
+- Counting is batched. Each increment is a dict update (or `HINCRBY` with `METER_BUFFER=redis`); one flush per `METER_FLUSH_SECONDS` writes 500-row multi-row upserts. Database writes scale with distinct (org, metric, dimension) counters touched per interval, not with frames. At 300k active orgs, expect at most a few counters per active org per interval.
+- `usage_meter` primary key is `(period, org_id, metric, dimension)`, so a quota check is a primary-key range read. On Postgres it is partitioned by month; a monthly job creates the next 14 partitions and a default partition catches stragglers. Drop or archive old partitions instead of deleting rows.
+- Camera and storage gauges come from two grouped scans every 15 minutes. At 300k orgs that is a full scan of `camera_sources` and a join over `event_media`. Move it to a replica or a per-org incremental count if it shows up in load tests.
+- `model_costs` gets one row per model call entry per published result. Index `(org_id, created_at)` serves the margin report. Roll up to a daily table and prune raw rows after the billing period closes once volume needs it.
+- Quota checks read one plan row, one override row and one usage range per metered operation. Add a short per-org cache before turning quotas on for the whole fleet if these show in profiles.

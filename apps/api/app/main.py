@@ -32,8 +32,10 @@ from .realtime import Realtime
 from .routers import (
     account,
     admin,
+    admin_billing,
     admin_console,
     auth,
+    billing,
     camera_alerts,
     camera_sources,
     catalog,
@@ -50,8 +52,10 @@ from .routers import (
     rules_engine,
     sources,
     triggers,
+    usage,
     voice,
 )
+from .services.accounting import Accounting
 from .services.action_runtime import ActionRuntimeService
 from .services.broker_control import CommandBrokerControl
 from .services.camera_health import CameraHealthService
@@ -67,6 +71,7 @@ from .services.devices import DeviceService
 from .services.email import build_sender
 from .services.flags import EvalContext, FlagService
 from .services.leases import RedisLease
+from .services.metering import RedisBuffer
 from .services.mosquitto_export import BrokerSync, build_issuer
 from .services.mqtt import AiomqttTransport, MqttTransport, MqttUnavailable
 from .services.notifications import DeliveryGate, Dispatcher, default_senders
@@ -177,6 +182,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.frame_grabber = FfmpegGrabber(settings.FFMPEG_BINARY, settings.FFPROBE_BINARY)
     app.state.camera_health = camera_health
     orchestrator.gate = DeliveryGate(dispatcher)
+    accounting: Accounting = app.state.accounting
+    if settings.METER_BUFFER == "redis":
+        accounting.meter.buffer = RedisBuffer(bus.client)
+    orchestrator.accounting = accounting
     device_service.notifier = lambda org_id, message: action_runtime.push_send(org_id, "*", message)
     if transport is not None:
         try:
@@ -201,7 +210,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             log.error("initial config publish failed: %s", exc)
 
         consumers = [
-            EventConsumer(bus, orchestrator, realtime, app.state.flags),
+            EventConsumer(bus, orchestrator, realtime, app.state.flags, accounting),
             ClipConsumer(bus, orchestrator, realtime),
             SourceControlConsumer(bus, trigger_cache),
             CameraHealthConsumer(bus, camera_health),
@@ -219,6 +228,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             broker_sync=app.state.broker_sync,
             dispatcher=dispatcher,
             camera_health=camera_health,
+            accounting=accounting,
+            redis=bus.client,
         )
         scheduler = AsyncIOScheduler(timezone="UTC")
         scheduler.add_job(
@@ -335,8 +346,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             id="broker-sync",
             max_instances=1,
         )
+        scheduler.add_job(
+            sweeps.flush_usage,
+            IntervalTrigger(seconds=settings.METER_FLUSH_SECONDS),
+            id="meter-flush",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.snapshot_usage_gauges,
+            IntervalTrigger(minutes=15),
+            id="meter-gauges",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.ensure_usage_partitions,
+            CronTrigger(day=1, hour=2, minute=0),
+            id="meter-partitions",
+            max_instances=1,
+        )
         scheduler.start()
-        log.info("background workers running (consumers + %d sweeps)", 13)
+        log.info("background workers running (consumers + %d sweeps)", 16)
     else:
         log.info("RUN_BACKGROUND_WORKERS=false — serving HTTP only")
 
@@ -379,6 +408,8 @@ def create_app() -> FastAPI:
 
     install_redaction()
     app.state.flags = FlagService()
+    app.state.accounting = Accounting(app.state.flags)
+    app.state.quotas = app.state.accounting.quotas
     app.state.rate_limiter = RateLimiter()
     app.state.email_sender = build_sender(settings)
     app.state.step_up_verifier = build_verifier(settings)
@@ -409,6 +440,9 @@ def create_app() -> FastAPI:
         health.router,
         auth.router,
         account.router,
+        billing.router,
+        billing.webhook_router,
+        usage.router,
         invites.router,
         catalog.router,
         sources.router,
@@ -430,6 +464,7 @@ def create_app() -> FastAPI:
         flags.router,
         admin.router,
         admin_console.router,
+        admin_billing.router,
     ):
         app.include_router(router, prefix="/api")
 
