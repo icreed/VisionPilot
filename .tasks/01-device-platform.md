@@ -1,0 +1,49 @@
+# 01 Device platform
+
+Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 to X-07). Sources: ROADMAP.md phase 1, HARDWARE.md, SECURITY.md (signed commands, MQTT, OTA, provisioning).
+
+- [ ] **P1-01** Device registry. Source: HARDWARE.md, Provisioning.
+  - Accept: device model extended with org, kind, tier, transport, safe state, firmware version and status (`pending`, `active`, `offline`, `revoked`). CRUD routes with keyset pagination, org scoped, flag gated.
+- [ ] **P1-02** Provisioning claim and per-device credentials. Source: SECURITY.md, MQTT security.
+  - Accept: cloud issues one broker credential per device (client cert preferred), registers device `pending`, activates on first signed heartbeat.
+  - Accept: revoking a device removes credential and ACL and disconnects it.
+- [ ] **P1-03** Signed commands with idempotency and ack. Source: SECURITY.md, Signed device commands.
+  - Accept: envelope fields `device_id`, `command_id`, `nonce`, `issued_at`, `expires_at`, `action`, `params`, `signature`. Ed25519 with HMAC-SHA256 fallback, key set with ids.
+  - Accept: repeated `command_id` returns the earlier ack. Expired, replayed or badly signed commands are rejected (tests in `packages/core` and cross-tested with firmware logic).
+  - Accept: action succeeds only when reported state matches. Timeout is a failure and alerts. Offline devices fail commands instead of queueing.
+- [ ] **P1-04** RELAY action handler. Source: HARDWARE.md, Relay architecture; ROADMAP.md.
+  - Accept: handler in `HANDLER_LIST`, removed from planned actions, idempotent, tier gated, `ActionResult.retryable` set correctly, duration required and capped.
+  - Accept: `kill.relay_commands` flag stops all relay commands.
+- [ ] **P1-05** On-device safety rules. Source: HARDWARE.md, On-device safety.
+  - Accept: max on-time, auto-revert on connectivity loss and reset, manual override with lockout reported in state, per-minute and per-hour actuation limits with rejection reasons, per-device safe state.
+  - Accept: logic written host-testable with unit tests.
+- [ ] **P1-06** ESP32 firmware in `apps/firmware`. Source: HARDWARE.md, ESP32 and MQTT over TLS.
+  - Accept: own README, build and host tests. MQTT over TLS 1.2+ on 8883 with embedded CA, topics `cmd`, `ack`, `state` (retained), `hb`.
+  - Accept: 60 second heartbeat with version, uptime, RSSI, relay state, safety timers. Last will `offline`.
+  - Note: cannot be compiled in the sandbox, so protocol logic is cross-tested against `packages/core`.
+- [ ] **P1-07** Signed OTA. Source: HARDWARE.md, Signed OTA; SECURITY.md, Firmware signing.
+  - Accept: Ed25519 signed images and manifests, dual partition with rollback, anti-rollback counter, staged rollout, halt by `kill.ota` flag, update only when idle and safe.
+  - Accept: secure boot v2 and flash encryption documented for production units.
+- [ ] **P1-08** BLE and temporary AP provisioning, factory reset. Source: HARDWARE.md, Provisioning, Factory reset.
+  - Accept: setup code per unit, Wi-Fi credentials never over an unauthenticated channel, AP closes after 10 minutes or on success.
+  - Accept: 10 second button hold wipes Wi-Fi, credential and org, restores safe state, re-enters provisioning.
+- [ ] **P1-09** Self-hosted Mosquitto with TLS and per-device ACLs. Source: HARDWARE.md, MQTT broker choice.
+  - Accept: compose service, TLS only, per-device ACL (`cmd` subscribe, `state`/`ack`/`hb` publish, no wildcards), only platform services publish to `cmd`.
+  - Accept: documented EMQX migration steps and connection limits.
+- [ ] **P1-10** MQTT bridge service. Source: SCALABILITY.md, Realtime and MQTT sizing.
+  - Accept: consumes `state`, `ack`, `hb` and writes batched updates. State rows updated in place, history only on change.
+- [ ] **P1-11** Presence and offline alerts. Source: HARDWARE.md, Heartbeats and last will.
+  - Accept: offline after last will or three missed heartbeats, alert raised, pending commands fail.
+- [ ] **P1-12** Shelly integration. Source: HARDWARE.md, Third-party devices.
+  - Accept: Gen1 and Gen2+ local HTTP and MQTT through connector or cloud MQTT.
+- [ ] **P1-13** Tasmota integration. Source: HARDWARE.md, Third-party devices.
+  - Accept: `cmnd/`, `stat/`, `tele/` topics through broker or connector bridge.
+- [ ] **P1-14** Home Assistant and generic webhook devices. Source: HARDWARE.md, Third-party devices.
+  - Accept: REST with long-lived token and MQTT discovery. Generic HTTP with templated URL, headers and body behind the SSRF guard.
+- [-] **P1-15** Matter and Zigbee. Source: ROADMAP.md, HARDWARE.md. Deferred ("later").
+  - Accept: tracked, built through the connector or a bridge after phase 3.
+- [ ] **P1-16** Third-party trust tier and adapter safety. Source: HARDWARE.md, Third-party devices.
+  - Accept: platform-side max on-time and rate limits, explicit target confirmation at setup, lower trust tier shown in UI, tier gates actions and triggers.
+  - Accept: mains loads use only certified plugs from the supported list.
+- [ ] **P1-17** Installer warnings and docs. Source: HARDWARE.md, Relay architecture; COMPLIANCE.md.
+  - Accept: app and docs show contact rating (for example 30 V DC, 1 A), fail-open or fail-secure choice for locks, and "not for life-safety" notice.
