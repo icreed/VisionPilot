@@ -1,0 +1,107 @@
+# Admin console and feature flags
+
+Goal: a platform admin can see and manage what users do, feature by feature, and can turn any feature or UI component on or off without a deploy.
+
+## Admin roles
+
+- `platform_admin`: full console.
+- `support`: read-only user activity, can start impersonation if granted.
+- `billing`: plans, quotas and invoices only.
+
+Admin routes live under `/api/admin`, require 2FA, are rate limited, and every call is audited. Org admins have a smaller console scoped to their own org.
+
+## Per-feature user activity management
+
+Each feature area has its own admin view, so an admin can answer "what is this user doing with feature X" and act on it.
+
+| Feature area | What the admin sees | Actions |
+|---|---|---|
+| Accounts | logins, failed logins, 2FA state, sessions, invites | revoke sessions, force reset, reset 2FA, suspend, unsuspend |
+| Cameras and onboarding | cameras, status, tamper and offline history | disable camera, change limits |
+| Triggers and rules | triggers, rules, last fired, error rate | disable trigger, pause rule |
+| Events and search | event counts, search usage | none on content by default |
+| Notifications | sent per channel, failures, opt-outs | block channel, reset suppression |
+| Devices and OTA | devices, firmware versions, last seen, command history | revoke device, block command, pin or roll back firmware |
+| Public API | keys, usage, rate-limit hits | revoke key, change limits |
+| Webhooks | targets, delivery success, failures | disable target |
+| Billing and usage | plan, meters, cost per tenant | override quota, change plan |
+| Compliance | exports, deletions, retention | start or hold a deletion, extend retention for a legal hold |
+| AI features | feedback volume, custom detectors, model cost | cap spend, disable feature |
+
+Each view supports search, filters and keyset pagination, and can export a CSV (itself audited). Activity data is metadata by default. Viewing footage requires impersonation or an explicit, logged access grant.
+
+## Suspend and quotas
+
+- **Suspend user:** blocks login and API keys, revokes sessions and tokens, keeps data. Devices stay on their safe on-device behavior.
+- **Suspend org:** same for all members, and pauses ingest and notifications.
+- **Quotas:** admin edits per-org overrides on any metered quantity. Changes take effect on the next check and are audited.
+- All suspensions carry a reason and are reversible.
+
+## Impersonation with audit
+
+- Only `platform_admin` and granted `support` can impersonate, and only after re-entering 2FA.
+- A required reason text and ticket reference, a fixed maximum duration (30 minutes), and a visible banner in the UI.
+- The session token carries both identities (`actor` and `subject`). Every action in it writes an audit row with both.
+- Impersonated sessions cannot change passwords, 2FA, billing, or delete the account, and cannot create API keys.
+- The user sees the impersonation in their own security history. Org owners can request the log.
+
+## Feature-flag model
+
+A flag is a named switch for a feature or a UI component.
+
+```
+flag
+  key            "feature.rules_engine", "ui.dashboard.cost_widget"
+  kind           feature | ui_component | kill_switch | experiment
+  description
+  default        on | off
+  created_by, updated_by, updated_at
+flag_rule
+  flag_key
+  scope          global | plan | org | user
+  scope_id       null | plan id | org id | user id
+  value          on | off
+  priority       implied by scope
+```
+
+Evaluation order, most specific wins: user, org, plan, global, then the flag default. A missing flag is off. Kill switches ignore every scope below global when set to off, so an emergency disable cannot be overridden by a stray org rule.
+
+Flags are organised by prefix: `feature.*` gates backend capability and its routes, `ui.*` gates a UI component or page, `kill.*` is for emergency disable of risky behavior such as OTA or relay commands.
+
+## Evaluation API
+
+- Server side: `flags.is_enabled(key, user, org)` in the API, backed by a per-process cache (30 seconds) with Redis pub/sub invalidation. Routers for gated features depend on a `require_flag("feature.x")` dependency that returns 404 when the flag is off, so disabled features do not reveal themselves.
+- Client side: `GET /api/flags` returns the resolved map of flag key to boolean for the current user and org. It is small, cacheable for a short time, and contains only keys, never rules. The web app and PWA fetch it at start and on a refresh interval or Socket.IO `flags.changed` event.
+- Background workers also check flags before doing feature work (for example, do not run the rules engine for an org with it off).
+- Defaults are defined in code so a fresh environment works before any admin input.
+
+## Web FlagGate component
+
+```tsx
+<FlagGate flag="ui.dashboard.cost_widget" fallback={null}>
+  <CostWidget />
+</FlagGate>
+```
+
+- Reads from a `FlagsProvider` context populated from `/api/flags`.
+- Renders children when on, `fallback` when off, and nothing while loading unless `loadingFallback` is given.
+- A `useFlag(key)` hook is available for logic such as hiding a nav item.
+- Server components use a server helper that reads the same map.
+- The gate is a convenience. The backend still enforces the flag, so tampering in the browser reveals nothing.
+
+## Admin UI
+
+- Flag list grouped by prefix, with search, current global state, and counts of overrides. Keyset paginated.
+- Flag detail page: description, default, and the table of scoped rules. Add or remove an override for a plan, org or user. A preview box shows the resolved result for a chosen user.
+- Toggle for a global switch has a confirmation step for `kill.*` and for flags marked critical.
+- Bulk actions such as "turn off for all free plan orgs".
+- Percentage rollout for experiments, hashed by user id so assignment is stable.
+- Org admins can see which features are active for their org. They cannot override platform flags.
+
+## Audit of changes
+
+Every flag create, edit, toggle and override writes an audit row with actor, flag key, scope, old value, new value, reason and time. The flag detail page shows this history. Changes to `kill.*` flags also notify the admin channel. The audit table is append-only.
+
+## Rollout of the system itself
+
+The flag service is built in Phase 1 so every later feature ships behind a flag from the start. Existing features are registered with default on.

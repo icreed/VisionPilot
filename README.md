@@ -6,6 +6,17 @@ the moment something matches.
 
 Architecture and the reasoning behind every decision: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
+## Documentation index
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): architecture and decisions
+- [`docs/ROADMAP.md`](docs/ROADMAP.md): phases 1-6 with built/planned status
+- [`docs/FEATURES.md`](docs/FEATURES.md): what each feature does
+- [`docs/SECURITY.md`](docs/SECURITY.md): threat model and hardening
+- [`docs/SCALABILITY.md`](docs/SCALABILITY.md): 500k registered / 300k active plan
+- [`docs/ADMIN_AND_FLAGS.md`](docs/ADMIN_AND_FLAGS.md): admin console and feature flags
+- [`docs/HARDWARE.md`](docs/HARDWARE.md): relay, ESP32, MQTT, connector, PWA
+- [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md): certifications and legal checklist (not legal advice)
+
 ---
 
 ## What works today
@@ -17,7 +28,7 @@ The first vertical slice, end to end:
 | **Cameras** | RTSP/RTSPS sources, encrypted credentials, drawable zones |
 | **Presets** | `person_in_zone`, `loitering`, `fall_detected` |
 | **Add Context** | Freeform text evaluated by a vision-language model per detection |
-| **Actions** | Email (Resend), SMS (Twilio) — with cooldown, retry, ack, escalation |
+| **Actions** | Email (Resend), SMS (Twilio), with cooldown, retry, ack, escalation |
 | **Events** | Live feed over Socket.IO, snapshot + 10s clip, true/false-positive feedback |
 | **Admin** | Per-preset model routing, invisible to tenants |
 
@@ -26,7 +37,7 @@ The first vertical slice, end to end:
 ## Stack
 
 **Backend is Python end to end.** The API and the ML workers share one language and one set of
-contracts, which is the whole point — see "Why one language" below.
+contracts, which is the whole point, see "Why one language" below.
 
 | | |
 |---|---|
@@ -35,7 +46,7 @@ contracts, which is the whole point — see "Why one language" below.
 | Realtime | `python-socketio` (wire-compatible with `socket.io-client`) |
 | Workers | asyncio, ffmpeg, OpenCV, Ultralytics YOLO11, hosted VLMs via httpx |
 | Frontend | Next.js 15, React 19, Tailwind v4 |
-| Storage | S3-compatible — MinIO locally, Cloudflare R2 in production |
+| Storage | S3-compatible, MinIO locally, Cloudflare R2 in production |
 
 ---
 
@@ -50,7 +61,8 @@ apps/
 packages/
   core         contracts, presets, actions, geometry, crypto  <- shared by all three services
 docs/
-  ARCHITECTURE.md
+  ARCHITECTURE.md, ROADMAP.md, FEATURES.md, SECURITY.md, SCALABILITY.md,
+  ADMIN_AND_FLAGS.md, HARDWARE.md, COMPLIANCE.md
 ```
 
 ---
@@ -71,13 +83,13 @@ make install-web    # frontend dependencies
 make db-upgrade     # apply migrations
 make seed           # demo tenant, 3 triggers, model bindings
 
-make install-models # torch + ultralytics (~2GB) — only needed to run inference
+make install-models # torch + ultralytics (~2GB), only needed to run inference
 ```
 
 Run it, one per terminal:
 
 ```bash
-make dev-api        # :4000 — HTTP, Socket.IO, consumers, sweeps
+make dev-api        # :4000, HTTP, Socket.IO, consumers, sweeps
 make dev-web        # :3000
 make dev-ingest     # needs ffmpeg on PATH
 make dev-inference  # needs the models extra
@@ -87,7 +99,7 @@ Sign in at <http://localhost:3000> with `owner@example.com` / `visionpilot-dev`.
 Platform admin (for the model routing page): `admin@visionpilot.io`, same password.
 
 `docker compose` includes a synthetic RTSP camera at `rtsp://localhost:8554/test`, so the pipeline
-is exercisable with no hardware. Notifications default to **dry run** — logged, not sent, until
+is exercisable with no hardware. Notifications default to **dry run**, logged, not sent, until
 `NOTIFICATIONS_DRY_RUN=false`.
 
 ---
@@ -101,11 +113,11 @@ make test-py        # Python only
 
 Where the weight sits:
 
-- **`packages/core/tests`** — preset behaviour against constructed frames. These are the rules
+- **`packages/core/tests`**, preset behaviour against constructed frames. These are the rules
   that decide whether someone gets woken at 3am, so they are tested rather than reviewed.
-- **`apps/inference/tests`** — stub providers that **count invocations**, which is how the
+- **`apps/inference/tests`**, stub providers that **count invocations**, which is how the
   cascade's cost gates are proven rather than assumed. Every skipped Stage 3 call is money.
-- **`apps/api/tests`** — routing, authorisation, and tenant isolation over the real ASGI app.
+- **`apps/api/tests`**, routing, authorisation, and tenant isolation over the real ASGI app.
   Weighted toward what would be damaging if wrong: a tenant reading another tenant's cameras, a
   stream password in a response body, a client setting its own action tier.
 
@@ -115,12 +127,12 @@ Where the weight sits:
 
 The two registries are the whole extensibility story.
 
-**A new detection type** — one module in `packages/core/visionpilot_core/presets/`, appended to
+**A new detection type**, one module in `packages/core/visionpilot_core/presets/`, appended to
 `PRESET_LIST`. The API exposes it, the trigger builder renders its config form from the model's
 JSON Schema, and the model router resolves its capability. No API change, no frontend change, no
 worker change.
 
-**A new trigger action** — one module in `packages/core/visionpilot_core/actions/`, appended to
+**A new trigger action**, one module in `packages/core/visionpilot_core/actions/`, appended to
 `HANDLER_LIST`. The orchestrator picks it up and the builder renders its form. `VOICE`, `PUSH`,
 `WEBHOOK`, and `RELAY` are already declared as planned and show in the UI as unavailable.
 
@@ -128,7 +140,7 @@ worker change.
 
 The first cut of this system had a TypeScript API and Python workers. Detection rules had to live
 in exactly one place, so plans were computed in TypeScript and shipped to Python over a wire
-contract — with Pydantic models mirroring Zod schemas and a 494-line test suite whose only job was
+contract, with Pydantic models mirroring Zod schemas and a 494-line test suite whose only job was
 catching drift between them. Around 1,500 lines of pure overhead.
 
 Moving the API to FastAPI deleted all of it. `packages/core` is imported directly by the API *and*
@@ -170,7 +182,7 @@ Known gaps, named so they are not mistaken for oversights:
 3. **The connector.** Cloud-only ingest cannot reach cameras behind NAT. `RTSP_DIRECT` works for
    dev and WAN-reachable NVRs; the on-site relay container is the realistic default for real
    customers and is not built yet.
-4. **GPU hosting.** Railway has no GPUs — run `apps/inference` on Modal, RunPod, or Fly GPU. The
+4. **GPU hosting.** Railway has no GPUs, run `apps/inference` on Modal, RunPod, or Fly GPU. The
    control plane can stay on Railway.
 5. **Object lifecycle.** `docker compose` sets a 1-day expiry on the `_candidates/` prefix; make
    sure the production bucket has the equivalent. The retention reaper only knows about frames

@@ -1,0 +1,117 @@
+# Security
+
+Security is a design input, not a late phase. This document lists the threats and the controls. ARCHITECTURE.md section 8 (safety and legal constraints) still applies.
+
+## Assets and threat actors
+
+Assets: camera footage, credentials for cameras, user accounts, device control (physical actuation), billing, and model spend.
+
+Actors: anonymous internet attackers, authenticated users attacking other tenants, compromised or stolen devices, a malicious insider, and automated abuse (credential stuffing, scraping, DoS).
+
+## Authentication and authorization
+
+- Passwords hashed with Argon2id (or bcrypt at minimum cost 12). Minimum length 10, breached-password check.
+- Access tokens are short-lived (15 minutes). Refresh tokens rotate on use, and reuse of an old token revokes the family.
+- Two-factor (TOTP) with hashed recovery codes. Admin roles require it.
+- Roles are checked on the server on every request. The web UI hiding a control is never a control.
+- Login, reset and invite endpoints have per-IP and per-account throttling and uniform responses to prevent user enumeration.
+
+## Tenant isolation
+
+- Every table that holds tenant data has `org_id`. Every query is scoped through a single dependency that supplies the org, so a missing filter is a code-review failure and a test failure.
+- Cross-tenant tests: for each router, a user from org A requests an object id from org B and must get 404.
+- Object storage keys are prefixed by org id. Signed URLs are short-lived and issued only after an authorization check.
+- Admin impersonation is the only cross-tenant path and is audited (see ADMIN_AND_FLAGS.md).
+
+## Cookie sessions and CSRF
+
+- Refresh token in an httpOnly, Secure, SameSite=Lax cookie with `__Host-` prefix, path limited to the auth proxy.
+- State-changing requests through the proxy require a CSRF token (double-submit with a header) and an Origin check.
+- The access token is kept in memory only. No tokens in `localStorage` or `sessionStorage`.
+- WebSocket and Socket.IO connections use one-time tickets with a 30 second life.
+
+## Rate limiting and abuse controls
+
+- Redis token buckets per IP, per user, per API key and per org, with stricter buckets on auth, SMS and voice.
+- Per-org quotas cap spend-bearing operations (VLM calls, SMS, voice) so a stolen account cannot create unbounded cost.
+- Request body size limits, upload limits, and timeouts on all outbound calls.
+- Reverse proxy or CDN in front for volumetric DoS. Connection limits on the MQTT broker.
+- Webhook and push delivery have per-target backoff and a circuit breaker.
+
+## Input validation
+
+- All request bodies are Pydantic models with explicit bounds. Unknown fields are rejected on write endpoints.
+- SQL goes through SQLAlchemy with bound parameters only.
+- Uploaded images are decoded and re-encoded, never served with a user-supplied content type.
+- Output encoding in the web app relies on React escaping. No `dangerouslySetInnerHTML` with user data.
+
+## SSRF protection
+
+Applies to outbound webhooks, camera URLs entered by users, and connector-reachable URLs.
+
+- Allow only `https` for webhooks (and `rtsp`/`rtsps`/`http` for cameras where the connector, not the cloud, does the connecting).
+- Resolve the hostname, then reject loopback, link-local (including 169.254.169.254), private, multicast and reserved ranges, for both IPv4 and IPv6.
+- Connect to the resolved IP and pin it, to block DNS rebinding. Re-validate on every redirect, or disable redirects.
+- Fixed timeouts and response size caps. No credentials in URLs.
+- Cloud-side RTSP fetching of user-supplied URLs is limited to public addresses. LAN cameras are reached only through the connector.
+
+## Secrets handling
+
+- Secrets come from environment or a secret manager, never from the repository or logs.
+- Camera credentials and webhook secrets are encrypted at rest with an application key (`packages/core` crypto), with key rotation support through a key id on each ciphertext.
+- API keys, invite tokens, reset tokens and recovery codes are stored hashed. They are displayed once.
+- Log filters redact `Authorization`, cookies, and URL userinfo.
+
+## Signed device commands
+
+Commands to devices are never plain MQTT messages that anyone with broker access could forge.
+
+- Envelope: `device_id`, `command_id`, `nonce`, `issued_at`, `expires_at`, `action`, `params`, `signature`.
+- Signature: Ed25519 by a platform signing key whose public key is burned into the device at provisioning. HMAC-SHA256 with a per-device key is the fallback for constrained or third-party gateways. The signature covers every field.
+- The device rejects expired commands, commands with a nonce it has seen (it keeps a bounded recent-nonce window plus a monotonic counter), and any command with a bad signature.
+- Commands are idempotent by `command_id`. A repeated command gets the same ack and no second actuation.
+- The device sends an ack, then reports state. The cloud marks an action successful only after the reported state matches. A timeout is a failure, retried according to the action reliability rules (ARCHITECTURE.md section 7).
+- The device layer enforces safety independently of the cloud: max on-time, auto-revert, manual override and rate limit (HARDWARE.md). A compromised cloud cannot hold a relay on forever.
+
+## MQTT security
+
+- TLS 1.2 or higher on every listener, no plaintext port exposed. Server certificate validated by the device against a pinned CA.
+- One credential per device. Prefer client certificates, otherwise a long random password.
+- Per-device ACLs: a device may subscribe only to `vp/{org}/{device}/cmd` and publish only to `vp/{org}/{device}/state`, `.../ack`, `.../hb`. No wildcards for devices. Only platform services can publish to command topics.
+- Last will for presence. Retained messages only for state.
+- Revoking a device removes its credential and ACL and disconnects it.
+
+## Firmware signing and OTA
+
+- Firmware images are signed offline with an Ed25519 key kept off the build server (hardware token or HSM). The device verifies the signature before switching boot partition.
+- ESP32 secure boot v2 and flash encryption are enabled on production units.
+- Anti-rollback by a monotonic version counter. Dual partitions with automatic rollback if the new image does not confirm health.
+- OTA manifests are fetched over TLS and also signed, so a compromised CDN cannot push an image.
+- Staged rollout by percentage, with a kill switch flag.
+
+## Provisioning and factory reset
+
+- BLE or temporary AP provisioning uses a per-device setup code printed on the unit, a short time window, and a pairing exchange that does not expose the Wi-Fi password over an unauthenticated channel.
+- Factory reset (physical button hold) wipes credentials and Wi-Fi settings. The cloud side revokes the device record when the owner removes it.
+
+## Audit log
+
+Append-only table (no update or delete in application code, revoked at database level). Records auth events, role changes, flag changes, device commands, impersonation, exports, deletions and admin actions with actor, org, IP and request id. Large tables are partitioned by time (SCALABILITY.md).
+
+## Dependency and supply chain
+
+- Lockfiles committed. Dependabot or Renovate enabled.
+- CI runs `pip-audit`, `pnpm audit`, a container scan (Trivy), and secret scanning.
+- Pinned base images. Minimal runtime images, non-root user.
+- Firmware dependencies are pinned and vendored for reproducible builds.
+
+## HTTP headers and browser hardening
+
+`Content-Security-Policy` (no inline scripts, nonces where required), `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, `frame-ancestors 'none'`. CORS allow-list of known origins only. The PWA service worker caches no authenticated API responses.
+
+## Monitoring and incident response
+
+- Alerts on spikes in 401/403/429, failed signature verifications from devices, impersonation use, and unusual per-org cost.
+- Incident process: detect, contain (revoke keys, disable flag, suspend tenant), eradicate, recover, notify. Breach notification windows are in COMPLIANCE.md (GDPR 72 hours).
+- Keep a runbook for key compromise: rotate signing key (devices accept a key set with ids), rotate app encryption key, force reset of sessions.
+- Run a post-incident review and add a regression test.

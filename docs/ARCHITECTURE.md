@@ -1,4 +1,4 @@
-# VisionPilot — Architecture
+# VisionPilot, Architecture
 
 AI-powered surveillance monitoring. Users connect existing cameras, define **Triggers**
 (a preset detection rule + optional freeform context), and attach **Trigger Actions**
@@ -21,7 +21,7 @@ that fire on a positive match.
 | ORM | SQLAlchemy 2.0 async + Alembic | Mature async Python ORM; replaced Prisma with the API |
 | Database | PostgreSQL | Same as MyIDx |
 | Queue / bus | Redis Streams (consumer groups) | One dependency serves TS + Python |
-| Media storage | S3-compatible — **Cloudflare R2** in prod | Zero egress fees; video egress would dominate an S3 bill |
+| Media storage | S3-compatible, **Cloudflare R2** in prod | Zero egress fees; video egress would dominate an S3 bill |
 | Control plane hosting | Railway | Existing footprint |
 | GPU hosting | Modal / RunPod / Fly GPU | **Railway has no GPUs** |
 
@@ -53,7 +53,7 @@ for all three MVP presets and cuts decode cost 5x versus full framerate.
 Motion gating typically passes 3–10%, leaving 90–300 fps into Stage 1. A single L4
 runs YOLO11n batched at >500 fps, so **2–4 GPUs** cover the fleet with headroom.
 Stage 3 is the variable cost and is controlled by `cooldownSeconds` per trigger plus
-the Stage 1/2 gates — budget it per-tenant and alarm on it.
+the Stage 1/2 gates, budget it per-tenant and alarm on it.
 
 Never let Stage 3 be reachable without a Stage 1 gate. That is the single change that
 turns this from unsellable to profitable.
@@ -61,7 +61,7 @@ turns this from unsellable to profitable.
 ### On pre-training / fine-tuning
 
 Ship on general models with per-preset engineered prompts. Fine-tuning at launch is
-not possible — there is no data yet. Every event and every piece of user feedback
+not possible, there is no data yet. Every event and every piece of user feedback
 (`Feedback` table, false-positive marking) is captured from day one as the training
 corpus. Because presets bind to models through `ModelBinding` rows, promoting a preset
 to a fine-tuned checkpoint later is a config change, not a rewrite.
@@ -77,11 +77,11 @@ a `StreamSource` abstraction with three implementations:
 |---|---|---|
 | `RTSP_DIRECT` | Cloud worker dials a reachable RTSP/RTSPS URL | Dev, and NVRs with a WAN endpoint |
 | `CONNECTOR` | Small Docker container on customer LAN; pulls local RTSP, relays out over TLS. **No ML.** | The realistic default for MVP |
-| `EDGE_AGENT` | Connector + local Stage 0/1 — uploads only candidates | Phase 2; large sites, bandwidth savings |
+| `EDGE_AGENT` | Connector + local Stage 0/1, uploads only candidates | Phase 2; large sites, bandwidth savings |
 
 Only `RTSP_DIRECT` is wired in this build (`docker-compose` ships a synthetic RTSP
 camera so the pipeline runs with zero hardware). The connector is a deployment
-artifact, not a new pipeline — it terminates at the same Redis stream contract.
+artifact, not a new pipeline, it terminates at the same Redis stream contract.
 
 ---
 
@@ -118,11 +118,11 @@ artifact, not a new pipeline — it terminates at the same Redis stream contract
 
 | Stream | Producer → Consumer | Payload |
 |---|---|---|
-| `vp:candidates` | ingest → inference | `CandidateFrame` — sourceId, capturedAtMs, frameKey, motionScore, triggerIds |
-| `vp:events` | inference → api | `InferenceResult` — **raw** detections / poses / VLM verdict, no decision |
-| `vp:clips:requests` | api → ingest | `ClipRequest` — eventId, centerMs, pre/post seconds, storageKey |
-| `vp:clips:ready` | ingest → api | `ClipReady` — eventId, storageKey, durationMs |
-| `vp:sources:control` | api → ingest, api | `SourceControl` — UPSERT / REMOVE / RELOAD_TRIGGERS |
+| `vp:candidates` | ingest → inference | `CandidateFrame`, sourceId, capturedAtMs, frameKey, motionScore, triggerIds |
+| `vp:events` | inference → api | `InferenceResult`, **raw** detections / poses / VLM verdict, no decision |
+| `vp:clips:requests` | api → ingest | `ClipRequest`, eventId, centerMs, pre/post seconds, storageKey |
+| `vp:clips:ready` | ingest → api | `ClipReady`, eventId, storageKey, durationMs |
+| `vp:sources:control` | api → ingest, api | `SourceControl`, UPSERT / REMOVE / RELOAD_TRIGGERS |
 
 Plus one cached key, `vp:bundle:{sourceId}`, holding a `TriggerBundle`: the stream
 URL, sampling rates, and every enabled trigger with its zones, schedule, and
@@ -137,10 +137,10 @@ deploy surfaces a mismatch as one clear validation error rather than silent data
 Everything shared lives in `packages/core`, imported directly by the API and by both
 workers. A detection rule therefore exists exactly once and cannot drift from itself.
 
-- **`core.presets`** — `build_plan` decides which stages run; `interpret` reads raw
+- **`core.presets`**, `build_plan` decides which stages run; `interpret` reads raw
   stage output and decides matched / confidence / summary.
-- **`core.actions`** — what happens on a match, and at which consequence tier.
-- **`core.contracts`** — the Redis Streams payloads, as plain Pydantic models.
+- **`core.actions`**, what happens on a match, and at which consequence tier.
+- **`core.contracts`**, the Redis Streams payloads, as plain Pydantic models.
 
 A new preset is one module appended to `PRESET_LIST`. No API change, no frontend
 change, no worker change.
@@ -150,7 +150,7 @@ change, no worker change.
 The first cut had a TypeScript API. Keeping rules in one place meant computing plans
 in TypeScript and shipping them to Python across a wire contract, with Pydantic models
 mirroring Zod schemas and a 494-line suite whose sole job was catching drift between
-them — roughly 1,500 lines of pure overhead.
+them, roughly 1,500 lines of pure overhead.
 
 Moving the API to FastAPI deleted all of it. The plan is *still* precomputed into the
 cached bundle, but now for the honest reason: at 1,000 cameras and 3fps, workers should
@@ -163,7 +163,7 @@ not issue thousands of config reads per second for data that changes a few times
 By the time a detection fires, the interesting moment has already passed. Ingest keeps
 a rolling `RING_BUFFER_SECONDS=30` window of encoded segments on disk per source. A
 `ClipRequest` for timestamp *T* is muxed from *T−5s* to *T+5s*, so alert clips show the
-approach, not the aftermath. This is cheap to build now and expensive to retrofit —
+approach, not the aftermath. This is cheap to build now and expensive to retrofit -
 clip quality is the most visible part of the product.
 
 ---
@@ -176,7 +176,7 @@ Extensibility lives in two registries. Adding capability means adding one file.
 
 ```python
 class DetectorPreset(ABC):
-    id: ClassVar[str]  # 'loitering' — persisted, never renamed
+    id: ClassVar[str]  # 'loitering', persisted, never renamed
     label: ClassVar[str]  # user-facing
     capability: ClassVar[Capability]  # which model class can serve it
     supports_context: ClassVar[bool]  # does "Add Context" apply?
@@ -215,15 +215,15 @@ A/B testing, staged rollout, and provider failover for free.
 
 Non-negotiables, all implemented in `ActionOrchestrator`:
 
-- **Cooldown** — per-trigger `cooldownSeconds`, enforced in Redis before any action runs.
+- **Cooldown**, per-trigger `cooldownSeconds`, enforced in Redis before any action runs.
   Without it, one loiterer generates hundreds of SMS.
-- **Dedup** — `idempotencyKey = hash(triggerId, actionId, eventWindow)`; retries cannot
+- **Dedup**, `idempotencyKey = hash(triggerId, actionId, eventWindow)`; retries cannot
   double-send.
-- **Retry** — exponential backoff, capped attempts, terminal `FAILED` recorded per
+- **Retry**, exponential backoff, capped attempts, terminal `FAILED` recorded per
   delivery.
-- **Ack + escalation** — recipients acknowledge; unacked alerts escalate to the next
+- **Ack + escalation**, recipients acknowledge; unacked alerts escalate to the next
   recipient or channel after a configured interval.
-- **Fan-out** — one action holds many recipients; each gets its own `ActionDelivery` row
+- **Fan-out**, one action holds many recipients; each gets its own `ActionDelivery` row
   so partial failure is visible.
 
 ---
@@ -234,10 +234,10 @@ These are design constraints, not preferences. They shape the schema.
 
 **Action tiering.** `ActionHandler.tier` gates execution:
 
-- `NOTIFY` — messages. Fires automatically.
-- `PHYSICAL` — relays, sirens, gates. Fires automatically, **fail-safe defaults**: loss
+- `NOTIFY`, messages. Fires automatically.
+- `PHYSICAL`, relays, sirens, gates. Fires automatically, **fail-safe defaults**: loss
   of connectivity or power returns to the safe state.
-- `HIGH_CONSEQUENCE` — anything hard to reverse. **Requires human confirmation in-app
+- `HIGH_CONSEQUENCE`, anything hard to reverse. **Requires human confirmation in-app
   before execution**, always audit-logged with the confirming user.
 
 **No autonomous offensive capability.** The platform will not implement actions whose
@@ -290,10 +290,10 @@ gaining action types and statuses.
 
 ## 10. Deliberately deferred
 
-Named so they aren't mistaken for oversights:
+Named so they aren't mistaken for oversights. The agreed plan to close these, in phase order, is in [ROADMAP.md](ROADMAP.md), with details in [FEATURES.md](FEATURES.md), [SECURITY.md](SECURITY.md) and [HARDWARE.md](HARDWARE.md):
 
 - Connector + edge agent packaging (abstraction is in place)
-- Hardware/IoT actions over MQTT — `Device` model and `tier` exist; no handler yet
+- Hardware/IoT actions over MQTT, `Device` model and `tier` exist; no handler yet
 - Mobile alert app (push is an `ActionHandler`; `fcm`/`apns` drop in)
 - Voice-call action (Twilio Voice alongside the SMS handler)
 - Per-preset fine-tuning (blocked on data; capture is live)

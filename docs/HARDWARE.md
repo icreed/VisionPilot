@@ -1,0 +1,110 @@
+# Hardware and device platform
+
+## Relay architecture
+
+The VisionPilot relay is a **low-voltage, dry-contact device only**. It switches a contact (for example a gate controller input, a siren trigger, a lock release input, a lamp driver on a low-voltage circuit). It never switches mains voltage.
+
+- The output is an isolated dry contact or a low-voltage logic output. Rating is stated on the device and kept low (for example 30 V DC, 1 A).
+- A user who needs to drive a higher load adds a transistor or MOSFET stage, or an extra relay or contactor that is rated for the load, wired on the user's side.
+- **Mains loads use certified third-party smart plugs** (Shelly, Tasmota-flashed certified plugs, or similar) controlled through the third-party integration, not through our own hardware.
+- Reasons: no mains safety certification burden on our hardware (see COMPLIANCE.md), lower shock and fire risk, and simpler enclosure design.
+- Documentation and the app warn the installer about ratings, and the product label shows them.
+
+## ESP32 and MQTT over TLS
+
+- Own devices use ESP32 modules (a pre-certified module, see COMPLIANCE.md).
+- Firmware lives in its own folder tree, `apps/firmware/`, with its own build, tests and README. Protocol logic (envelope parsing, signature check, nonce window, safety state machine) is written so it can be unit tested on a host and cross-tested against `packages/core`.
+- Transport is MQTT over TLS 1.2 or higher on port 8883. The device validates the broker certificate against an embedded CA.
+- Topics: `vp/{org}/{device}/cmd` (cloud to device), `vp/{org}/{device}/ack`, `vp/{org}/{device}/state`, `vp/{org}/{device}/hb` (device to cloud).
+- QoS 1 for commands and acks. State is retained.
+
+## Provisioning
+
+- **BLE:** the app (PWA through Web Bluetooth where supported, otherwise the connector) connects to the unboxed device, authenticates with the setup code printed on it, and sends Wi-Fi credentials, org binding and the device's credential or CSR exchange.
+- **Temporary AP:** if BLE is not available, the device opens a short-lived access point with a unique password. The user joins it and enters Wi-Fi details in a local page. The AP closes after 10 minutes or on success.
+- The platform signing public key is stored on the device at provisioning. The cloud issues the per-device broker credential.
+- The cloud registers the device as `pending` and activates it only after the first signed heartbeat.
+
+## Heartbeats and last will
+
+- The device publishes a heartbeat every 60 seconds with firmware version, uptime, RSSI, relay state and safety timers.
+- The MQTT last will publishes `offline` on an unclean disconnect. A clean connect publishes `online`.
+- The cloud also marks a device offline after three missed heartbeats, in case the will is lost.
+- Offline devices raise an alert, and pending commands for them fail instead of queueing for later execution, because a stale actuation command is dangerous.
+
+## Signed commands with ack
+
+Envelope fields: `command_id`, `nonce`, `issued_at`, `expires_at`, `action`, `params`, `signature`. Details of the signature and replay protection are in SECURITY.md.
+
+1. Cloud signs and publishes the command with a short expiry (typically 30 seconds).
+2. Device verifies signature, expiry, nonce and `command_id`. A repeated `command_id` returns the earlier ack without acting again (idempotent).
+3. Device checks local safety rules, acts, and publishes an ack (`accepted`, `rejected` with reason).
+4. Device publishes its new state.
+5. The cloud treats the action as done only when the reported state matches the request. No state within the timeout means failure and an alert.
+
+## On-device safety
+
+Safety is enforced in firmware, regardless of cloud behaviour:
+
+- **Max on-time:** every "on" command carries or defaults to a duration, capped by a device limit. After it elapses the output goes off.
+- **Auto-revert:** on loss of connectivity beyond a threshold, or after a watchdog reset or power cycle, the output returns to its configured safe state (default off).
+- **Manual override:** a physical button toggles or forces off, and takes precedence over cloud commands for a lockout period. The override state is reported.
+- **Rate limit:** a maximum number of actuations per minute and per hour, to stop chatter and abuse. Excess commands are rejected with a reason.
+- Safe state is configured per device. Devices that control egress (a door lock) default to fail-open or fail-secure according to the installer's setting and local code, and the docs say the user must decide.
+- The relay is not for life-safety functions.
+
+## Signed OTA
+
+- Firmware images are signed with Ed25519. The device verifies before boot partition switch. See SECURITY.md for secure boot, flash encryption and anti-rollback.
+- Dual partition layout with automatic rollback when a new image fails to report healthy within a window.
+- Rollouts are staged and can be halted by a kill switch flag. Devices only update when idle, with the output in a safe state.
+
+## Factory reset
+
+A long press (about 10 seconds) on the reset button clears Wi-Fi, the credential and the bound org, returns the output to its safe state, and re-enters provisioning mode. The cloud revokes the credential when the owner removes the device in the app.
+
+## Third-party devices
+
+Third-party devices are supported alongside our own relay so users with existing hardware, and users who need mains control, are covered.
+
+| Integration | How |
+|---|---|
+| Shelly | Gen1 and Gen2+ local HTTP and MQTT APIs, through the connector or cloud MQTT |
+| Tasmota | MQTT topics (`cmnd/`, `stat/`, `tele/`) through the broker or connector bridge |
+| Home Assistant | REST API or webhook with a long-lived token, and MQTT discovery |
+| Generic webhooks | HTTP call with templated URL, headers and body, with SSRF protection |
+| Matter, Zigbee | later, through the connector or a bridge |
+
+These devices cannot verify our signatures, so the safety model is different. Commands go through an adapter that enforces max on-time and rate limits in the platform, requires explicit user confirmation of the target at setup, and shows a lower trust tier in the UI. Mains loads use only certified products from this list. The device `tier` field gates which actions and triggers may drive them.
+
+## MQTT broker choice
+
+**Mosquitto first, self-hosted.**
+
+- Open source (EPL/EDL), a single small container, runs in a few dozen MB of RAM. The only cost is a small VM (a few dollars a month at the start), with no per-connection or per-message fees as with managed IoT services.
+- Supports TLS, username and password or client certificates, and per-user ACL files or a dynamic-security plugin, which covers per-device ACLs.
+- Alternatives considered: managed brokers (AWS IoT Core, HiveMQ Cloud) charge per connection and message, which grows with 150k devices. NanoMQ is lighter but has a smaller ecosystem. EMQX has the best scale but needs more resources and operations skill at the start.
+- Limit: Mosquitto is single-threaded with no native clustering, so it suits the early stage and up to a few tens of thousands of connections.
+- **EMQX later**, once connection count or availability needs demand it. The protocol is the same MQTT, so device firmware is unchanged. The migration plan is in SCALABILITY.md.
+
+## On-site connector
+
+The connector is software on a small always-on box (mini PC or single-board computer) at the customer site.
+
+- **BLE gateway:** talks to nearby BLE devices (provisioning, BLE sensors and relays) and bridges them to the cloud.
+- **Local MQTT gateway:** a local broker or bridge so local devices keep working and reporting during an internet outage, and queue only state (not commands) for the cloud.
+- **RTSP relay:** pulls LAN camera streams, applies privacy masking and edge inference, and forwards selected frames or clips. Cameras never need to be exposed to the internet.
+- Authenticates to the cloud with its own credential, outbound connections only, no inbound ports.
+- Runs the same signature verification for commands it forwards to devices.
+
+## PWA as mobile extension
+
+The web app is a Progressive Web App and is the mobile extension of the main platform, not a separate product.
+
+- Installable, with a manifest and service worker.
+- Web Push for alerts (the PUSH action).
+- Same API and feature flags as the desktop web app, with layouts for small screens.
+- Live view and event review, acknowledge alerts, arming mode switch, and device control with confirmation.
+- Web Bluetooth provisioning where the browser supports it. Elsewhere use the temporary AP flow or the connector.
+- The service worker does not cache authenticated API data.
+- A native wrapper can come later if iOS push or BLE limits make it necessary.
