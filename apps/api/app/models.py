@@ -31,8 +31,10 @@ from sqlalchemy.orm import (
 from visionpilot_core.enums import (
     ActionTier,
     ActionType,
+    AlertSeverity,
     ArmingMode,
     ArmingSource,
+    CameraAlertKind,
     Capability,
     CommandStatus,
     ConnectorStatus,
@@ -42,9 +44,12 @@ from visionpilot_core.enums import (
     DeviceTransport,
     EventStatus,
     FeedbackVerdict,
+    HeldStatus,
     MediaKind,
     MediaStatus,
     ModelProvider,
+    NotificationChannel,
+    PageStatus,
     PipelineStage,
     PlatformRole,
     SensorKind,
@@ -148,6 +153,8 @@ class User(Base, TimestampMixin):
     __table_args__ = (
         sa.Index("ix_users_org", "org_id"),
         sa.Index("ix_users_created_id", "created_at", "id"),
+        # Delivery gating resolves an SMS or voice target to a user by (org, phone).
+        sa.Index("ix_users_org_phone", "org_id", "phone_e164"),
     )
 
     id: Mapped[str] = _id_column("usr")
@@ -331,6 +338,8 @@ class CameraSource(Base, TimestampMixin):
         sa.Index("ix_camera_sources_org", "org_id"),
         sa.Index("ix_camera_sources_status", "status"),
         sa.Index("ix_camera_sources_org_created_id", "org_id", "created_at", "id"),
+        # The offline sweep scans on this every minute across every tenant.
+        sa.Index("ix_camera_sources_liveness", "offline_alerted_at", "last_frame_at"),
     )
 
     id: Mapped[str] = _id_column("src")
@@ -380,6 +389,13 @@ class CameraSource(Base, TimestampMixin):
     last_error_text: Mapped[str | None] = mapped_column(sa.String(500))
     #: Consecutive connect failures; drives backoff and the OFFLINE transition.
     failure_count: Mapped[int] = mapped_column(default=0, nullable=False)
+    #: Set when an offline alert was raised, cleared when frames return. Keeps the sweep from
+    #: alerting every minute for the same outage.
+    offline_alerted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Tamper kinds currently reported by ingest and already alerted (BLOCKED_LENS, MOVED).
+    tamper_active: Mapped[list[Any]] = mapped_column(
+        JSON_TYPE, default=list, server_default="[]", nullable=False
+    )
 
     org: Mapped[Organization] = relationship(back_populates="sources")
     zones: Mapped[list[Zone]] = relationship(back_populates="source", cascade="all, delete-orphan")
@@ -1306,3 +1322,171 @@ class RuleFiring(Base):
         sa.DateTime(timezone=True), default=_now, nullable=False
     )
     arming_mode: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+
+
+# ============================================================ notifications and on-call
+
+
+class NotificationPrefs(Base, TimestampMixin):
+    """One row per user, created on first save. No row means defaults."""
+
+    __tablename__ = "notification_prefs"
+    __table_args__ = (sa.Index("ix_notification_prefs_org", "org_id"),)
+
+    user_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    quiet_enabled: Mapped[bool] = mapped_column(
+        default=False, server_default=sa.false(), nullable=False
+    )
+    #: Local wall clock "HH:MM". A range with start after end wraps midnight.
+    quiet_start: Mapped[str] = mapped_column(sa.String(5), default="22:00", nullable=False)
+    quiet_end: Mapped[str] = mapped_column(sa.String(5), default="07:00", nullable=False)
+    quiet_tz: Mapped[str] = mapped_column(sa.String(64), default="UTC", nullable=False)
+    #: Critical alerts ignore quiet hours when true.
+    critical_bypass: Mapped[bool] = mapped_column(
+        default=True, server_default=sa.true(), nullable=False
+    )
+    #: HOLD queues non-critical alerts until quiet hours end. PUSH sends them as push only.
+    quiet_mode: Mapped[str] = mapped_column(sa.String(8), default="HOLD", nullable=False)
+    #: ``{"INFO": ["PUSH"], ...}``. A missing severity uses the defaults.
+    channels: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+
+class OnCallSchedule(Base, TimestampMixin):
+    __tablename__ = "oncall_schedules"
+    __table_args__ = (sa.Index("ix_oncall_schedules_org_created_id", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("ocs")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    timezone: Mapped[str] = mapped_column(sa.String(64), default="UTC", nullable=False)
+    #: Seconds without acknowledgement before the page moves to the next tier.
+    escalate_after_seconds: Mapped[int] = mapped_column(default=300, nullable=False)
+    enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+
+
+class OnCallShift(Base, TimestampMixin):
+    """One person on call for a time range. Tier 0 is paged first, then tier 1, and so on."""
+
+    __tablename__ = "oncall_shifts"
+    __table_args__ = (
+        sa.Index("ix_oncall_shifts_schedule_range", "schedule_id", "starts_at", "ends_at"),
+        sa.Index("ix_oncall_shifts_schedule_created_id", "schedule_id", "created_at", "id"),
+        sa.Index("ix_oncall_shifts_user", "user_id"),
+    )
+
+    id: Mapped[str] = _id_column("ocw")
+    schedule_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("oncall_schedules.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    tier: Mapped[int] = mapped_column(default=0, nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+
+
+class OnCallPage(Base, TimestampMixin):
+    """An alert sent to whoever is on call, escalating until somebody acknowledges it."""
+
+    __tablename__ = "oncall_pages"
+    __table_args__ = (
+        # The escalation sweep reads exactly this predicate every minute.
+        sa.Index("ix_oncall_pages_due", "status", "next_escalation_at"),
+        sa.Index("ix_oncall_pages_org_created_id", "org_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("pge")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    schedule_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("oncall_schedules.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="SET NULL")
+    )
+    severity: Mapped[AlertSeverity] = mapped_column(
+        _enum(AlertSeverity, "alert_severity"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    body: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    url: Mapped[str | None] = mapped_column(sa.String(500))
+    status: Mapped[PageStatus] = mapped_column(
+        _enum(PageStatus, "page_status"), default=PageStatus.OPEN, nullable=False
+    )
+    tier: Mapped[int] = mapped_column(default=0, nullable=False)
+    #: Users notified at the current tier. Any of them, or an admin, may acknowledge.
+    notified_user_ids: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    next_escalation_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    escalation_count: Mapped[int] = mapped_column(default=0, nullable=False)
+    acked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    acked_by_id: Mapped[str | None] = mapped_column(sa.ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class HeldNotification(Base, TimestampMixin):
+    """A non-critical alert held back by quiet hours, released by a sweep when they end."""
+
+    __tablename__ = "held_notifications"
+    __table_args__ = (
+        sa.Index("ix_held_notifications_due", "status", "release_at"),
+        sa.Index("ix_held_notifications_user_created_id", "user_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("hld")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    severity: Mapped[AlertSeverity] = mapped_column(
+        _enum(AlertSeverity, "alert_severity"), nullable=False
+    )
+    channel: Mapped[NotificationChannel] = mapped_column(
+        _enum(NotificationChannel, "notification_channel"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    body: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    url: Mapped[str | None] = mapped_column(sa.String(500))
+    release_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    status: Mapped[HeldStatus] = mapped_column(
+        _enum(HeldStatus, "held_status"), default=HeldStatus.HELD, nullable=False
+    )
+
+
+class CameraAlert(Base, TimestampMixin):
+    """Offline and tamper findings. Separate from ``events``, which belong to a trigger."""
+
+    __tablename__ = "camera_alerts"
+    __table_args__ = (
+        sa.Index("ix_camera_alerts_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_camera_alerts_source_open", "source_id", "kind", "resolved_at"),
+    )
+
+    id: Mapped[str] = _id_column("cal")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[CameraAlertKind] = mapped_column(
+        _enum(CameraAlertKind, "camera_alert_kind"), nullable=False
+    )
+    severity: Mapped[AlertSeverity] = mapped_column(
+        _enum(AlertSeverity, "alert_severity"), nullable=False
+    )
+    summary: Mapped[str] = mapped_column(sa.String(300), nullable=False)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))

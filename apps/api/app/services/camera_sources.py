@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 BROWSER_FLAG = "feature.browser_camera"
 HTTP_FLAG = "feature.http_cameras"
 ONVIF_FLAG = "feature.onvif_discovery"
+ONVIF_PROFILES_FLAG = "feature.onvif_profiles"
 CONNECTOR_FLAG = "feature.connector"
 
 #: Flag that must be on before a source of this kind can be created.

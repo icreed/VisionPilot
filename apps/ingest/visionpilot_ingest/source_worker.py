@@ -23,10 +23,12 @@ import cv2
 import numpy as np
 from visionpilot_core import (
     Bus,
+    CameraHealthReport,
     CandidateFrame,
     RedisKeys,
     StorageKeys,
     Streams,
+    TamperFinding,
     TriggerBundle,
     is_within_schedule,
 )
@@ -37,6 +39,7 @@ from .inputs import HTTP_KINDS, input_args
 from .motion import MotionGate
 from .ring_buffer import RingBuffer
 from .storage import Storage
+from .tamper import TamperMonitor
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +91,12 @@ class SourceWorker:
             pixel_delta=settings.MOTION_PIXEL_DELTA,
             analysis_width=settings.MOTION_ANALYSIS_WIDTH,
         )
+        self.tamper = TamperMonitor(
+            interval=settings.TAMPER_SAMPLE_SECONDS,
+            confirm_seconds=settings.TAMPER_CONFIRM_SECONDS,
+        )
+        self._last_frame_ms = 0
+        self._last_report = 0.0
 
     # ---------------- lifecycle ----------------
 
@@ -130,6 +139,7 @@ class SourceWorker:
                 # The previous view is gone; a stale background would fire a burst of
                 # false candidates on the first frames back.
                 self.motion.reset()
+                self.tamper.reset()
                 await self._sleep_or_stop(delay)
         finally:
             await self._terminate_process()
@@ -324,6 +334,9 @@ class SourceWorker:
         if image is None:
             return
 
+        self._last_frame_ms = captured_at_ms
+        await self._report_health(image)
+
         passed, score = self.motion.passes(image)
         if not passed:
             return
@@ -365,6 +378,51 @@ class SourceWorker:
                 trigger_ids=trigger_ids,
             ),
         )
+
+    # ---------------- health ----------------
+
+    async def _report_health(self, image: np.ndarray) -> None:
+        """Run the tamper detectors and send a liveness report about every 30 seconds.
+
+        The report is also the frame heartbeat the API uses to decide a camera is offline, so
+        it is sent whether or not tamper detection is enabled. A failure here must never stop
+        frame processing.
+        """
+        findings: list[TamperFinding] = []
+        try:
+            if settings.TAMPER_ENABLED:
+                height, width = image.shape[:2]
+                scale = settings.TAMPER_ANALYSIS_WIDTH / max(width, 1)
+                if scale < 1:
+                    small = cv2.resize(
+                        image,
+                        (settings.TAMPER_ANALYSIS_WIDTH, max(1, int(height * scale))),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                else:
+                    small = image
+                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                findings = [
+                    TamperFinding(kind=f.kind, reason=f.reason, metrics=f.metrics)  # type: ignore[arg-type]
+                    for f in self.tamper.observe(gray)
+                ]
+            now = time.monotonic()
+            bundle = self.bundle
+            if bundle is None or now - self._last_report < settings.HEALTH_REPORT_SECONDS:
+                return
+            self._last_report = now
+            await self.bus.publish(
+                Streams.CAMERA_HEALTH,
+                CameraHealthReport(
+                    source_id=self.source_id,
+                    org_id=bundle.org_id,
+                    last_frame_at_ms=self._last_frame_ms,
+                    reported_at_ms=int(time.time() * 1000),
+                    tamper=findings,
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("source %s health report failed: %s", self.source_id, exc)
 
     # ---------------- housekeeping ----------------
 

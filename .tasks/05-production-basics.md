@@ -23,29 +23,37 @@ Phase 5. Required before real customers. Sources: ROADMAP.md phase 5, FEATURES.m
 
 ## Notifications
 
-- [ ] **P5-06** On-call schedules. Source: FEATURES.md, Notifications.
+- [x] **P5-06** On-call schedules. Source: FEATURES.md, Notifications.
   - Accept: rotations with time ranges and escalation to the next person when not acknowledged in time.
-- [ ] **P5-07** Quiet hours. Source: FEATURES.md, Notifications.
+  - Status: built behind `feature.oncall`. Schedules, tiered shifts, pages and a 30 second escalation sweep (conditional UPDATE claim, so replicas cannot double escalate). Tested on SQLite with fake channels: rotation boundaries, escalate then exhaust to admins, acknowledge stops escalation, org scoping, cursor pagination. Camera offline and tamper alerts page the schedule when it exists. Event-triggered paging from detection triggers is not wired (use a push or SMS action). Web UI built and type-checked only.
+- [x] **P5-07** Quiet hours. Source: FEATURES.md, Notifications.
   - Accept: per user, non-critical alerts held or downgraded to push, critical can bypass when allowed.
-- [ ] **P5-08** Per-user channel preferences. Source: FEATURES.md, Notifications.
+  - Status: built behind `feature.quiet_hours`. Per user window with time zone and midnight wrap, hold or push-only mode, critical bypass (default on). Held alerts are stored and released by a minute sweep. Applies to system alerts and, through the delivery gate, to trigger deliveries whose target is a team member. Tested: window maths, hold, release once, bypass, downgrade. DST edges not tested.
+- [x] **P5-08** Per-user channel preferences. Source: FEATURES.md, Notifications.
   - Accept: per severity choice of email, SMS, voice, push, honored by the dispatcher.
+  - Status: built behind `feature.channel_prefs`. Per severity choice of email, SMS, voice and push, honoured by the dispatcher and the delivery gate (turned-off channel marks the delivery SUPPRESSED with the reason). Defaults apply while the flag is off. Tested with fake senders. Real SMS, voice and email providers not tried.
 
 ## Camera onboarding
 
 - [ ] **P5-09** ONVIF discovery. Source: FEATURES.md, Camera onboarding.
   - Accept: WS-Discovery from the connector lists cameras with profiles and stream URIs.
-  - Status: partial. `GET /api/sources/onvif/discover` (`feature.onvif_discovery`) runs WS-Discovery from the API host and returns addresses only. Response parsing is unit tested. Not done: running from the connector, profiles and stream URIs. Multicast not tried on a real network.
+  - Status: partial. `GET /api/sources/onvif/discover` (`feature.onvif_discovery`) runs WS-Discovery from the API host and returns addresses. New: `POST /api/sources/onvif/profiles` (`feature.onvif_profiles`) reads GetCapabilities, GetProfiles and GetStreamUri with a WS-Security digest, tested on canned SOAP (host pinning, rtsp-only, userinfo stripped, DOCTYPE refused). Not done: running discovery from the connector, because a camera on a private LAN cannot be reached from the API through the SSRF guard (the route says so). Multicast and a real camera not tried.
 - [ ] **P5-31** Browser camera, MJPEG and HLS sources. Source: FEATURES.md, Camera onboarding. Added with this work.
   - Accept: `BROWSER_CAMERA` publishes through WHIP to MediaMTX with single-use hashed publish tokens, a persistent streaming banner with Stop, secure-context check and Wake Lock. `HTTP_MJPEG` and `HLS` sources pass the SSRF check. All behind flags (`feature.browser_camera`, `feature.http_cameras`).
   - Status: partial. Built and tested with fakes (token single use and expiry, flag gating, org isolation, MediaMTX hook decisions, URL rules, ffmpeg arguments). Not verified: MediaMTX config keys and hook payload for the pinned version, WHIP from real browsers (iOS Safari in particular), the kick call, ffmpeg reading MJPEG and HLS, Wake Lock and banner on devices, DNS rebinding gap (see SECURITY.md). Limits and consent: FEATURES.md, HARDWARE.md, COMPLIANCE.md.
-- [ ] **P5-10** Onboarding wizard. Source: FEATURES.md, Camera onboarding.
+  - Note (phase 5 onboarding): the wizard (P5-10) covers IP cameras only and hands `BROWSER_CAMERA` to the classic dialog. Browser cameras are excluded from offline alerts (closing the tab is not an outage) and from the connection test.
+- [x] **P5-10** Onboarding wizard. Source: FEATURES.md, Camera onboarding.
   - Accept: steps pick camera, credentials, test, zones, preset trigger, review.
-- [ ] **P5-11** Connection test. Source: FEATURES.md, Camera onboarding.
+  - Status: built behind `feature.onboarding_wizard`: pick (with ONVIF discovery), credentials (ONVIF profiles), test, zones, preset trigger, review. The camera is created when leaving the test step. Type-checked and built only; not clicked through in a browser. Browser cameras still use the classic dialog.
+- [x] **P5-11** Connection test. Source: FEATURES.md, Camera onboarding.
   - Accept: grabs a frame and reports codec, resolution, latency and snapshot. Credentials encrypted, URLs pass the SSRF guard.
-- [ ] **P5-12** Offline alerts. Source: FEATURES.md, Camera onboarding.
+  - Status: built behind `feature.connection_test`. `POST /api/sources/test-connection` (admin, 10 per minute) tests a saved source (URL decrypted in memory) or an address with separate credentials. SSRF guard first, plain RTSP connects to the vetted IP, credentials never returned, logged or audited, tool errors mapped to fixed messages. Tested with a fake grabber. The ffprobe and ffmpeg grabber has not run against a real camera.
+- [x] **P5-12** Offline alerts. Source: FEATURES.md, Camera onboarding.
   - Accept: no frames within threshold creates an event and notification.
-- [ ] **P5-13** Tamper alerts. Source: FEATURES.md, Camera onboarding.
+  - Status: built behind `feature.camera_offline_alerts`. Ingest sends a health report every 30 seconds; a minute sweep marks cameras with no frame for `CAMERA_OFFLINE_SECONDS` (default 180) offline, writes a `camera_alerts` row once per outage and notifies admins or the on-call schedule, then records recovery. Browser cameras are excluded. Alert rows are not detection `events` (those need a trigger). Tested on SQLite.
+- [x] **P5-13** Tamper alerts. Source: FEATURES.md, Camera onboarding.
   - Accept: blocked lens (variance loss, all-dark or uniform frame) and moved camera (feature-match shift against a reference) each create an event and notification.
+  - Status: built behind `feature.tamper_alerts`. numpy detectors in apps/ingest (uniform, dark, sharpness loss against a baseline; keypoint match shift against a reference) with a 30 second confirmation window, tested on synthetic frames. Thresholds are untuned guesses and have not seen a real camera (night mode, IR cut, auto exposure). A permanently moved camera keeps alerting state until its view returns or ingest restarts.
 
 ## Plans, limits, billing, cost
 

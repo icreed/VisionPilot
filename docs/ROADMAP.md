@@ -65,10 +65,10 @@ Cross-cutting requirements that apply to every phase:
 |---|---|
 | Accounts: invites, password reset, email verification, two-factor | built behind `feature.invites`, `feature.password_reset`, `feature.email_verification`, `feature.two_factor`; tested on SQLite with a fake mailer; SMTP, authenticator apps and browsers not tried |
 | httpOnly cookie session fix (replaces `sessionStorage` tokens) | built (`feature.cookie_sessions` gates the ticket endpoint); API side tested, Next route handlers type-checked and built only |
-| Notifications: on-call schedules, quiet hours, per-user channel preferences, PWA push | planned |
-| Camera onboarding: ONVIF discovery, wizard, connection test | partial: ONVIF WS-Discovery of addresses from the API host is built behind `feature.onvif_discovery` (tested on parsing only); wizard and connection test planned |
+| Notifications: on-call schedules, quiet hours, per-user channel preferences, PWA push | built behind `feature.oncall`, `feature.quiet_hours`, `feature.channel_prefs` on the phase 2 push; tested on SQLite with fake channels; real SMS, voice, email and push providers and the web pages not run |
+| Camera onboarding: ONVIF discovery, wizard, connection test | partial: ONVIF discovery from the API host, profile and stream URI reads (`feature.onvif_profiles`, canned SOAP only), the wizard (`feature.onboarding_wizard`, built only) and the connection test (`feature.connection_test`, fake grabber) are built; discovery from the connector is not, and nothing ran against a real camera or network |
 | Browser camera, MJPEG and HLS sources | built behind `feature.browser_camera` and `feature.http_cameras`; tested with fakes, not run against MediaMTX, ffmpeg, real browsers or cameras |
-| Tamper and offline alerts (blocked lens, moved camera) | planned |
+| Tamper and offline alerts (blocked lens, moved camera) | built behind `feature.camera_offline_alerts` and `feature.tamper_alerts`; detectors tested on synthetic frames and the sweep on SQLite; thresholds never tried on a real camera |
 | Plans and limits: metering, quotas, billing, per-tenant model cost tracking | planned |
 | Public API: API keys, outbound webhooks, rate limits | planned |
 | Compliance: tenant export and deletion, retention settings UI, privacy masking and blur zones | planned |

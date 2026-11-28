@@ -127,6 +127,23 @@ All default off and are editable in the admin flags page like any other flag.
 | `feature.browser_camera` | Creating `BROWSER_CAMERA` sources, publish tokens, stop, and MediaMTX publish authorisation (switching it off stops new publishing) |
 | `feature.http_cameras` | Creating `HTTP_MJPEG` and `HLS` sources |
 | `feature.onvif_discovery` | `GET /api/sources/onvif/discover` |
+| `feature.onvif_profiles` | `POST /api/sources/onvif/profiles` |
+| `feature.connection_test` | `POST /api/sources/test-connection` |
+| `feature.onboarding_wizard` | The guided camera setup in the web app (UI only; the routes it calls have their own flags) |
+| `feature.camera_offline_alerts` | Offline and recovery alerts from the offline sweep, and `GET /api/camera-alerts` |
+| `feature.tamper_alerts` | Tamper alerts from ingest health reports, and `GET /api/camera-alerts` |
+
+## Notification flags
+
+All default off and are editable in the admin flags page like any other flag.
+
+| Flag | Gates |
+|---|---|
+| `feature.oncall` | `/api/oncall/*` (schedules, shifts, pages, acknowledge) and paging of the on-call schedule by camera alerts |
+| `feature.quiet_hours` | Quiet hour fields of `/api/notifications/prefs`, `GET /api/notifications/held`, and holding or downgrading in the dispatcher and the delivery gate |
+| `feature.channel_prefs` | The channel choice of `/api/notifications/prefs`, and honouring it in the dispatcher and the delivery gate |
+
+With a flag off the stored values are kept but ignored, and the defaults apply. The settings page shows only the cards whose flag is on.
 
 ## Account flags
 

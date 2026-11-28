@@ -318,6 +318,32 @@ class SourceControl(_Model):
     org_id: str
 
 
+# ---------------------------------------------------------------- camera health
+
+
+class TamperFinding(_Model):
+    """One tamper detector result. ``kind`` is BLOCKED_LENS or MOVED."""
+
+    kind: Literal["BLOCKED_LENS", "MOVED"]
+    #: Short machine-readable cause, e.g. ``dark``, ``uniform``, ``variance_loss``, ``shift``.
+    reason: str
+    #: Detector measurements (mean luma, variance, shift in pixels, matched fraction).
+    metrics: dict[str, float] = Field(default_factory=dict)
+
+
+class CameraHealthReport(_Model):
+    """Sent by ingest about every ``HEALTH_REPORT_SECONDS`` for a camera producing frames."""
+
+    version: Literal[1] = 1
+    source_id: str
+    org_id: str
+    #: Arrival time of the newest decoded frame, in epoch milliseconds.
+    last_frame_at_ms: int
+    reported_at_ms: int
+    #: Findings that held for the whole confirmation window. Empty means the view looks normal.
+    tamper: list[TamperFinding] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------- model routing
 
 

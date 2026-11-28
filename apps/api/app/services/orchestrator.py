@@ -34,14 +34,18 @@ from ..config import get_settings
 from ..db import rowcount
 from ..models import ActionDelivery, Event, Trigger
 from . import audit, devices
+from .notifications import AlertMessage, DeliveryGate, severity_for_preset
 from .storage import Storage
 
 log = logging.getLogger(__name__)
 
 
 class ActionOrchestrator:
-    def __init__(self, storage: Storage | None = None) -> None:
+    def __init__(self, storage: Storage | None = None, gate: DeliveryGate | None = None) -> None:
         self.storage = storage
+        #: Applies per-user channel preferences and quiet hours. Set at startup; ``None`` means
+        #: every delivery goes straight to its handler.
+        self.gate = gate
 
     # ------------------------------------------------------------------ phase 1
 
@@ -184,6 +188,9 @@ class ActionOrchestrator:
             await session.flush()
             return
 
+        if self.gate is not None and await self._gated(session, delivery):
+            return
+
         claimed = await session.execute(
             sa.update(ActionDelivery)
             .where(
@@ -257,6 +264,50 @@ class ActionOrchestrator:
             result.error,
             " [permanent]" if permanent else f" [retry {attempts}/{delivery.max_attempts}]",
         )
+
+    async def _gated(self, session: AsyncSession, delivery: ActionDelivery) -> bool:
+        """Apply the recipient's preferences. True when the delivery must not be sent now.
+
+        A held delivery stays PENDING with ``next_attempt_at`` at the end of quiet hours, so the
+        retry sweep sends it then and the hold survives a restart. It does not use an attempt.
+        """
+        assert self.gate is not None
+        event = delivery.event
+        action = delivery.trigger_action
+        try:
+            verdict = await self.gate.check(
+                session,
+                org_id=event.org_id,
+                action_type=action.type,
+                target=delivery.target,
+                severity=severity_for_preset(event.trigger.preset_id),
+            )
+        except Exception as exc:  # noqa: BLE001 - a preference lookup must not block an alert
+            log.error("delivery gate failed for %s, sending anyway: %s", delivery.id, exc)
+            return False
+        if verdict.kind == "ALLOW":
+            return False
+        if verdict.kind == "HOLD":
+            delivery.next_attempt_at = verdict.release_at
+        elif verdict.kind == "DOWNGRADE":
+            preset = get_preset(event.trigger.preset_id)
+            sent = await self.gate.downgrade(
+                verdict,
+                AlertMessage(
+                    severity_for_preset(event.trigger.preset_id),
+                    f"{preset.label if preset else 'Detection'}: {event.source.name}",
+                    event.summary,
+                    f"/events/{event.id}",
+                ),
+            )
+            delivery.status = DeliveryStatus.SENT if sent else DeliveryStatus.SUPPRESSED
+            delivery.sent_at = datetime.now(UTC) if sent else None
+            delivery.error = verdict.reason[:500]
+        else:
+            delivery.status = DeliveryStatus.SUPPRESSED
+            delivery.error = verdict.reason[:500]
+        await session.flush()
+        return True
 
     # ------------------------------------------------------------------ human gates
 

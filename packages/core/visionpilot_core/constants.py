@@ -22,6 +22,8 @@ class Streams:
     CLIPS_READY: Final = "vp:clips:ready"
     #: api -> ingest + api: configuration changed.
     SOURCE_CONTROL: Final = "vp:sources:control"
+    #: ingest -> api: per-camera liveness and tamper findings.
+    CAMERA_HEALTH: Final = "vp:cameras:health"
 
 
 class ConsumerGroups:
@@ -31,6 +33,7 @@ class ConsumerGroups:
     API_EVENTS: Final = "api-event-consumer"
     API_CLIPS: Final = "api-clip-consumer"
     API_CONTROL: Final = "api-control-consumer"
+    API_HEALTH: Final = "api-camera-health-consumer"
     INGEST_CLIPS: Final = "ingest-clip-workers"
     INGEST_CONTROL: Final = "ingest-control-workers"
 

@@ -64,11 +64,29 @@ Tested on SQLite with `FakeEmailSender` (`apps/api/tests/test_accounts.py`). Not
 - [ ] Pages: invite, reset, verify, security and team pages were type-checked and built only. Click through each.
 - [ ] Admin flow: turn `feature.two_factor` on while an owner is signed in and confirm the owner is pushed to the enrolment page and cannot reach other pages until enrolled.
 
+## Notifications, onboarding and camera health (phase 5)
+
+Tested on SQLite with fake channel senders, a fake frame grabber, canned SOAP and synthetic frames (`apps/api/tests/test_notifications.py`, `test_camera_onboarding.py`, `apps/ingest/tests/test_tamper.py`). Not run:
+
+- [ ] Apply migration `c5e7a9b1d345` on Postgres (`make db-upgrade`) and downgrade once. Only a SQLite upgrade and a schema comparison against the models were checked. Confirm the `ix_camera_sources_liveness`, `ix_oncall_pages_due` and `ix_held_notifications_due` indexes are used (`EXPLAIN`) with a few hundred thousand rows.
+- [ ] Real channels: with Twilio, SMTP and VAPID configured and `NOTIFICATIONS_DRY_RUN=false`, send an on-call test page to a user with all four channels chosen and confirm each arrives. Voice also needs `VOICE_REGISTRATION_CONFIRMED=true` and a recorded consent.
+- [ ] Quiet hours across a daylight-saving change in a real zone (the window end uses wall-clock time in the user's zone; only fixed-offset cases are tested).
+- [ ] On-call escalation with two replicas running the sweep against Postgres (SQLite cannot show a real race; the conditional UPDATE claim is the only guard).
+- [ ] Web: preferences, on-call, camera alerts card and the camera wizard were type-checked and built only. Click through each, including the wizard with the connection test on and off, and "Use this device's camera instead".
+- [ ] ONVIF profiles against a real camera with a public address: GetCapabilities, GetProfiles, GetStreamUri, WS-Security digest, and a camera that returns a LAN address in its stream URI. Also a camera that wants a time-synchronised `Created` stamp (clock skew handling is not built).
+- [ ] ONVIF from the connector: a connector-side discovery and profile read is not built. A camera on a private LAN cannot be read through the API because of the SSRF guard, which is intended.
+- [ ] Connection test: `ffprobe` and `ffmpeg` flags (`-protocol_whitelist`, `-rtsp_transport tcp`, `-timeout`, `-rw_timeout`, `scale='min(640,iw)':-2`) were written from the documentation and never executed. Run against an RTSP camera, an MJPEG URL, an HLS playlist, a wrong password, a wrong path, a closed port and a black-hole address, and confirm the fixed error messages match the cause.
+- [ ] Ingest health report: run `visionpilot-ingest` with a real source and confirm a `CameraHealthReport` arrives on `vp:cameras:health` every 30 seconds, `last_frame_at` moves, unplugging the camera produces one offline alert after `CAMERA_OFFLINE_SECONDS`, and plugging it back produces one recovery alert.
+- [ ] Tamper thresholds on real footage: cover the lens with a hand and with tape (day, night, infrared mode), blur it, and move the camera by a few degrees. Look for false positives from a person standing close, headlights, infrared cut filter switching, auto exposure and wind. `DARK_MEAN`, `DARK_STD`, `UNIFORM_STD`, `SHARPNESS_RATIO`, `MATCH_NCC`, `SHIFT_PIXELS` and `MIN_MATCH_FRACTION` in `apps/ingest/visionpilot_ingest/tamper.py` are first guesses.
+- [ ] A camera that stays moved keeps its tamper alert open until its view returns or ingest restarts (no re-baseline action is built). Decide on a manual re-baseline.
+- [ ] Health report load: 1,000 or more cameras, check Redis stream length and the `last_frame_at` write rate on Postgres.
+
 ## Camera sources and ingest
 
 - [ ] ffmpeg: MJPEG and HLS URL sources through the egress proxy, including a redirect to a private address (expect refusal).
 - [ ] MediaMTX: browser camera over WebRTC, and the hook secret in a header or Basic auth (query form off by default).
 - [ ] ONVIF discovery on a real LAN with a real camera.
+- [ ] Multicast reaching the API host from the camera VLAN (a Docker bridge network does not forward it).
 
 ## Firmware and OTA
 

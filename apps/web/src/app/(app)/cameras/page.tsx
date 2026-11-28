@@ -18,12 +18,13 @@ import {
   StatusBadge,
 } from '@/components/ui';
 import { useFlag } from '@/lib/flags';
+import { CameraWizard } from '@/components/camera-wizard';
 import {
   cameraUnavailableReason,
   requestCameraStream,
   useBrowserCamera,
 } from '@/lib/browser-camera';
-import type { CameraSource, DiscoveredCamera } from '@/lib/types';
+import type { CameraAlert, CameraSource, DiscoveredCamera } from '@/lib/types';
 
 type Page<T> = { items: T[]; nextCursor: string | null };
 
@@ -53,6 +54,11 @@ export default function CamerasPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const wizardFlag = useFlag('feature.onboarding_wizard').enabled;
+  const offlineFlag = useFlag('feature.camera_offline_alerts').enabled;
+  const tamperFlag = useFlag('feature.tamper_alerts').enabled;
+  // The wizard covers IP cameras. "Use this device's camera" falls back to the classic dialog.
+  const [classic, setClassic] = useState(false);
 
   const load = async () => {
     try {
@@ -87,6 +93,8 @@ export default function CamerasPage() {
       </div>
 
       {error && <Alert tone="danger">{error}</Alert>}
+
+      {(offlineFlag || tamperFlag) && <CameraAlertsCard />}
 
       <Card>
         {sources.length === 0 ? (
@@ -148,13 +156,25 @@ export default function CamerasPage() {
       </Card>
 
       <AddCameraModal
-        open={adding}
-        onClose={() => setAdding(false)}
+        open={adding && (!wizardFlag || classic)}
+        onClose={() => {
+          setAdding(false);
+          setClassic(false);
+        }}
         onCreated={() => {
           setAdding(false);
+          setClassic(false);
           void load();
         }}
       />
+      {wizardFlag && (
+        <CameraWizard
+          open={adding && !classic}
+          onClose={() => setAdding(false)}
+          onFinished={() => void load()}
+          onUseDevice={() => setClassic(true)}
+        />
+      )}
     </div>
   );
 }
@@ -406,5 +426,55 @@ function OnvifDiscovery({ onPick }: { onPick: (found: DiscoveredCamera) => void 
         </Button>
       )}
     </div>
+  );
+}
+
+function CameraAlertsCard() {
+  const [items, setItems] = useState<CameraAlert[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = async (after: string | null) => {
+    try {
+      const query = new URLSearchParams({ openOnly: 'true', limit: '10' });
+      if (after) query.set('cursor', after);
+      const page = await api.get<Page<CameraAlert>>(`/camera-alerts?${query.toString()}`);
+      setItems((current) => (after ? [...current, ...page.items] : page.items));
+      setCursor(page.nextCursor);
+    } catch (exception) {
+      setError(exception instanceof Error ? exception.message : 'Could not load alerts.');
+    }
+  };
+
+  useEffect(() => {
+    void load(null);
+  }, []);
+
+  if (items.length === 0 && !error) return null;
+
+  return (
+    <Card>
+      <CardHeader title="Camera alerts" description="Offline cameras and tampering that is still open." />
+      <div className="space-y-2 px-5 py-4">
+        {error && <Alert tone="danger">{error}</Alert>}
+        <ul className="divide-y divide-slate-100 text-sm">
+          {items.map((alert) => (
+            <li key={alert.id} className="flex items-center justify-between gap-3 py-2">
+              <Link href={`/cameras/${alert.sourceId}`} className="min-w-0 truncate hover:underline">
+                {alert.summary}
+              </Link>
+              <span className="shrink-0 text-xs text-slate-500">
+                {formatRelative(alert.createdAt)}
+              </span>
+            </li>
+          ))}
+        </ul>
+        {cursor && (
+          <Button variant="secondary" onClick={() => void load(cursor)}>
+            Load more
+          </Button>
+        )}
+      </div>
+    </Card>
   );
 }

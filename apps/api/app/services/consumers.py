@@ -32,6 +32,7 @@ from visionpilot_core.constants import (
     Streams,
 )
 from visionpilot_core.contracts import (
+    CameraHealthReport,
     ClipReady,
     ClipRequest,
     InferenceResult,
@@ -491,3 +492,32 @@ class SourceControlConsumer(_Loop):
             await self.cache.remove_source(control.source_id)
         else:
             await self.cache.publish_source(control.source_id)
+
+
+class CameraHealthConsumer(_Loop):
+    """Records camera liveness and tamper findings sent by ingest.
+
+    One report per camera per ~30 seconds. The stream is trimmed so unread history cannot grow
+    without bound if this consumer is down for a while.
+    """
+
+    name = "api-camera-health"
+    MAX_STREAM_LENGTH = 50_000
+    TRIM_EVERY = 500
+
+    def __init__(self, bus: Bus, health) -> None:  # noqa: ANN001
+        self.stream = Streams.CAMERA_HEALTH
+        self.group = ConsumerGroups.API_HEALTH
+        super().__init__(bus)
+        self.health = health
+        self._handled = 0
+
+    async def handle(self, fields: dict[str, str]) -> None:
+        report = Bus.decode(CameraHealthReport, fields)
+        async with session_scope() as session:
+            await self.health.handle_report(session, report)
+        self._handled += 1
+        if self._handled % self.TRIM_EVERY == 0:
+            await self.bus.client.xtrim(
+                self.stream, maxlen=self.MAX_STREAM_LENGTH, approximate=True
+            )

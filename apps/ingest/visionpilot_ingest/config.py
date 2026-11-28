@@ -51,6 +51,13 @@ class Settings(BaseSettings):
     RECONNECT_BASE_SECONDS: float = 2.0
     RECONNECT_MAX_SECONDS: float = 60.0
 
+    # Camera health reports (liveness for offline alerts, tamper findings)
+    HEALTH_REPORT_SECONDS: float = 30.0
+    TAMPER_ENABLED: bool = True
+    TAMPER_ANALYSIS_WIDTH: int = 160
+    TAMPER_SAMPLE_SECONDS: float = 2.0
+    TAMPER_CONFIRM_SECONDS: float = 30.0
+
     LOG_LEVEL: str = "info"
 
 

@@ -64,7 +64,11 @@ function AppShell({ children }: { children: React.ReactNode }) {
   const showSecurity =
     flags['feature.email_verification'] === true || flags['feature.two_factor'] === true;
   const showNotifications =
-    flags['feature.push'] === true || flags['feature.voice'] === true;
+    flags['feature.push'] === true ||
+    flags['feature.voice'] === true ||
+    flags['feature.oncall'] === true ||
+    flags['feature.quiet_hours'] === true ||
+    flags['feature.channel_prefs'] === true;
   const base = [
     ...NAV,
     ...(showDevices ? [DEVICES_NAV] : []),

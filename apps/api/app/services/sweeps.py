@@ -12,17 +12,19 @@ from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.orm import selectinload
-from visionpilot_core.enums import DeliveryStatus
+from visionpilot_core.enums import DeliveryStatus, HeldStatus
 
 from ..db import rowcount, session_scope
 from ..models import (
     ActionDelivery,
     Event,
     EventMedia,
+    HeldNotification,
     OneTimeToken,
     Organization,
     TriggerAction,
 )
+from . import oncall
 from .storage import Storage
 
 log = logging.getLogger(__name__)
@@ -37,8 +39,12 @@ class Sweeps:
         storage: Storage | None = None,
         devices=None,  # noqa: ANN001
         broker_sync=None,  # noqa: ANN001
+        dispatcher=None,  # noqa: ANN001
+        camera_health=None,  # noqa: ANN001
     ) -> None:
         self.broker_sync = broker_sync
+        self.dispatcher = dispatcher
+        self.camera_health = camera_health
         self.orchestrator = orchestrator
         self.storage = storage
         self.devices = devices
@@ -195,6 +201,63 @@ class Sweeps:
             log.error("escalation sweep failed: %s", exc)
         finally:
             self._release("escalate")
+
+    # ------------------------------------------------------------------ notifications
+
+    async def escalate_oncall_pages(self) -> None:
+        """Every 30s: move unacknowledged on-call pages to the next tier."""
+        if self.dispatcher is None or not self._claim("oncall"):
+            return
+        try:
+            for _ in range(10):
+                async with session_scope() as session:
+                    moved = await oncall.escalate_due(session, self.dispatcher)
+                if moved < oncall.ESCALATION_BATCH:
+                    break
+        except Exception as exc:  # noqa: BLE001
+            log.error("on-call escalation sweep failed: %s", exc)
+        finally:
+            self._release("oncall")
+
+    async def release_held_notifications(self) -> None:
+        """Every minute: send alerts that quiet hours were holding, in bounded batches."""
+        if self.dispatcher is None or not self._claim("held"):
+            return
+        try:
+            for _ in range(10):
+                async with session_scope() as session:
+                    due = (
+                        await session.execute(
+                            sa.select(sa.func.count())
+                            .select_from(HeldNotification)
+                            .where(
+                                HeldNotification.status == HeldStatus.HELD,
+                                HeldNotification.release_at <= datetime.now(UTC),
+                            )
+                        )
+                    ).scalar_one()
+                    if not due:
+                        break
+                    await self.dispatcher.release_held(session)
+        except Exception as exc:  # noqa: BLE001
+            log.error("held notification sweep failed: %s", exc)
+        finally:
+            self._release("held")
+
+    async def sweep_camera_offline(self) -> None:
+        """Every minute: mark cameras with no recent frames offline and alert once."""
+        if self.camera_health is None or not self._claim("camera-offline"):
+            return
+        try:
+            for _ in range(10):
+                async with session_scope() as session:
+                    offline, recovered = await self.camera_health.sweep_offline(session)
+                if offline < 200 and recovered < 200:
+                    break
+        except Exception as exc:  # noqa: BLE001
+            log.error("camera offline sweep failed: %s", exc)
+        finally:
+            self._release("camera-offline")
 
     # ------------------------------------------------------------------ devices
 

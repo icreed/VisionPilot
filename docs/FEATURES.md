@@ -12,14 +12,14 @@ Every feature below is gated by a feature flag (see [ADMIN_AND_FLAGS.md](ADMIN_A
 
 ## Notifications
 
-- **On-call schedules.** Rotations with time ranges and escalation: if the first person does not acknowledge within a set time, the next is notified.
-- **Quiet hours.** Per user. Non-critical alerts are held or downgraded to push only. Critical severity can bypass if the user allows it.
-- **Per-user channel preferences.** Per severity, choose email, SMS, voice, push.
+- **On-call schedules** (`feature.oncall`). A schedule has shifts: a person, a tier and a time range. A page goes to the lowest tier on call now. If nobody acknowledges within the schedule's window (30 seconds to 24 hours, default 5 minutes) it moves to the next tier that has someone on call. With no tier left it is marked exhausted and the organisation's owners and admins are notified. Camera offline and tamper alerts page the organisation's oldest enabled schedule. Admins can send a test page. Detection triggers do not page by themselves; add a push or SMS action to them.
+- **Quiet hours** (`feature.quiet_hours`). Per user, with a time zone and a window that may wrap midnight. Non-critical alerts are held until the window ends or sent as push only. Critical severity bypasses unless the user turns that off. Severity: camera tamper and detections from safety and intrusion presets are critical, offline is a warning, recovery is information. The delivery gate applies the same rules to trigger actions whose target is a team member's email, phone or push id; a target that is not a team member is never gated.
+- **Per-user channel preferences** (`feature.channel_prefs`). Per severity, choose email, SMS, voice, push. Defaults without a choice: information push, warning push and email, critical push, SMS and email (voice is opt-in because it needs recorded consent). A channel turned off marks a trigger delivery suppressed with the reason.
 - **PWA push.** Web Push (VAPID) through a service worker. Subscriptions are stored per device and removed on 404/410 responses.
 
 ## Camera onboarding
 
-- **ONVIF discovery.** WS-Discovery (`feature.onvif_discovery`) finds cameras on the network of the API host and returns their addresses. It does not read profiles or stream URIs, and it does not create sources. Discovery from the connector, profiles and stream URIs are planned. Multicast discovery has not been run on a real network.
+- **ONVIF discovery.** WS-Discovery (`feature.onvif_discovery`) finds cameras on the network of the API host and returns their addresses. `POST /api/sources/onvif/profiles` (`feature.onvif_profiles`) then reads media profiles and RTSP stream URIs from a camera address, with the password sent only as a WS-Security digest. That request goes through the SSRF guard, so only cameras with a public address work from the API; a camera on a private network needs discovery and profile reads from the connector, which is not built. Neither route creates sources. Not run against a real network or camera.
 - **Browser camera.** A phone or laptop browser publishes its camera as a source (`BROWSER_CAMERA`, `feature.browser_camera`) over WebRTC (WHIP) to MediaMTX, which republishes it as internal RTSP for ingest. A persistent banner with a Stop button shows while streaming. Positioned for trials and temporary setups, not permanent installs. Limits:
   - HTTPS (a secure context) is required for `getUserMedia`. The page refuses to start otherwise.
   - iOS Safari and other mobile browsers pause or kill the stream when the tab is backgrounded or the screen locks. A Screen Wake Lock is requested to keep the screen on, which reduces this but does not give 24/7 operation.
@@ -28,9 +28,10 @@ Every feature below is gated by a feature flag (see [ADMIN_AND_FLAGS.md](ADMIN_A
   - The person holding the phone must consent, see [COMPLIANCE.md](COMPLIANCE.md).
   - Permanent installs should use IP cameras through the connector.
 - **MJPEG and HLS sources.** `HTTP_MJPEG` and `HLS` sources (`feature.http_cameras`) read a public http or https URL. URLs with credentials are refused, so cameras needing basic auth go through the connector. Not run against ffmpeg or real cameras.
-- **Wizard.** Steps: pick camera, enter credentials, test, choose zones, choose preset trigger, review.
-- **Connection test.** Grabs a frame and reports codec, resolution, latency and a snapshot. Credentials are stored encrypted. URLs pass SSRF checks.
-- **Tamper and offline alerts.** Offline when no frames arrive within a threshold. Blocked lens detected by sudden loss of image variance or an all-dark or all-uniform frame. Moved camera detected by a feature-match shift against a reference frame. Each produces an event and notification.
+- **Wizard** (`feature.onboarding_wizard`). Steps: pick camera (with ONVIF discovery), credentials (with ONVIF profiles), test, zones, preset trigger, review. The camera is created when the test step ends, so zones and the trigger use real ids. IP cameras only; a browser camera opens the classic dialog.
+- **Connection test** (`feature.connection_test`). `POST /api/sources/test-connection` grabs one frame and reports codec, resolution, latency and a snapshot. It tests a saved source (stored URL decrypted in memory) or an address with separate credentials, which are not stored. URLs pass the SSRF guard; the response, logs and audit entry never contain credentials.
+- **Offline alerts** (`feature.camera_offline_alerts`). Ingest sends a health report about every 30 seconds per camera that is producing frames. A camera with no frame for `CAMERA_OFFLINE_SECONDS` (default 180) is marked offline and one alert is raised per outage, then closed with a recovery alert when frames return. Cameras that never produced a frame, disabled cameras and browser cameras are not alerted.
+- **Tamper alerts** (`feature.tamper_alerts`). Blocked lens: a uniform frame, an all-dark frame without texture, or a sharp loss of detail against the camera's own baseline. Moved camera: Harris corners in a reference frame are searched for again by normalised cross-correlation, and a consistent shift (or most points missing) means the view moved. A finding must hold for 30 seconds. Each raises a critical alert. Alerts are `camera_alerts` rows listed at `GET /api/camera-alerts` (cursor paged) and pushed through the dispatcher. They are not detection events, which belong to a trigger. Thresholds are untuned.
 
 ## Plans, limits, billing, cost tracking
 

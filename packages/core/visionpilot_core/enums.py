@@ -251,3 +251,41 @@ class SensorKind(str, Enum):
     CONTACT = "CONTACT"
     MOTION = "MOTION"
     SMOKE = "SMOKE"
+
+
+class AlertSeverity(str, Enum):
+    """How urgent a system alert or event is. Drives channel choice and quiet hours."""
+
+    INFO = "INFO"
+    WARNING = "WARNING"
+    CRITICAL = "CRITICAL"
+
+
+class NotificationChannel(str, Enum):
+    EMAIL = "EMAIL"
+    SMS = "SMS"
+    VOICE = "VOICE"
+    PUSH = "PUSH"
+
+
+class PageStatus(str, Enum):
+    """On-call page lifecycle. OPEN pages escalate until acknowledged or out of people."""
+
+    OPEN = "OPEN"
+    ACKED = "ACKED"
+    #: Nobody left to escalate to. Org admins were notified as the last resort.
+    EXHAUSTED = "EXHAUSTED"
+
+
+class HeldStatus(str, Enum):
+    HELD = "HELD"
+    SENT = "SENT"
+    DROPPED = "DROPPED"
+
+
+class CameraAlertKind(str, Enum):
+    OFFLINE = "OFFLINE"
+    RECOVERED = "RECOVERED"
+    BLOCKED_LENS = "BLOCKED_LENS"
+    MOVED = "MOVED"
+    TAMPER_CLEARED = "TAMPER_CLEARED"

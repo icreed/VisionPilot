@@ -15,6 +15,7 @@ from visionpilot_core.devices.adapters import HttpRequest, HttpResponse, UnsafeT
 
 from .netguard import (
     DEFAULT_MAX_BYTES,
+    DEFAULT_SCHEMES,
     DEFAULT_TIMEOUT_SECONDS,
     Resolver,
     UnsafeUrl,
@@ -33,10 +34,11 @@ async def safe_request(
     max_bytes: int = DEFAULT_MAX_BYTES,
     resolver: Resolver | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    schemes: frozenset[str] = DEFAULT_SCHEMES,
 ) -> HttpResponse:
     """Send ``request``. Raises :class:`UnsafeTarget` if the guard refuses the URL."""
     try:
-        target = await resolve_public_url(request.url, resolver=resolver)
+        target = await resolve_public_url(request.url, resolver=resolver, schemes=schemes)
     except UnsafeUrl as exc:
         raise UnsafeTarget(str(exc)) from exc
 

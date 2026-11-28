@@ -73,6 +73,14 @@ class Settings(BaseSettings):
     VOICE_MAX_CALLS_PER_HOUR: Annotated[int, Field(ge=1)] = 10
     VOICE_MONTHLY_CAP: Annotated[int, Field(ge=1)] = 100
 
+    # ---------------- camera health (feature.camera_offline_alerts) ----------------
+    #: No frame for this long marks a camera offline and raises an alert.
+    CAMERA_OFFLINE_SECONDS: Annotated[int, Field(ge=30)] = 180
+
+    # ---------------- connection test (feature.connection_test) ----------------
+    FFMPEG_BINARY: str = "ffmpeg"
+    FFPROBE_BINARY: str = "ffprobe"
+
     # ---------------- pipeline ----------------
     CLIP_PRE_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0
     CLIP_POST_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0

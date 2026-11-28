@@ -539,3 +539,104 @@ export interface SensorHistoryItem {
   active: boolean;
   at: string;
 }
+
+// ---------------- Notifications and on-call ----------------
+
+export type AlertSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
+export type NotificationChannel = 'EMAIL' | 'SMS' | 'VOICE' | 'PUSH';
+
+export interface NotificationPrefs {
+  channels: Record<AlertSeverity, NotificationChannel[]>;
+  defaults: Record<AlertSeverity, NotificationChannel[]>;
+  quietEnabled: boolean;
+  quietStart: string;
+  quietEnd: string;
+  quietTz: string;
+  criticalBypass: boolean;
+  quietMode: 'HOLD' | 'PUSH';
+  channelPrefsEnabled: boolean;
+  quietHoursEnabled: boolean;
+}
+
+export interface OnCallSchedule {
+  id: string;
+  name: string;
+  timezone: string;
+  escalateAfterSeconds: number;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface OnCallShift {
+  id: string;
+  scheduleId: string;
+  userId: string;
+  userEmail: string | null;
+  tier: number;
+  startsAt: string;
+  endsAt: string;
+}
+
+export interface OnCallCurrent {
+  tier: number | null;
+  users: { id: string; email: string; name: string | null }[];
+}
+
+export type PageStatus = 'OPEN' | 'ACKED' | 'EXHAUSTED';
+
+export interface OnCallPage {
+  id: string;
+  scheduleId: string;
+  sourceId: string | null;
+  severity: AlertSeverity;
+  title: string;
+  body: string;
+  url: string | null;
+  status: PageStatus;
+  tier: number;
+  notifiedUserIds: string[];
+  nextEscalationAt: string | null;
+  escalationCount: number;
+  ackedAt: string | null;
+  createdAt: string;
+}
+
+// ---------------- Camera onboarding and health ----------------
+
+export interface OnvifProfile {
+  token: string;
+  name: string;
+  codec: string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  streamUri: string | null;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  codec: string | null;
+  width: number | null;
+  height: number | null;
+  latencyMs: number | null;
+  snapshotBase64: string | null;
+  error: string | null;
+}
+
+export type CameraAlertKind =
+  | 'OFFLINE'
+  | 'RECOVERED'
+  | 'BLOCKED_LENS'
+  | 'MOVED'
+  | 'TAMPER_CLEARED';
+
+export interface CameraAlert {
+  id: string;
+  sourceId: string;
+  sourceName: string | null;
+  kind: CameraAlertKind;
+  severity: AlertSeverity;
+  summary: string;
+  createdAt: string;
+  resolvedAt: string | null;
+}

@@ -130,6 +130,46 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         "Short-lived Socket.IO tickets for the httpOnly-cookie web session",
         enabled=True,
     ),
+    _feature(
+        "feature.oncall",
+        "On-call schedules with escalation to the next person when a page is not acknowledged",
+        enabled=False,
+    ),
+    _feature(
+        "feature.quiet_hours",
+        "Per-user quiet hours: hold or downgrade non-critical alerts, critical may bypass",
+        enabled=False,
+    ),
+    _feature(
+        "feature.channel_prefs",
+        "Per-user choice of email, SMS, voice and push for each alert severity",
+        enabled=False,
+    ),
+    _feature(
+        "feature.onvif_profiles",
+        "Read ONVIF media profiles and stream URIs from a camera address",
+        enabled=False,
+    ),
+    _feature(
+        "feature.connection_test",
+        "Camera connection test: grab one frame and report codec, resolution and latency",
+        enabled=False,
+    ),
+    _feature(
+        "feature.onboarding_wizard",
+        "Guided camera setup: pick, credentials, test, zones, preset trigger, review",
+        enabled=False,
+    ),
+    _feature(
+        "feature.camera_offline_alerts",
+        "Raise an alert and notify admins when a camera stops sending frames",
+        enabled=False,
+    ),
+    _feature(
+        "feature.tamper_alerts",
+        "Raise an alert and notify admins when a camera is blocked or moved",
+        enabled=False,
+    ),
     _ui("ui.nav.devices", "Devices entry in the main navigation"),
     _ui("ui.nav.rules", "Rules entry in the main navigation"),
     _ui("ui.dashboard.stats", "Dashboard statistics cards"),

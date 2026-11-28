@@ -34,6 +34,7 @@ from .routers import (
     admin,
     admin_console,
     auth,
+    camera_alerts,
     camera_sources,
     catalog,
     connectors,
@@ -43,6 +44,8 @@ from .routers import (
     flags,
     health,
     invites,
+    notifications,
+    oncall,
     push,
     rules_engine,
     sources,
@@ -51,7 +54,14 @@ from .routers import (
 )
 from .services.action_runtime import ActionRuntimeService
 from .services.broker_control import CommandBrokerControl
-from .services.consumers import ClipConsumer, EventConsumer, SourceControlConsumer
+from .services.camera_health import CameraHealthService
+from .services.connection_test import FfmpegGrabber
+from .services.consumers import (
+    CameraHealthConsumer,
+    ClipConsumer,
+    EventConsumer,
+    SourceControlConsumer,
+)
 from .services.device_certs import CertError
 from .services.devices import DeviceService
 from .services.email import build_sender
@@ -59,6 +69,7 @@ from .services.flags import EvalContext, FlagService
 from .services.leases import RedisLease
 from .services.mosquitto_export import BrokerSync, build_issuer
 from .services.mqtt import AiomqttTransport, MqttTransport, MqttUnavailable
+from .services.notifications import DeliveryGate, Dispatcher, default_senders
 from .services.orchestrator import ActionOrchestrator
 from .services.ratelimit import RateLimiter, RedisBackend
 from .services.rules_engine import WORKER_TICK_SECONDS, RulesWorker
@@ -158,6 +169,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     action_runtime = ActionRuntimeService(app.state.flags, safe_request)
     app.state.action_runtime = action_runtime
     set_action_runtime(action_runtime)
+    dispatcher = Dispatcher(
+        default_senders(action_runtime, app.state.email_sender), app.state.flags
+    )
+    camera_health = CameraHealthService(dispatcher, app.state.flags)
+    app.state.dispatcher = dispatcher
+    app.state.frame_grabber = FfmpegGrabber(settings.FFMPEG_BINARY, settings.FFPROBE_BINARY)
+    app.state.camera_health = camera_health
+    orchestrator.gate = DeliveryGate(dispatcher)
     device_service.notifier = lambda org_id, message: action_runtime.push_send(org_id, "*", message)
     if transport is not None:
         try:
@@ -185,6 +204,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             EventConsumer(bus, orchestrator, realtime, app.state.flags),
             ClipConsumer(bus, orchestrator, realtime),
             SourceControlConsumer(bus, trigger_cache),
+            CameraHealthConsumer(bus, camera_health),
         ]
         for consumer in consumers:
             try:
@@ -192,7 +212,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             except Exception as exc:  # noqa: BLE001
                 log.error("could not start %s: %s", type(consumer).__name__, exc)
 
-        sweeps = Sweeps(orchestrator, storage, device_service, broker_sync=app.state.broker_sync)
+        sweeps = Sweeps(
+            orchestrator,
+            storage,
+            device_service,
+            broker_sync=app.state.broker_sync,
+            dispatcher=dispatcher,
+            camera_health=camera_health,
+        )
         scheduler = AsyncIOScheduler(timezone="UTC")
         scheduler.add_job(
             sweeps.retry_due_deliveries,
@@ -285,13 +312,31 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_instances=1,
         )
         scheduler.add_job(
+            sweeps.escalate_oncall_pages,
+            IntervalTrigger(seconds=30),
+            id="oncall-escalation",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.release_held_notifications,
+            IntervalTrigger(minutes=1),
+            id="release-held",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.sweep_camera_offline,
+            IntervalTrigger(minutes=1),
+            id="camera-offline",
+            max_instances=1,
+        )
+        scheduler.add_job(
             sweeps.sync_broker,
             IntervalTrigger(seconds=10),
             id="broker-sync",
             max_instances=1,
         )
         scheduler.start()
-        log.info("background workers running (consumers + %d sweeps)", 10)
+        log.info("background workers running (consumers + %d sweeps)", 13)
     else:
         log.info("RUN_BACKGROUND_WORKERS=false — serving HTTP only")
 
@@ -368,6 +413,7 @@ def create_app() -> FastAPI:
         catalog.router,
         sources.router,
         camera_sources.router,
+        camera_alerts.router,
         camera_sources.media_router,
         triggers.router,
         events.router,
@@ -377,6 +423,8 @@ def create_app() -> FastAPI:
         connectors.router,
         connectors.agent_router,
         push.router,
+        notifications.router,
+        oncall.router,
         voice.router,
         rules_engine.router,
         flags.router,

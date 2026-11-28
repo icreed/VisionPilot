@@ -94,7 +94,14 @@ artifact, not a new pipeline, it terminates at the same Redis stream contract.
 | `HLS` | HLS playlist over public http(s) | `feature.http_cameras` |
 
 ONVIF WS-Discovery (`feature.onvif_discovery`) finds cameras on the API host's network and
-returns their addresses. It does not create sources by itself.
+returns their addresses. It does not create sources by itself. Profiles and stream URIs are read with
+`POST /api/sources/onvif/profiles` (`feature.onvif_profiles`) for cameras with a public address.
+
+Camera health: ingest publishes a `CameraHealthReport` to `vp:cameras:health` about every 30 seconds
+per camera (newest frame time and confirmed tamper findings). `CameraHealthConsumer` records
+`last_frame_at` and opens or closes tamper alerts; a minute sweep raises offline and recovery alerts.
+All of it ends in `Dispatcher`, which honours per-user channel choices and quiet hours, or in an
+on-call page when `feature.oncall` is on.
 
 #### Browser camera: why MediaMTX
 
