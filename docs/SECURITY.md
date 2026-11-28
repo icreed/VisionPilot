@@ -30,6 +30,24 @@ Actors: anonymous internet attackers, authenticated users attacking other tenant
 - The access token is kept in memory only. No tokens in `localStorage` or `sessionStorage`.
 - WebSocket and Socket.IO connections use one-time tickets with a 30 second life.
 
+Implementation notes (phase 5, `feature.cookie_sessions` gates the ticket endpoint):
+
+- Route handlers in `apps/web/src/app/api/session/{login,refresh,logout}` proxy to the API. The refresh token is set as `__Host-vp_rt` (httpOnly, Secure, SameSite=Lax, Path=/, no Domain). A second cookie `__Host-vp_csrf` holds the CSRF value. Both are httpOnly; the CSRF value is also returned in the JSON body of login and refresh so only same-origin script can send it back in `x-csrf-token`. The handlers reject a request whose `Origin` is not the app origin (`WEB_ORIGIN`, default the request origin) or whose `Sec-Fetch-Site` is not `same-origin`. Logout also needs the CSRF header. Refresh and login rely on Origin and SameSite, since a page reload has lost the in-memory CSRF value.
+- The browser calls the API directly with `Authorization: Bearer` using an in-memory access token (15 minutes). `apps/web/src/lib/api.ts` holds it in a module variable. There is no `sessionStorage` or `localStorage` use in `apps/web/src`; the one non-secret value that used `localStorage` (the push subscription record id) moved to IndexedDB (`lib/idb-kv.ts`).
+- `POST /api/auth/ws-ticket` returns a 30 second JWT (`aud=vp-ws`, so it is not accepted as a bearer token and a bearer token is not accepted as a ticket). The Socket.IO connect handler spends the ticket once, tracked by `jti` in the rate limiter backend (shared across replicas on Redis). The handler still accepts `auth.token` (an access token) for non-browser clients.
+- Cookies are `Secure`, so plain `http://` origins other than localhost do not keep the session. Serve the web app over HTTPS.
+- Known limit: the API rotates refresh tokens on every use. Two tabs that refresh at the same moment present the same cookie; the second is rejected and that tab is signed out. A short reuse grace window is not built.
+
+## Account security
+
+- Invite, password reset and email verification tokens are random 256 bit values sent by email as a URL fragment (`#token=`), so they reach neither server logs nor `Referer`. Only the SHA-256 is stored (`one_time_tokens`). Spending a token is one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`, so concurrent submissions cannot both win. A token only works for its own purpose. Lifetimes: invite 7 days, reset 30 minutes, verification 24 hours.
+- Password reset answers every request the same way. It sends at most 3 mails per address per hour (limiter backend), and a mail failure does not change the response. A new request spends older open reset tokens. A completed reset revokes all refresh tokens, clears failed-login counters and marks the address verified. Response timing differs slightly between a known and an unknown address because only the known one writes a token; mail is sent after the response data is committed. Not measured.
+- Passwords must be 12 to 72 bytes (bcrypt reads 72 bytes, so longer input is refused rather than truncated).
+- Invites carry the role. Only an owner can invite an owner. Invites never grant a platform role. Accepting creates the user with a verified address. If the address is already registered the accept fails with the same generic message as an invalid token.
+- Unverified accounts: with `feature.email_verification` on, creating or enabling an EMAIL, SMS, VOICE or PUSH trigger action returns 403 `email_unverified`. Accounts that existed before the migration have no `email_verified_at` and must verify once the flag is on.
+- Two-factor: TOTP (RFC 6238, SHA-1, 6 digits, 30 second step, one step of drift) in `services/totp.py`. The secret is AES-256-GCM encrypted with `CREDENTIAL_ENCRYPTION_KEY`. Enrolment is not active until a confirming code is accepted. The last accepted time step is stored and advanced by a conditional UPDATE, so a code cannot be replayed. Ten 80 bit recovery codes are shown once and stored as SHA-256 hashes, each spendable once. Wrong second factors count toward the same login throttles as wrong passwords. With the flag on, OWNER, ADMIN and platform admin users who have not enrolled get 403 `two_factor_enrolment_required` from every route except `/auth/2fa/*`, `/auth/me`, `/auth/logout` and `/flags`, and they cannot disable it. A lost authenticator and lost recovery codes need an operator to clear the enrolment in the database (no admin UI for this yet).
+- Turning `feature.two_factor` off stops asking enrolled users for a code at login; secrets and recovery codes stay stored.
+
 ## Rate limiting and abuse controls
 
 - Redis token buckets per IP, per user, per API key and per org, with stricter buckets on auth, SMS and voice.

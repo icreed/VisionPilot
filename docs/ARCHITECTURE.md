@@ -349,13 +349,14 @@ Named so they aren't mistaken for oversights. The agreed plan to close these, in
 - Per-preset fine-tuning (blocked on data; capture is live)
 - Multi-region GPU failover, ONVIF auto-discovery, live WebRTC preview
 
-Two that are security-relevant rather than merely unbuilt, and should be closed before
-real customer footage exists:
+Items that are security-relevant rather than merely unbuilt, and should be closed before
+real customer footage exists (the web session item is now closed):
 
-- **Web session storage.** `apps/web` keeps tokens in `sessionStorage`, so an XSS bug
-  escalates to a session compromise. The fix is a Next route-handler proxy holding the
-  refresh token in an httpOnly cookie, plus short-lived tickets for the WebSocket
-  handshake. Contained to `apps/web/src/lib/api.ts` and a few route handlers.
+- **Web session storage.** Closed in phase 5 (see SECURITY.md, Cookie sessions). The refresh
+  token is in a `__Host-` httpOnly cookie managed by Next route handlers under
+  `apps/web/src/app/api/session`, the access token is in memory only, and Socket.IO uses 30 second
+  tickets from `POST /api/auth/ws-ticket`. Browser behaviour is not verified here, see
+  VERIFICATION.md.
 - **`_candidates/` lifecycle rule.** Ingest uploads every motion-gated frame under this
   prefix, but only frames promoted to an `Event` get an `expires_at` and are seen by the
   retention reaper. `docker compose` sets a 1-day rule locally; production buckets need the

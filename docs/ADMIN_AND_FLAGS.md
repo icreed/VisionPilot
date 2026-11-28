@@ -127,3 +127,15 @@ All default off and are editable in the admin flags page like any other flag.
 | `feature.browser_camera` | Creating `BROWSER_CAMERA` sources, publish tokens, stop, and MediaMTX publish authorisation (switching it off stops new publishing) |
 | `feature.http_cameras` | Creating `HTTP_MJPEG` and `HLS` sources |
 | `feature.onvif_discovery` | `GET /api/sources/onvif/discover` |
+
+## Account flags
+
+Editable in the admin flags page like any other. Default off except `feature.cookie_sessions`.
+
+| Flag | Gates |
+|---|---|
+| `feature.invites` | `/api/invites` (admin create, list, revoke) and `POST /api/auth/invites/accept` |
+| `feature.password_reset` | `POST /api/auth/password-reset/request` and `/confirm` |
+| `feature.email_verification` | `/api/auth/email-verification/send` and `/confirm`, and the 403 `email_unverified` check when adding or enabling EMAIL, SMS, VOICE and PUSH trigger actions |
+| `feature.two_factor` | `/api/auth/2fa/*`, the code prompt at login for enrolled users, and the forced enrolment of OWNER, ADMIN and platform admin users |
+| `feature.cookie_sessions` | `POST /api/auth/ws-ticket` (default on; the web app needs it for live events) |

@@ -9,6 +9,10 @@ export interface AuthUser {
   email: string;
   role: UserRole;
   platformRole: PlatformRole;
+  emailVerified?: boolean;
+  twoFactorEnabled?: boolean;
+  /** An admin role that must enrol in two-factor before using the rest of the app. */
+  twoFactorRequired?: boolean;
 }
 
 export interface Zone {

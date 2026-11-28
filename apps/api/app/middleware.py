@@ -139,7 +139,10 @@ class RateLimitConfig:
     trusted_proxies: tuple[Network, ...] = field(default_factory=tuple)
 
 
-_AUTH_PATH = re.compile(r"^/api/(auth/(login|refresh)|devices/claim)$")
+_AUTH_PATH = re.compile(
+    r"^/api/(auth/(login|refresh|invites/accept|password-reset/(request|confirm)"
+    r"|email-verification/confirm)|devices/claim)$"
+)
 _MEDIA_HOOK_PATH = "/api/media/auth"
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 

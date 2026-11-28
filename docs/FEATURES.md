@@ -8,7 +8,7 @@ Every feature below is gated by a feature flag (see [ADMIN_AND_FLAGS.md](ADMIN_A
 - **Password reset.** Request returns the same response whether or not the email exists. The token is single-use, hashed at rest, valid for 30 minutes. A successful reset revokes all sessions.
 - **Email verification.** New accounts must verify before they can create actions that send messages. Tokens are single-use and expire.
 - **Two-factor.** TOTP with recovery codes (hashed). Enrolment requires a confirming code. Admin roles can be required to enrol.
-- **httpOnly cookie sessions.** The refresh token lives in an httpOnly, Secure, SameSite=Lax cookie set by a Next route-handler proxy. The access token is short-lived and held in memory. WebSocket handshakes use short-lived tickets. This replaces the current `sessionStorage` tokens. CSRF handling is in SECURITY.md.
+- **httpOnly cookie sessions.** The refresh token lives in an httpOnly, Secure, SameSite=Lax cookie set by a Next route-handler proxy. The access token is short-lived and held in memory. WebSocket handshakes use short-lived tickets. This replaced the earlier `sessionStorage` tokens. CSRF handling is in SECURITY.md.
 
 ## Notifications
 

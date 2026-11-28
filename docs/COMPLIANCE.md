@@ -42,6 +42,18 @@ Target customers are home users and small businesses. Enterprise requirements co
 - Vulnerability disclosure page and security contact.
 - SBOM generated in CI for the platform and firmware.
 
+## Account and two-factor data
+
+Personal data held for accounts, with purpose and handling:
+
+- Email address and name: identification and sign-in. Kept while the account exists. Invite rows keep the invitee address until the token is pruned (7 days after expiry).
+- Password: bcrypt hash only.
+- Two-factor: the TOTP secret is stored encrypted (AES-256-GCM, `CREDENTIAL_ENCRYPTION_KEY`) and never returned after enrolment. Recovery codes are stored as SHA-256 hashes. Both are deleted when 2FA is disabled and cascade-deleted with the user.
+- Account tokens (invite, reset, verification): stored as hashes only, single use, pruned by a daily sweep a week after expiry. They contain no personal data beyond the invite address.
+- Audit entries for invites, resets, verification and 2FA changes record the actor, target user id and IP. Invite audit entries include the invitee address. Tenant deletion must remove or tombstone these (see P5-22).
+- Refresh tokens record IP and user agent, and are revoked on password reset and on disabling 2FA.
+- Data subject export and deletion must include `users.email_verified_at`, `users.totp_enabled_at` and the invite rows for the org. The TOTP secret and recovery hashes are excluded from export (secrets) and deleted with the account.
+
 ## Before first hardware sale checklist
 
 1. Select a pre-certified ESP32 module and keep its grant documents.

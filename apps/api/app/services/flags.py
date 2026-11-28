@@ -113,6 +113,23 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
     ),
     _feature("feature.http_cameras", "MJPEG and HLS URL camera sources", enabled=False),
     _feature("feature.onvif_discovery", "ONVIF WS-Discovery of IP cameras", enabled=False),
+    _feature("feature.invites", "Invite teammates by email with a role", enabled=False),
+    _feature("feature.password_reset", "Self-service password reset by email", enabled=False),
+    _feature(
+        "feature.email_verification",
+        "Email verification; unverified accounts cannot add actions that send messages",
+        enabled=False,
+    ),
+    _feature(
+        "feature.two_factor",
+        "TOTP two-factor sign-in with recovery codes (admin roles must enrol)",
+        enabled=False,
+    ),
+    _feature(
+        "feature.cookie_sessions",
+        "Short-lived Socket.IO tickets for the httpOnly-cookie web session",
+        enabled=True,
+    ),
     _ui("ui.nav.devices", "Devices entry in the main navigation"),
     _ui("ui.nav.rules", "Rules entry in the main navigation"),
     _ui("ui.dashboard.stats", "Dashboard statistics cards"),

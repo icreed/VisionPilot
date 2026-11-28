@@ -176,9 +176,9 @@ Known gaps, named so they are not mistaken for oversights:
    `JSON().with_variant(JSONB, "postgresql")` so the shape is identical, but JSONB behaviour, the
    VARCHAR `CHECK` constraints, and concurrent-transaction semantics are only exercised on real
    Postgres. Run `make infra && make db-upgrade && make test-py` against it before trusting them.
-2. **Web session hardening.** Tokens live in `sessionStorage`, so an XSS bug becomes a session
-   compromise. Replace with a Next route-handler proxy holding the refresh token in an httpOnly
-   cookie plus short-lived Socket.IO tickets. See the note atop `apps/web/src/lib/api.ts`.
+2. **Web session hardening.** Built in phase 5: refresh token in a `__Host-` httpOnly cookie via
+   Next route handlers, access token in memory, Socket.IO tickets. Not yet run in a browser; see
+   docs/VERIFICATION.md.
 3. **The connector.** Cloud-only ingest cannot reach cameras behind NAT. `RTSP_DIRECT` works for
    dev and WAN-reachable NVRs; the on-site relay container is the realistic default for real
    customers and is not built yet.

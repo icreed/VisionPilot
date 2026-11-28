@@ -62,7 +62,12 @@ def _unauthorised(detail: str = "Not authenticated") -> HTTPException:
     )
 
 
+#: Routes an admin without 2FA may still use, so they can enrol and sign out.
+_ENROLMENT_PATHS = ("/api/auth/2fa", "/api/auth/me", "/api/auth/logout", "/api/flags")
+
+
 async def get_current_user(
+    request: Request,
     session: SessionDep,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)] = None,
 ) -> CurrentUser:
@@ -94,6 +99,20 @@ async def get_current_user(
         # Checked on every request, so a suspension takes effect immediately even for an
         # unexpired access token.
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is suspended")
+
+    if not request.url.path.startswith(_ENROLMENT_PATHS):
+        from .services.accounts import two_factor_required
+
+        if await two_factor_required(request, session, user):
+            # Admin roles must enrol before doing anything else. Checked per request, so
+            # turning the flag on takes effect for sessions that are already open.
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "two_factor_enrolment_required",
+                    "message": "Set up two-factor authentication to continue.",
+                },
+            )
 
     return CurrentUser(
         id=user.id,
@@ -193,6 +212,21 @@ def require_flag(key: str):
         ).scalar_one_or_none()
         ctx = EvalContext(user_id=user.id, org_id=user.org_id, plan=plan)
         if not await request.app.state.flags.is_enabled(session, key, ctx):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    return _guard
+
+
+def require_public_flag(key: str):
+    """Like :func:`require_flag` for routes with no signed-in user (reset, invite accept).
+
+    Evaluates the flag globally, so only the global value and the in-code default apply.
+    """
+
+    async def _guard(request: Request, session: SessionDep) -> None:
+        from .services.flags import EvalContext
+
+        if not await request.app.state.flags.is_enabled(session, key, EvalContext()):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
     return _guard

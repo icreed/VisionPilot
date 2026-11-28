@@ -77,7 +77,7 @@ function PushCard() {
     void (async () => {
       try {
         await load(null);
-        setSubscribed(Boolean(await currentSubscription()) && Boolean(storedSubscriptionId()));
+        setSubscribed(Boolean(await currentSubscription()) && Boolean(await storedSubscriptionId()));
       } catch (exception) {
         setError(message(exception, 'Could not load push subscriptions.'));
       }
@@ -90,7 +90,7 @@ function PushCard() {
     try {
       await action();
       await load(null);
-      setSubscribed(Boolean(await currentSubscription()) && Boolean(storedSubscriptionId()));
+      setSubscribed(Boolean(await currentSubscription()) && Boolean(await storedSubscriptionId()));
     } catch (exception) {
       setError(message(exception, 'That did not work.'));
     } finally {

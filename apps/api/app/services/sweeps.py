@@ -19,6 +19,7 @@ from ..models import (
     ActionDelivery,
     Event,
     EventMedia,
+    OneTimeToken,
     Organization,
     TriggerAction,
 )
@@ -292,6 +293,37 @@ class Sweeps:
             log.error("retention sweep failed: %s", exc)
         finally:
             self._release("media")
+
+    async def prune_account_tokens(self) -> None:
+        """Daily: delete account tokens a week past expiry, in bounded batches.
+
+        Uses ``ix_ott_expires``. Spent and expired tokens are useless but accumulate with every
+        invite, reset and verification email.
+        """
+        if not self._claim("account-tokens"):
+            return
+        try:
+            cutoff = datetime.now(UTC) - timedelta(days=7)
+            for _ in range(100):
+                async with session_scope() as session:
+                    ids = (
+                        (
+                            await session.execute(
+                                sa.select(OneTimeToken.id)
+                                .where(OneTimeToken.expires_at < cutoff)
+                                .limit(1000)
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    if not ids:
+                        break
+                    await session.execute(sa.delete(OneTimeToken).where(OneTimeToken.id.in_(ids)))
+        except Exception as exc:  # noqa: BLE001
+            log.error("account token prune failed: %s", exc)
+        finally:
+            self._release("account-tokens")
 
     async def reap_expired_events(self) -> None:
         """Daily: prune event metadata past the tenant's longer event retention."""

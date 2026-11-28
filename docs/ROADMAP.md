@@ -63,8 +63,8 @@ Cross-cutting requirements that apply to every phase:
 
 | Item | Status |
 |---|---|
-| Accounts: invites, password reset, email verification, two-factor | planned |
-| httpOnly cookie session fix (replaces `sessionStorage` tokens) | planned |
+| Accounts: invites, password reset, email verification, two-factor | built behind `feature.invites`, `feature.password_reset`, `feature.email_verification`, `feature.two_factor`; tested on SQLite with a fake mailer; SMTP, authenticator apps and browsers not tried |
+| httpOnly cookie session fix (replaces `sessionStorage` tokens) | built (`feature.cookie_sessions` gates the ticket endpoint); API side tested, Next route handlers type-checked and built only |
 | Notifications: on-call schedules, quiet hours, per-user channel preferences, PWA push | planned |
 | Camera onboarding: ONVIF discovery, wizard, connection test | partial: ONVIF WS-Discovery of addresses from the API host is built behind `feature.onvif_discovery` (tested on parsing only); wizard and connection test planned |
 | Browser camera, MJPEG and HLS sources | built behind `feature.browser_camera` and `feature.http_cameras`; tested with fakes, not run against MediaMTX, ffmpeg, real browsers or cameras |

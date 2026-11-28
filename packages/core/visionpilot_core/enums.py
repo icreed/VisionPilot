@@ -116,6 +116,14 @@ class MediaStatus(str, Enum):
     FAILED = "FAILED"
 
 
+class TokenPurpose(str, Enum):
+    """What a single-use account token authorises. A token is valid for one purpose only."""
+
+    INVITE = "INVITE"
+    PASSWORD_RESET = "PASSWORD_RESET"
+    EMAIL_VERIFY = "EMAIL_VERIFY"
+
+
 class ActionType(str, Enum):
     EMAIL = "EMAIL"
     SMS = "SMS"

@@ -49,6 +49,21 @@ run against the real component. Run these before relying on the feature.
 - [ ] Device pages: create first-party and third-party devices, confirm the third-party badge, notice, contact rating, fail-open or fail-secure choice and the "not for life-safety" notice render.
 - [ ] Web Push end to end on FCM, Mozilla and Apple endpoints (only the RFC 8291 vector and a round trip are tested).
 
+## Accounts and sessions (phase 5)
+
+Tested on SQLite with `FakeEmailSender` (`apps/api/tests/test_accounts.py`). Not run:
+
+- [ ] SMTP: set `EMAIL_BACKEND=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `ACCOUNT_FROM_EMAIL`, send an invite, a reset and a verification mail to a real mailbox, and confirm the `#token=` links open the web pages. `SmtpEmailSender` has never talked to a server.
+- [ ] Apply migration `b4d6f8a0c234` on Postgres (`make db-upgrade`) and downgrade once. Only the generated Postgres SQL and a SQLite upgrade and downgrade were checked.
+- [ ] Enrol a real authenticator app by typing the secret (the page shows the key and the `otpauth://` link, no QR image), log in with a code, then with a recovery code, and confirm clock drift of 30 seconds is accepted.
+- [ ] Web: sign in over HTTPS and check in browser dev tools that `__Host-vp_rt` and `__Host-vp_csrf` are httpOnly, Secure, SameSite=Lax, Path=/, that nothing is in Local Storage, Session Storage or IndexedDB `vp-kv` except the push record id, and that a reload keeps you signed in. Try Safari, and Chrome on `http://localhost` (Secure cookies on plain http are browser dependent).
+- [ ] Web: POST to `/api/session/refresh` and `/api/session/logout` from another origin (for example a local HTML form on another port) and confirm 403. Confirm logout without the `x-csrf-token` header is 403.
+- [ ] Web: open the dashboard with live events and confirm the socket connects with a ticket, reconnects after the API restarts, and that a second connect with the same ticket is refused.
+- [ ] Two tabs refreshing at once (documented limit in SECURITY.md).
+- [ ] With `API_INTERNAL_URL` and `WEB_ORIGIN` behind a reverse proxy, confirm `X-Forwarded-For` reaches the API and login throttling uses the real client address (`TRUSTED_PROXIES` must include the Next server).
+- [ ] Pages: invite, reset, verify, security and team pages were type-checked and built only. Click through each.
+- [ ] Admin flow: turn `feature.two_factor` on while an owner is signed in and confirm the owner is pushed to the enrolment page and cannot reach other pages until enrolled.
+
 ## Camera sources and ingest
 
 - [ ] ffmpeg: MJPEG and HLS URL sources through the egress proxy, including a redirect to a private address (expect refusal).

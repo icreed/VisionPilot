@@ -50,6 +50,7 @@ from visionpilot_core.enums import (
     SensorKind,
     SourceKind,
     SourceStatus,
+    TokenPurpose,
     UserRole,
 )
 
@@ -184,12 +185,77 @@ class User(Base, TimestampMixin):
     failed_login_count: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
     locked_until: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
+    #: Set when the owner of the mailbox proves control (verification link, invite accept, or a
+    #: completed password reset). Unverified accounts cannot create actions that send messages.
+    email_verified_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    #: TOTP secret, AES-GCM encrypted. Present from enrolment start; 2FA is active only once
+    #: ``totp_enabled_at`` is set by a confirming code.
+    totp_secret_encrypted: Mapped[str | None] = mapped_column(sa.String(255))
+    totp_enabled_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Last accepted 30 second time step, so a code cannot be replayed within its window.
+    totp_last_step: Mapped[int | None] = mapped_column(sa.BigInteger)
+
     org: Mapped[Organization] = relationship(back_populates="users")
     refresh_tokens: Mapped[list[RefreshToken]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
     feedback: Mapped[list[Feedback]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class OneTimeToken(Base):
+    """Single-use account token (invite, password reset, email verification), stored hashed.
+
+    The raw token exists only in the email. Consuming it is one conditional UPDATE on
+    ``used_at IS NULL AND expires_at > now``, so two concurrent submissions cannot both win.
+    Invites carry the target ``org_id``, ``role`` and ``email``; the other purposes carry
+    ``user_id``.
+    """
+
+    __tablename__ = "one_time_tokens"
+    __table_args__ = (
+        sa.Index("ix_ott_user_purpose", "user_id", "purpose"),
+        sa.Index("ix_ott_org_created", "org_id", "created_at", "id"),
+        sa.Index("ix_ott_expires", "expires_at"),
+    )
+
+    id: Mapped[str] = _id_column("ott")
+    purpose: Mapped[TokenPurpose] = mapped_column(
+        _enum(TokenPurpose, "token_purpose"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(sa.String(64), unique=True, nullable=False)
+    user_id: Mapped[str | None] = mapped_column(sa.ForeignKey("users.id", ondelete="CASCADE"))
+    org_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE")
+    )
+    #: Invite target address, lower case.
+    email: Mapped[str | None] = mapped_column(sa.String(320))
+    #: Invite role.
+    role: Mapped[UserRole | None] = mapped_column(_enum(UserRole, "user_role"))
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class RecoveryCode(Base):
+    """Two-factor recovery code, stored as a SHA-256 hash and spent at most once."""
+
+    __tablename__ = "recovery_codes"
+    __table_args__ = (sa.Index("ix_recovery_codes_user", "user_id"),)
+
+    id: Mapped[str] = _id_column("rec")
+    user_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    code_hash: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
     )
 
 

@@ -18,6 +18,8 @@ const DEVICES_NAV = { href: '/devices', label: 'Devices' };
 const CONNECTORS_NAV = { href: '/connectors', label: 'Connectors' };
 const RULES_NAV = { href: '/rules', label: 'Rules' };
 const SENSORS_NAV = { href: '/sensors', label: 'Sensors' };
+const SECURITY_NAV = { href: '/settings/security', label: 'Security' };
+const TEAM_NAV = { href: '/settings/team', label: 'Team' };
 const NOTIFICATIONS_NAV = { href: '/settings/notifications', label: 'Notifications' };
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -31,7 +33,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 }
 
 function AppShell({ children }: { children: React.ReactNode }) {
-  const { user, loading, logout, isPlatformAdmin } = useAuth();
+  const { user, loading, logout, isPlatformAdmin, canManage } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const { flags } = useFlags();
@@ -45,7 +47,11 @@ function AppShell({ children }: { children: React.ReactNode }) {
   // immediately fill with 401s.
   useEffect(() => {
     if (!loading && !user) router.replace('/login');
-  }, [user, loading, router]);
+    // An admin role without two-factor may only use the enrolment page; the API enforces it.
+    if (user?.twoFactorRequired && pathname !== '/settings/security') {
+      router.replace('/settings/security');
+    }
+  }, [user, loading, router, pathname]);
 
   if (loading || !user) {
     return (
@@ -55,6 +61,8 @@ function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  const showSecurity =
+    flags['feature.email_verification'] === true || flags['feature.two_factor'] === true;
   const showNotifications =
     flags['feature.push'] === true || flags['feature.voice'] === true;
   const base = [
@@ -63,6 +71,8 @@ function AppShell({ children }: { children: React.ReactNode }) {
     ...(showConnectors ? [CONNECTORS_NAV] : []),
     ...(showRules ? [RULES_NAV, SENSORS_NAV] : []),
     ...(showNotifications ? [NOTIFICATIONS_NAV] : []),
+    ...(showSecurity ? [SECURITY_NAV] : []),
+    ...(canManage && flags['feature.invites'] === true ? [TEAM_NAV] : []),
   ];
   const nav = isPlatformAdmin
     ? [

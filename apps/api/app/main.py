@@ -30,6 +30,7 @@ from .middleware import (
 )
 from .realtime import Realtime
 from .routers import (
+    account,
     admin,
     admin_console,
     auth,
@@ -41,6 +42,7 @@ from .routers import (
     events,
     flags,
     health,
+    invites,
     push,
     rules_engine,
     sources,
@@ -52,6 +54,7 @@ from .services.broker_control import CommandBrokerControl
 from .services.consumers import ClipConsumer, EventConsumer, SourceControlConsumer
 from .services.device_certs import CertError
 from .services.devices import DeviceService
+from .services.email import build_sender
 from .services.flags import EvalContext, FlagService
 from .services.leases import RedisLease
 from .services.mosquitto_export import BrokerSync, build_issuer
@@ -222,6 +225,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_instances=1,
         )
         scheduler.add_job(
+            sweeps.prune_account_tokens,
+            CronTrigger(hour=3, minute=30),
+            id="prune-account-tokens",
+            max_instances=1,
+        )
+        scheduler.add_job(
             sweeps.mark_stale_devices,
             IntervalTrigger(seconds=30),
             id="device-presence",
@@ -326,6 +335,7 @@ def create_app() -> FastAPI:
     install_redaction()
     app.state.flags = FlagService()
     app.state.rate_limiter = RateLimiter()
+    app.state.email_sender = build_sender(settings)
     app.state.step_up_verifier = build_verifier(settings)
     rate_config = RateLimitConfig(
         enabled=settings.RATE_LIMIT_ENABLED,
@@ -353,6 +363,8 @@ def create_app() -> FastAPI:
     for router in (
         health.router,
         auth.router,
+        account.router,
+        invites.router,
         catalog.router,
         sources.router,
         camera_sources.router,
@@ -388,7 +400,7 @@ def create_app() -> FastAPI:
 
     # Socket.IO is mounted by wrapping the ASGI app, so it owns /socket.io and passes everything
     # else through to FastAPI.
-    app.state.realtime = Realtime(settings.CORS_ORIGINS)
+    app.state.realtime = Realtime(settings.CORS_ORIGINS, limiter=app.state.rate_limiter)
     return app
 
 

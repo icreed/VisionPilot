@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { ApiError } from '@/lib/api';
@@ -85,6 +86,9 @@ export default function LoginPage() {
   const [stepUp, setStepUp] = useState(false);
   const [stepUpToken, setStepUpToken] = useState('');
   const [resetSignal, setResetSignal] = useState(0);
+  const [needCode, setNeedCode] = useState(false);
+  const [useRecovery, setUseRecovery] = useState(false);
+  const [code, setCode] = useState('');
 
   useEffect(() => {
     if (!loading && user) router.replace('/dashboard');
@@ -95,7 +99,13 @@ export default function LoginPage() {
     setBusy(true);
     setError(null);
     try {
-      await login(email, password, stepUpToken || undefined);
+      await login({
+        email,
+        password,
+        stepUpToken: stepUpToken || undefined,
+        totpCode: needCode && !useRecovery ? code.trim() : undefined,
+        recoveryCode: needCode && useRecovery ? code.trim() : undefined,
+      });
     } catch (exception) {
       // The token was spent by this attempt whatever the outcome. Drop it and reset the
       // widget so the next attempt cannot resend a used token.
@@ -108,6 +118,18 @@ export default function LoginPage() {
           TURNSTILE_SITE_KEY
             ? 'Complete the verification below, then sign in again.'
             : 'Extra verification is required but is not set up in this app. Contact your administrator.',
+        );
+        return;
+      }
+      if (
+        exception instanceof ApiError &&
+        (exception.code === 'two_factor_required' || exception.code === 'two_factor_invalid')
+      ) {
+        setNeedCode(true);
+        setError(
+          exception.code === 'two_factor_invalid'
+            ? 'That code did not work. Try again.'
+            : null,
         );
         return;
       }
@@ -157,6 +179,26 @@ export default function LoginPage() {
               />
             </Field>
 
+            {needCode && (
+              <Field
+                label={useRecovery ? 'Recovery code' : 'Authenticator code'}
+                hint={
+                  useRecovery
+                    ? 'Each recovery code works once.'
+                    : 'Six digits from your authenticator app.'
+                }
+              >
+                <Input
+                  autoComplete="one-time-code"
+                  inputMode={useRecovery ? 'text' : 'numeric'}
+                  required
+                  autoFocus
+                  value={code}
+                  onChange={(event) => setCode(event.target.value)}
+                />
+              </Field>
+            )}
+
             {stepUp && TURNSTILE_SITE_KEY && (
               <StepUpChallenge
                 onToken={setStepUpToken}
@@ -167,7 +209,24 @@ export default function LoginPage() {
             <Button type="submit" loading={busy} className="w-full">
               Sign in
             </Button>
+            {needCode && (
+              <button
+                type="button"
+                className="text-sm text-blue-700 hover:underline"
+                onClick={() => {
+                  setUseRecovery((value) => !value);
+                  setCode('');
+                }}
+              >
+                {useRecovery ? 'Use an authenticator code' : 'Use a recovery code'}
+              </button>
+            )}
           </form>
+          <p className="mt-4 text-center text-sm">
+            <Link href="/forgot-password" className="text-blue-700 hover:underline">
+              Forgot your password?
+            </Link>
+          </p>
         </Card>
       </div>
     </div>

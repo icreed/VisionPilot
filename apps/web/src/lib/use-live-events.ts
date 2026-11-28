@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { tokens, API_URL } from './api';
+import { API_URL, fetchSocketTicket, session } from './api';
 import type { LiveEvent } from './types';
 
 const WS_URL = process.env.NEXT_PUBLIC_WS_URL ?? API_URL;
@@ -27,11 +27,15 @@ export function useLiveEvents(maxEvents = 50): LiveFeedState {
   const socketRef = useRef<Socket | null>(null);
 
   useEffect(() => {
-    const token = tokens.access;
-    if (!token) return;
-
+    if (!session.access) return;
+    // Each (re)connect asks the API for a fresh single-use ticket, so the access token is
+    // never placed in the socket handshake.
     const socket = io(`${WS_URL}/live`, {
-      auth: { token },
+      auth: (callback) => {
+        fetchSocketTicket()
+          .then((ticket) => callback({ ticket }))
+          .catch(() => callback({}));
+      },
       transports: ['websocket'],
       reconnectionDelay: 1000,
       reconnectionDelayMax: 10_000,

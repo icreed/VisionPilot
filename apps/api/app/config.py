@@ -81,6 +81,27 @@ class Settings(BaseSettings):
     #: sweeps be scaled separately from the API once traffic justifies it.
     RUN_BACKGROUND_WORKERS: bool = True
 
+    # ---------------- account email (invites, password reset, verification) ----------------
+    #: ``console`` logs the message (development only; production logs a suppression notice).
+    #: ``smtp`` sends through the SMTP_* settings below.
+    EMAIL_BACKEND: Literal["console", "smtp"] = "console"
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_STARTTLS: bool = True
+    #: From address for account email. Falls back to ALERT_FROM_EMAIL when empty.
+    ACCOUNT_FROM_EMAIL: str = ""
+
+    # ---------------- account tokens ----------------
+    INVITE_TTL_SECONDS: int = 7 * 24 * 3600
+    PASSWORD_RESET_TTL_SECONDS: int = 30 * 60
+    EMAIL_VERIFY_TTL_SECONDS: int = 24 * 3600
+    #: Short-lived, single-use ticket the browser trades for a Socket.IO connection.
+    WS_TICKET_TTL_SECONDS: int = 30
+    #: Issuer label shown in authenticator apps.
+    TOTP_ISSUER: str = "VisionPilot"
+
     # ---------------- web ----------------
     WEB_BASE_URL: str = "http://localhost:3000"
     CORS_ORIGINS: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])

@@ -4,17 +4,22 @@ Phase 5. Required before real customers. Sources: ROADMAP.md phase 5, FEATURES.m
 
 ## Accounts
 
-- [ ] **P5-01** Invites. Source: FEATURES.md, Accounts.
+- [x] **P5-01** Invites. Source: FEATURES.md, Accounts.
   - Accept: single-use token stored hashed, 7 day expiry, bound to a role, sent by email.
-- [ ] **P5-02** Password reset. Source: FEATURES.md, Accounts.
+  - Status: built behind `feature.invites`. Tested on SQLite with a fake mailer (hashed single-use token, 7 day expiry, role bound, org scoped paginated list, revoke). SMTP delivery and the web pages are not run against a real mail server or browser, see docs/VERIFICATION.md.
+- [x] **P5-02** Password reset. Source: FEATURES.md, Accounts.
   - Accept: same response whether or not the email exists, single-use hashed token valid 30 minutes, success revokes all sessions.
-- [ ] **P5-03** Email verification. Source: FEATURES.md, Accounts.
+  - Status: built behind `feature.password_reset`. Tested: identical response for known and unknown addresses, single use, 30 minute expiry, all sessions revoked. SMTP and web pages not run for real.
+- [x] **P5-03** Email verification. Source: FEATURES.md, Accounts.
   - Accept: unverified accounts cannot create actions that send messages. Tokens single-use and expiring.
-- [ ] **P5-04** Two-factor. Source: FEATURES.md, Accounts.
+  - Status: built behind `feature.email_verification`. Tested: single use, expiry, and 403 `email_unverified` when creating or enabling EMAIL, SMS, VOICE or PUSH trigger actions. Existing accounts must verify once the flag is on.
+- [x] **P5-04** Two-factor. Source: FEATURES.md, Accounts.
   - Accept: TOTP with confirming code at enrolment, hashed recovery codes, admin roles required to enrol.
-- [ ] **P5-05** httpOnly cookie sessions. Source: FEATURES.md, Accounts; SECURITY.md, Cookie sessions.
+  - Status: built behind `feature.two_factor`. Tested: confirming code at enrolment, replay refusal, hashed single-use recovery codes, admin roles blocked until enrolled and unable to disable. Not tried with a real authenticator app; no QR image (key and otpauth link shown).
+- [x] **P5-05** httpOnly cookie sessions. Source: FEATURES.md, Accounts; SECURITY.md, Cookie sessions.
   - Accept: refresh token in `__Host-` httpOnly Secure SameSite=Lax cookie via a Next route-handler proxy, CSRF token and Origin check, access token in memory only.
   - Accept: no `sessionStorage` or `localStorage` tokens remain. Closes the gap in ARCHITECTURE.md section 10.
+  - Status: built behind `feature.cookie_sessions` (ticket endpoint). API tests cover tickets (30 seconds, single use, not a bearer token). Next route handlers and pages are type-checked and built only; cookies, CSRF and Origin behaviour are not verified in a browser, see docs/VERIFICATION.md.
 
 ## Notifications
 
