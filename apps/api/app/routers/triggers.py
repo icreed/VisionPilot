@@ -494,7 +494,8 @@ async def add_action(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                f'The "{body.type.value}" action is not available yet. Implemented: EMAIL, SMS.'
+                f'The "{body.type.value}" action is not available yet. '
+                "Implemented: EMAIL, SMS, RELAY."
             ),
         ) from None
 
