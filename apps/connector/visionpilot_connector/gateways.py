@@ -1,7 +1,8 @@
 """BLE gateway and local MQTT gateway: interfaces plus the bridging logic.
 
 The radio and broker clients are behind small protocols so the logic is testable with fakes.
-No real BLE adapter or MQTT broker implementation ships yet (see docs/HARDWARE.md status).
+Real clients live in ``mqtt_client.py`` (aiomqtt) and ``ble.py`` (bleak). Neither has been run
+against a broker or a BLE adapter (see docs/HARDWARE.md status).
 
 Rules both bridges follow:
 
@@ -81,6 +82,9 @@ class BleReading:
     address: str
     device_id: str
     values: dict[str, float | bool]
+    #: The device's own signed state report, when it provides one. The cloud only accepts
+    #: device-signed state, so a reading without ``raw`` is queued but dropped by the cloud.
+    raw: bytes | None = None
 
 
 class BleGateway(Protocol):
@@ -113,6 +117,6 @@ class BleBridge:
         if reading is None:
             return False
         topic = topics.topic(self._org_id, reading.device_id, topics.STATE)
-        body = json.dumps(reading.values, sort_keys=True).encode()
+        body = reading.raw or json.dumps(reading.values, sort_keys=True).encode()
         self._queue.put(topic, body, received_at=int(time.time()))
         return True

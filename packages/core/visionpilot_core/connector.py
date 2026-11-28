@@ -14,15 +14,19 @@ Nothing here raises on attacker-controlled input; verification returns a ``Rejec
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 from datetime import datetime
-from typing import Literal
+from typing import Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .devices.protocol import (
     MAX_REPORT_SKEW_SECONDS,
     Rejection,
+    canonical_json,
     epoch,
+    sign_bytes,
     sign_message,
     signature_valid,
 )
@@ -31,6 +35,11 @@ from .devices.protocol import (
 HEARTBEAT_INTERVAL_SECONDS = 30
 ONLINE_WINDOW_SECONDS = HEARTBEAT_INTERVAL_SECONDS * 3
 MAX_SKEW_SECONDS = MAX_REPORT_SKEW_SECONDS
+
+MAX_STATE_BATCH = 100
+MAX_POLL_COMMANDS = 20
+#: Upper bound on one uploaded frame. The API enforces it before reading the whole body.
+MAX_FRAME_BYTES = 2_000_000
 
 Capability = Literal["rtsp_relay", "ble_gateway", "mqtt_gateway"]
 
@@ -143,7 +152,178 @@ def verify_reply(
     return None
 
 
+# ---------------------------------------------------------------- command channel
+#
+# The cloud never connects to the site. The connector polls with a signed request and receives
+# the commands waiting for it, each already signed for its device. The connector verifies them
+# again with the device key (``CommandForwarder``) before forwarding, so a compromised channel
+# cannot actuate a device.
+
+
+class RelayedCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    command_id: str = Field(max_length=64)
+    device_id: str = Field(max_length=64)
+    #: The device command envelope as canonical JSON, exactly as the device will verify it.
+    payload: str = Field(max_length=4000)
+
+
+class CommandPoll(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connector_id: str
+    ts: int
+    signature: str = ""
+
+
+class CommandPollReply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connector_id: str
+    request_ts: int
+    ts: int
+    commands: list[RelayedCommand] = Field(default_factory=list, max_length=MAX_POLL_COMMANDS)
+    signature: str = ""
+
+
+class StateUpload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    #: Device topic the message arrived on. The API re-parses it and checks device ownership.
+    topic: str = Field(max_length=200)
+    #: Device message (signed by the device) as UTF-8 text.
+    payload: str = Field(max_length=4000)
+    received_at: int
+
+
+class StateBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connector_id: str
+    ts: int
+    items: list[StateUpload] = Field(max_length=MAX_STATE_BATCH)
+    signature: str = ""
+
+
+class StateReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connector_id: str
+    request_ts: int
+    ts: int
+    accepted: int = Field(ge=0)
+    signature: str = ""
+
+
+S = TypeVar("S", ConnectorHeartbeat, CommandPoll, StateBatch)
+R = TypeVar("R", HeartbeatReply, CommandPollReply, StateReceipt)
+
+
+def sign_request(key: bytes, request: S) -> S:
+    return sign_message(key, request)
+
+
+def verify_request(
+    key: bytes, request: S, *, expected_connector_id: str, now: datetime | None = None
+) -> Rejection | None:
+    """Signature, connector id and clock skew for any connector request."""
+    if not signature_valid(key, request):
+        return Rejection.BAD_SIGNATURE
+    if request.connector_id != expected_connector_id:
+        return Rejection.WRONG_DEVICE
+    drift = request.ts - epoch(now)
+    if drift > MAX_SKEW_SECONDS:
+        return Rejection.NOT_YET_VALID
+    if -drift > MAX_SKEW_SECONDS:
+        return Rejection.EXPIRED
+    return None
+
+
+def verify_response(
+    key: bytes, reply: R, *, expected_connector_id: str, request_ts: int
+) -> Rejection | None:
+    if not signature_valid(key, reply):
+        return Rejection.BAD_SIGNATURE
+    if reply.connector_id != expected_connector_id or reply.request_ts != request_ts:
+        return Rejection.WRONG_DEVICE
+    return None
+
+
+# ---------------------------------------------------------------- frame upload
+#
+# Frames are binary, so the request is signed through headers instead of a JSON body. The
+# signature covers the connector, the camera, the timestamp and the SHA-256 of the body, so a
+# captured signature cannot be attached to another frame or camera.
+
+FRAME_HEADER_CONNECTOR = "x-connector-id"
+FRAME_HEADER_SOURCE = "x-source-id"
+FRAME_HEADER_TS = "x-timestamp"
+FRAME_HEADER_SIGNATURE = "x-signature"
+FRAME_HEADER_MOTION = "x-motion-score"
+
+
+def frame_signature(
+    key: bytes, *, connector_id: str, source_id: str, ts: int, body: bytes, motion: float = 0.0
+) -> str:
+    return sign_bytes(
+        key,
+        canonical_json(
+            {
+                "connector_id": connector_id,
+                "source_id": source_id,
+                "ts": ts,
+                "motion": round(motion, 4),
+                "sha256": hashlib.sha256(body).hexdigest(),
+            }
+        ),
+    )
+
+
+def verify_frame(
+    key: bytes,
+    *,
+    connector_id: str,
+    source_id: str,
+    ts: int,
+    signature: str,
+    body: bytes,
+    motion: float = 0.0,
+    now: datetime | None = None,
+) -> Rejection | None:
+    expected = frame_signature(
+        key, connector_id=connector_id, source_id=source_id, ts=ts, body=body, motion=motion
+    )
+    if not hmac.compare_digest(expected, signature):
+        return Rejection.BAD_SIGNATURE
+    drift = ts - epoch(now)
+    if drift > MAX_SKEW_SECONDS:
+        return Rejection.NOT_YET_VALID
+    if -drift > MAX_SKEW_SECONDS:
+        return Rejection.EXPIRED
+    return None
+
+
 __all__ = [
+    "CommandPoll",
+    "CommandPollReply",
+    "FRAME_HEADER_CONNECTOR",
+    "FRAME_HEADER_MOTION",
+    "FRAME_HEADER_SIGNATURE",
+    "FRAME_HEADER_SOURCE",
+    "FRAME_HEADER_TS",
+    "MAX_FRAME_BYTES",
+    "MAX_POLL_COMMANDS",
+    "MAX_STATE_BATCH",
+    "RelayedCommand",
+    "StateBatch",
+    "StateReceipt",
+    "StateUpload",
+    "frame_signature",
+    "sign_request",
+    "verify_frame",
+    "verify_request",
+    "verify_response",
     "AssignedSource",
     "ConnectorHeartbeat",
     "HEARTBEAT_INTERVAL_SECONDS",

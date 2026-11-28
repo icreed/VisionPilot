@@ -27,6 +27,31 @@ class Settings(BaseSettings):
     #: Frames kept per camera to build a clip around a selected frame. 0 disables clips.
     RELAY_CLIP_FRAMES: int = 0
     STATE_QUEUE_MAX: int = 5000
+    #: SQLite files for the offline queues. Default: inside STATE_DIR.
+    STATE_QUEUE_PATH: Path | None = None
+    FRAME_QUEUE_PATH: Path | None = None
+    FRAME_QUEUE_MAX_ITEMS: int = 200
+    FRAME_QUEUE_MAX_BYTES: int = 50_000_000
+    #: Seconds between polls of the cloud command channel.
+    COMMAND_POLL_INTERVAL_S: float = 2.0
+    #: Org id, only needed to override a credential claimed before the API returned it.
+    ORG_ID: str | None = None
+    #: Local broker, for example ``mqtt://127.0.0.1:1883``. Unset disables the MQTT gateway.
+    LOCAL_MQTT_URL: str | None = None
+    LOCAL_MQTT_USERNAME: str | None = None
+    LOCAL_MQTT_PASSWORD: str | None = None
+    LOCAL_MQTT_CA_FILE: str | None = None
+    #: Enables the BLE gateway (needs the ``ble`` extra and a BLE adapter).
+    BLE_ENABLED: bool = False
+    #: Addresses of BLE devices whose readings are relayed as state.
+    BLE_SENSOR_ADDRESSES: list[str] = []
+    BLE_POLL_INTERVAL_S: float = 30.0
+    #: JSON file of privacy polygons per camera. When set, masking is mandatory (fail closed).
+    MASKS_FILE: Path | None = None
+    #: Stage 0 motion gate and Stage 1 person check before upload (needs the ``edge`` extra).
+    EDGE_ENABLED: bool = False
+    EDGE_MOTION_THRESHOLD: float = 0.01
+    EDGE_REQUIRE_PERSON: bool = False
 
 
 class Credential(BaseModel):
@@ -36,6 +61,7 @@ class Credential(BaseModel):
 
     connector_id: str
     signing_key: str
+    org_id: str = ""
     heartbeat_interval_s: int = 30
 
 

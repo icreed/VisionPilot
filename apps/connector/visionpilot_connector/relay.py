@@ -5,8 +5,8 @@ mask hook, and only selected frames leave the site. The mask runs before selecti
 handed over, and a failing mask drops the frame: an unmasked frame is never uploaded when a
 mask is configured.
 
-Selection here is time based (minimum interval per camera). Local detection (P3-05) is not
-implemented; ``select`` is the hook where a detector score will plug in.
+Selection is a minimum interval per camera plus, optionally, edge inference (``edge.py``):
+``select_factory`` builds one selector per camera. ``select`` is the older bool hook.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from visionpilot_core.connector import AssignedSource
+
+from .edge import Decision
 
 log = logging.getLogger(__name__)
 
@@ -34,8 +36,16 @@ class FfmpegRunner(Protocol):
         ...
 
 
+class FrameSelector(Protocol):
+    """Per camera selector with a motion score (``edge.EdgeSelector``)."""
+
+    def decide(self, jpeg: bytes) -> Decision: ...
+
+
 class Uploader(Protocol):
-    async def upload_frame(self, source_id: str, jpeg: bytes, captured_at: float) -> None: ...
+    async def upload_frame(
+        self, source_id: str, jpeg: bytes, captured_at: float, motion: float = 0.0
+    ) -> None: ...
 
     async def upload_clip(
         self, source_id: str, frames: list[bytes], captured_at: float
@@ -112,6 +122,7 @@ class RtspRelay:
         clip_frames: int = 0,
         mask: MaskHook | None = None,
         select: SelectHook | None = None,
+        select_factory: Callable[[str], FrameSelector] | None = None,
     ) -> None:
         self._runner = runner
         self._uploader = uploader
@@ -119,12 +130,14 @@ class RtspRelay:
         self._clip_frames = clip_frames
         self._mask = mask
         self._select = select
+        self._select_factory = select_factory
 
     async def run_source(self, source: AssignedSource, *, clock: Callable[[], float]) -> RelayStats:
         """Relay one camera until its stream ends. ``clock`` is injected for tests."""
         stats = RelayStats()
         recent: deque[bytes] = deque(maxlen=max(self._clip_frames, 1))
         last_upload: float | None = None
+        selector = self._select_factory(source.source_id) if self._select_factory else None
         async for raw in self._runner.frames(source.url, source.sample_fps):
             stats.seen += 1
             frame = raw
@@ -140,6 +153,12 @@ class RtspRelay:
             since = float("inf") if last_upload is None else now - last_upload
             if since < self._min_interval:
                 continue
+            motion = 0.0
+            if selector is not None:
+                decision = selector.decide(frame)
+                if not decision.keep:
+                    continue
+                motion = decision.motion
             if self._select is not None and not self._select(frame, since):
                 continue
             last_upload = now
@@ -147,6 +166,6 @@ class RtspRelay:
                 await self._uploader.upload_clip(source.source_id, list(recent), now)
                 stats.clips += 1
             else:
-                await self._uploader.upload_frame(source.source_id, frame, now)
+                await self._uploader.upload_frame(source.source_id, frame, now, motion)
             stats.uploaded += 1
         return stats

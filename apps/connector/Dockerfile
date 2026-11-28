@@ -13,7 +13,9 @@ RUN pip install --no-cache-dir /app/packages/core
 
 COPY apps/connector/pyproject.toml /app/apps/connector/
 COPY apps/connector/visionpilot_connector /app/apps/connector/visionpilot_connector
-RUN pip install --no-cache-dir /app/apps/connector
+# BLE needs BlueZ and D-Bus from the host, so the image ships edge inference and local MQTT
+# only. Install the ble extra on the host instead of in the container.
+RUN pip install --no-cache-dir "/app/apps/connector[edge,mqtt]"
 
 ENV PYTHONUNBUFFERED=1 \
     CONNECTOR_STATE_DIR=/var/lib/visionpilot-connector

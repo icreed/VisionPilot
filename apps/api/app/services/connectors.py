@@ -9,8 +9,9 @@ must pull. Camera URLs travel only in that reply, never to cloud ingest.
 from __future__ import annotations
 
 import secrets
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import TypeVar, cast
 
 import sqlalchemy as sa
 from sqlalchemy.engine import CursorResult
@@ -22,11 +23,12 @@ from visionpilot_core.crypto import (
     encrypt_secret,
     sha256_hex,
 )
+from visionpilot_core.devices import topics
 from visionpilot_core.devices.protocol import Rejection
 from visionpilot_core.enums import ConnectorStatus, SourceKind, SourceStatus
 
 from ..config import get_settings
-from ..models import CameraSource, Connector
+from ..models import CameraSource, Connector, ConnectorCommand, Device
 from . import audit
 
 #: How long a registration token stays valid.
@@ -199,3 +201,208 @@ async def revoke(session: AsyncSession, connector: Connector) -> None:
     connector.registration_expires_at = None
     connector.revoked_at = datetime.now(UTC)
     await session.flush()
+
+
+# ---------------------------------------------------------------- signed endpoints
+
+
+_Signed = TypeVar("_Signed", proto.CommandPoll, proto.StateBatch)
+
+
+@dataclass(frozen=True, slots=True)
+class Authenticated:
+    connector: Connector
+    key: bytes
+
+
+async def _authenticate(
+    session: AsyncSession,
+    request: _Signed,
+    counter: sa.Column[int] | sa.orm.InstrumentedAttribute[int],
+    *,
+    now: datetime | None,
+) -> Authenticated | Rejection:
+    """Verify a signed connector request and advance its replay counter atomically.
+
+    Unknown, pending and revoked connectors all return ``BAD_SIGNATURE``, so the endpoint is
+    not an oracle for which ids exist.
+    """
+    connector = (
+        await session.execute(sa.select(Connector).where(Connector.id == request.connector_id))
+    ).scalar_one_or_none()
+    if connector is None or connector.status is not ConnectorStatus.ACTIVE:
+        return Rejection.BAD_SIGNATURE
+    key = _key(connector)
+    if key is None:
+        return Rejection.BAD_SIGNATURE
+    rejection = proto.verify_request(key, request, expected_connector_id=connector.id, now=now)
+    if rejection is not None:
+        return rejection
+    result = cast(
+        "CursorResult[tuple[()]]",
+        await session.execute(
+            sa.update(Connector)
+            .where(Connector.id == connector.id, counter < request.ts)
+            .values({counter.key: request.ts})
+        ),
+    )
+    if result.rowcount == 0:
+        return Rejection.REPLAY
+    return Authenticated(connector, key)
+
+
+async def enqueue_command(
+    session: AsyncSession,
+    *,
+    connector_id: str,
+    org_id: str,
+    device_id: str,
+    command_id: str,
+    payload: bytes,
+    expires_at: datetime,
+) -> None:
+    """Queue a signed envelope for the connector. A retry of the same command replaces it."""
+    await session.execute(
+        sa.delete(ConnectorCommand).where(ConnectorCommand.command_id == command_id)
+    )
+    session.add(
+        ConnectorCommand(
+            connector_id=connector_id,
+            org_id=org_id,
+            device_id=device_id,
+            command_id=command_id,
+            payload=payload.decode(),
+            expires_at=expires_at,
+        )
+    )
+
+
+async def poll_commands(
+    session: AsyncSession, poll: proto.CommandPoll, *, now: datetime | None = None
+) -> proto.CommandPollReply | Rejection:
+    """Hand the connector its waiting commands, once each. Expired ones are never returned."""
+    auth = await _authenticate(session, poll, Connector.last_poll_ts, now=now)
+    if isinstance(auth, Rejection):
+        return auth
+    stamp = now or datetime.now(UTC)
+    # Housekeeping bounded to this connector so the table does not grow without limit.
+    await session.execute(
+        sa.delete(ConnectorCommand).where(
+            ConnectorCommand.connector_id == auth.connector.id,
+            ConnectorCommand.expires_at < stamp - timedelta(hours=1),
+        )
+    )
+    rows = (
+        (
+            await session.execute(
+                sa.select(ConnectorCommand)
+                .where(
+                    ConnectorCommand.connector_id == auth.connector.id,
+                    ConnectorCommand.delivered_at.is_(None),
+                    ConnectorCommand.expires_at > stamp,
+                )
+                .order_by(ConnectorCommand.created_at, ConnectorCommand.id)
+                .limit(proto.MAX_POLL_COMMANDS)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    commands: list[proto.RelayedCommand] = []
+    for row in rows:
+        # Conditional update is the at-most-once guard when two polls race.
+        claimed = cast(
+            "CursorResult[tuple[()]]",
+            await session.execute(
+                sa.update(ConnectorCommand)
+                .where(ConnectorCommand.id == row.id, ConnectorCommand.delivered_at.is_(None))
+                .values(delivered_at=stamp)
+            ),
+        )
+        if claimed.rowcount:
+            commands.append(
+                proto.RelayedCommand(
+                    command_id=row.command_id, device_id=row.device_id, payload=row.payload
+                )
+            )
+    reply = proto.CommandPollReply(
+        connector_id=auth.connector.id,
+        request_ts=poll.ts,
+        ts=proto.epoch(now),
+        commands=commands,
+    )
+    return proto.sign_message(auth.key, reply)
+
+
+async def accept_state(
+    session: AsyncSession, batch: proto.StateBatch, *, now: datetime | None = None
+) -> tuple[proto.StateReceipt, list[proto.StateUpload]] | Rejection:
+    """Verify a state batch and return the items the connector may speak for.
+
+    An item is kept only when its topic is in this connector's org and names a device bound to
+    this connector. The device's own signature is checked later by the device service, so a
+    connector can relay state but cannot forge it.
+    """
+    auth = await _authenticate(session, batch, Connector.last_state_ts, now=now)
+    if isinstance(auth, Rejection):
+        return auth
+    parsed = [(item, topics.parse_topic(item.topic)) for item in batch.items]
+    ids = {p.device_id for _, p in parsed if p is not None and p.org_id == auth.connector.org_id}
+    owned: set[str] = set()
+    if ids:
+        owned = set(
+            (
+                await session.execute(
+                    sa.select(Device.id).where(
+                        Device.id.in_(ids),
+                        Device.org_id == auth.connector.org_id,
+                        Device.connector_id == auth.connector.id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    allowed = [
+        item
+        for item, p in parsed
+        if p is not None
+        and p.org_id == auth.connector.org_id
+        and p.device_id in owned
+        and p.leaf in topics.DEVICE_PUBLISH_LEAVES
+    ]
+    receipt = proto.StateReceipt(
+        connector_id=auth.connector.id,
+        request_ts=batch.ts,
+        ts=proto.epoch(now),
+        accepted=len(allowed),
+    )
+    return proto.sign_message(auth.key, receipt), allowed
+
+
+async def frame_auth(
+    session: AsyncSession, connector_id: str, source_id: str
+) -> tuple[Connector, CameraSource, bytes] | None:
+    """Connector, its camera and the signing key for a frame upload, or ``None``."""
+    connector = (
+        await session.execute(sa.select(Connector).where(Connector.id == connector_id))
+    ).scalar_one_or_none()
+    if connector is None or connector.status is not ConnectorStatus.ACTIVE:
+        return None
+    key = _key(connector)
+    if key is None:
+        return None
+    source = (
+        await session.execute(
+            sa.select(CameraSource).where(
+                CameraSource.id == source_id,
+                CameraSource.org_id == connector.org_id,
+                CameraSource.connector_id == connector.id,
+                CameraSource.kind == SourceKind.CONNECTOR,
+                CameraSource.status != SourceStatus.DISABLED,
+            )
+        )
+    ).scalar_one_or_none()
+    if source is None:
+        return None
+    return connector, source, key

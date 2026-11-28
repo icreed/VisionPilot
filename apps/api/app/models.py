@@ -357,6 +357,43 @@ class Connector(Base, TimestampMixin):
     version: Mapped[str | None] = mapped_column(sa.String(40))
     queue_depth: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
     capabilities: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    #: Newest accepted timestamp per signed endpoint. Each must be strictly newer, so a captured
+    #: request cannot be replayed. Separate counters keep concurrent endpoints from colliding.
+    last_poll_ts: Mapped[int] = mapped_column(
+        sa.BigInteger, default=0, server_default="0", nullable=False
+    )
+    last_state_ts: Mapped[int] = mapped_column(
+        sa.BigInteger, default=0, server_default="0", nullable=False
+    )
+
+
+class ConnectorCommand(Base, TimestampMixin):
+    """A signed device command waiting for a connector to pick it up (outbound polling).
+
+    Delivered at most once: the poll marks it delivered before returning it, so a command is
+    never replayed to the site. Expired commands are never returned.
+    """
+
+    __tablename__ = "connector_commands"
+    __table_args__ = (
+        sa.Index("ix_connector_commands_pending", "connector_id", "delivered_at", "created_at"),
+    )
+
+    id: Mapped[str] = _id_column("ccm")
+    connector_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("connectors.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    device_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    command_id: Mapped[str] = mapped_column(sa.String(64), unique=True, nullable=False)
+    #: The device command envelope, already signed with the device key.
+    payload: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    delivered_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
 
 class Zone(Base, TimestampMixin):
@@ -854,6 +891,10 @@ class Device(Base, TimestampMixin):
         nullable=False,
     )
     firmware_version: Mapped[str | None] = mapped_column(sa.String(40))
+    #: Own relay only: commands go through this on-site connector instead of the cloud broker.
+    connector_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("connectors.id", ondelete="SET NULL"), index=True
+    )
 
     #: True once the installer has explicitly chosen the fail-safe state. ``fail_safe_state``
     #: alone cannot say that, because its default (False) is also a valid choice. PHYSICAL

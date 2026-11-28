@@ -8,20 +8,34 @@ from typing import Protocol
 
 import httpx
 from visionpilot_core import connector as proto
+from visionpilot_core.devices import topics
 from visionpilot_core.devices.protocol import Rejection
 
 from . import __version__
 from .config import Credential
+from .state_queue import StateItem
 
 
 class CloudError(Exception):
-    pass
+    """Cloud unreachable or refused. Retriable: queued data stays queued."""
+
+
+class CloudRejected(CloudError):
+    """The cloud understood and refused (4xx other than rate limit). Retrying will not help."""
 
 
 class CloudApi(Protocol):
     async def heartbeat(
         self, *, queue_depth: int, capabilities: list[proto.Capability]
     ) -> proto.HeartbeatReply: ...
+
+    async def poll_commands(self) -> list[proto.RelayedCommand]: ...
+
+    async def upload_state(self, items: list[StateItem]) -> None: ...
+
+    async def upload_frame(
+        self, source_id: str, jpeg: bytes, captured_at: float, motion: float = 0.0
+    ) -> None: ...
 
 
 async def claim(api_url: str, token: str, *, client: httpx.AsyncClient | None = None) -> Credential:
@@ -43,6 +57,7 @@ async def claim(api_url: str, token: str, *, client: httpx.AsyncClient | None = 
     return Credential(
         connector_id=data["connectorId"],
         signing_key=data["signingKey"],
+        org_id=str(data.get("orgId", "")),
         heartbeat_interval_s=int(data.get("heartbeatIntervalS", 30)),
     )
 
@@ -61,6 +76,116 @@ class CloudClient:
         self._key = bytes.fromhex(credential.signing_key)
         self._http = client or httpx.AsyncClient(timeout=15)
         self._started = started_at if started_at is not None else time.monotonic()
+        self._base = f"{api_url.rstrip('/')}/api/connectors"
+        self._last_ts = {"poll": 0, "state": 0}
+
+    def _next_ts(self, endpoint: str) -> int:
+        """Strictly increasing per endpoint, as the API requires, even within one second."""
+        ts = max(proto.epoch(), self._last_ts[endpoint] + 1)
+        self._last_ts[endpoint] = ts
+        return ts
+
+    async def _post_signed(self, path: str, body: dict[str, object]) -> dict[str, object]:
+        try:
+            response = await self._http.post(f"{self._base}{path}", json=body)
+        except httpx.HTTPError as exc:
+            raise CloudError(f"{path} failed: {exc.__class__.__name__}") from exc
+        if response.status_code in (429,) or response.status_code >= 500:
+            raise CloudError(f"{path} unavailable (HTTP {response.status_code})")
+        if response.status_code != 200:
+            raise CloudRejected(f"{path} refused with HTTP {response.status_code}")
+        data: dict[str, object] = response.json()
+        return data
+
+    async def poll_commands(self) -> list[proto.RelayedCommand]:
+        """Fetch commands waiting for this site. Each is delivered once and still verified."""
+        poll = proto.sign_request(
+            self._key,
+            proto.CommandPoll(connector_id=self._credential.connector_id, ts=self._next_ts("poll")),
+        )
+        reply = proto.CommandPollReply.model_validate(
+            await self._post_signed("/commands/poll", poll.model_dump(mode="json"))
+        )
+        rejection = proto.verify_response(
+            self._key,
+            reply,
+            expected_connector_id=self._credential.connector_id,
+            request_ts=poll.ts,
+        )
+        if rejection is not None:
+            raise CloudError(f"poll reply rejected: {rejection.value}")
+        return reply.commands
+
+    async def upload_state(self, items: list[StateItem]) -> None:
+        """Send queued device state. Raises on failure so the queue keeps the batch."""
+        uploads: list[proto.StateUpload] = []
+        for item in items:
+            try:
+                text = item.payload.decode()
+            except UnicodeDecodeError:
+                continue  # device state is JSON text; binary cannot be a valid report
+            uploads.append(
+                proto.StateUpload(
+                    topic=topics.topic(item.org_id, item.device_id, item.leaf),
+                    payload=text,
+                    received_at=item.received_at,
+                )
+            )
+        batch = proto.sign_request(
+            self._key,
+            proto.StateBatch(
+                connector_id=self._credential.connector_id,
+                ts=self._next_ts("state"),
+                items=uploads,
+            ),
+        )
+        receipt = proto.StateReceipt.model_validate(
+            await self._post_signed("/state", batch.model_dump(mode="json"))
+        )
+        rejection = proto.verify_response(
+            self._key,
+            receipt,
+            expected_connector_id=self._credential.connector_id,
+            request_ts=batch.ts,
+        )
+        if rejection is not None:
+            raise CloudError(f"state receipt rejected: {rejection.value}")
+
+    async def upload_frame(
+        self, source_id: str, jpeg: bytes, captured_at: float, motion: float = 0.0
+    ) -> None:
+        """Signed at send time, so a frame held through an outage still passes the clock check."""
+        ts = proto.epoch()
+        signature = proto.frame_signature(
+            self._key,
+            connector_id=self._credential.connector_id,
+            source_id=source_id,
+            ts=ts,
+            body=jpeg,
+            motion=motion,
+        )
+        headers = {
+            proto.FRAME_HEADER_CONNECTOR: self._credential.connector_id,
+            proto.FRAME_HEADER_TS: str(ts),
+            proto.FRAME_HEADER_SIGNATURE: signature,
+            proto.FRAME_HEADER_MOTION: str(round(motion, 4)),
+            "content-type": "image/jpeg",
+        }
+        try:
+            response = await self._http.post(
+                f"{self._base}/frames/{source_id}", content=jpeg, headers=headers
+            )
+        except httpx.HTTPError as exc:
+            raise CloudError(f"frame upload failed: {exc.__class__.__name__}") from exc
+        if response.status_code == 429 or response.status_code >= 500:
+            raise CloudError(f"frame upload unavailable (HTTP {response.status_code})")
+        if response.status_code >= 400:
+            raise CloudRejected(f"frame upload refused with HTTP {response.status_code}")
+
+    async def upload_clip(self, source_id: str, frames: list[bytes], captured_at: float) -> None:
+        """Clips are not uploaded yet: send the newest frame so the event is not lost."""
+        if frames:
+            await self.upload_frame(source_id, frames[-1], captured_at)
 
     async def heartbeat(
         self,

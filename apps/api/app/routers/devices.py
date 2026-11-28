@@ -43,6 +43,7 @@ from ..schemas import (
     OkResponse,
 )
 from ..services import audit, devices
+from ..services import connectors as connector_svc
 from ..services.flags import EvalContext
 from ..services.netguard import UnsafeUrl, resolve_public_url
 
@@ -81,6 +82,7 @@ def _device_out(device: Device) -> DeviceOut:
         name=device.name,
         kind=device.kind,
         status=device.status,
+        connector_id=device.connector_id,
         trust_tier="third_party" if third_party else "own",
         address=_public_address(device),
         fail_safe_state=device.fail_safe_state,
@@ -215,10 +217,16 @@ async def create_device(
         requires_confirmation=body.requires_confirmation,
     )
 
+    if body.connector_id is not None and body.kind is not DeviceKind.RELAY:
+        raise _bad_request("Only own relay devices can use an on-site connector")
     if body.kind is DeviceKind.RELAY:
         if body.address or body.secret:
             raise _bad_request("Own relay devices take no address or secret")
         device.config = {}
+        if body.connector_id is not None:
+            if not await connector_svc.usable_connector(session, user.org_id, body.connector_id):
+                raise _bad_request("Connector not found")
+            device.connector_id = body.connector_id
     else:
         if not body.address:
             raise _bad_request("address is required for third-party devices")

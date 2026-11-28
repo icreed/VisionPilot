@@ -529,6 +529,8 @@ class DeviceCreate(CamelModel):
     acknowledge_confirmation_opt_out: bool = False
     #: Third-party setup must state that the installer checked what the switch controls.
     confirm_target: bool = False
+    #: Own relay only: reach this device through an on-site connector (needs feature.connector).
+    connector_id: Annotated[str | None, Field(max_length=32)] = None
 
 
 class DeviceUpdate(CamelModel):
@@ -554,6 +556,7 @@ class DeviceOut(CamelModel):
     max_on_seconds: int
     requires_confirmation: bool
     firmware_version: str | None = None
+    connector_id: str | None = None
     has_credentials: bool
     last_seen_at: datetime | None = None
     last_state_on: bool | None = None

@@ -11,6 +11,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Stage 0/1 edge inference and privacy masks. OpenCV 5 builds lack the HOG people detector.
+edge = ["numpy>=1.26", "opencv-python-headless>=4.10,<5"]
+# Local MQTT gateway client.
+mqtt = ["aiomqtt>=2.0"]
+# BLE gateway client. Needs BlueZ and D-Bus on the host (Linux).
+ble = ["bleak>=0.22"]
 dev = ["ruff>=0.8", "mypy>=1.13", "pytest>=8.3", "pytest-asyncio>=0.24"]
 
 [project.scripts]

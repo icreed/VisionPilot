@@ -15,6 +15,7 @@ const NAV = [
   { href: '/triggers', label: 'Triggers' },
 ];
 const DEVICES_NAV = { href: '/devices', label: 'Devices' };
+const CONNECTORS_NAV = { href: '/connectors', label: 'Connectors' };
 const NOTIFICATIONS_NAV = { href: '/settings/notifications', label: 'Notifications' };
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -34,6 +35,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
   const { flags } = useFlags();
   // Both must be on: the feature flag for the module, the UI flag for its nav entry.
   const showDevices = flags['feature.devices'] === true && flags['ui.nav.devices'] !== false;
+  const showConnectors = flags['feature.connector'] === true;
 
   // Client-side gate for UX only. The API rejects unauthenticated requests regardless,
   // so this cannot be the security boundary — it just avoids rendering a shell that would
@@ -55,6 +57,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
   const base = [
     ...NAV,
     ...(showDevices ? [DEVICES_NAV] : []),
+    ...(showConnectors ? [CONNECTORS_NAV] : []),
     ...(showNotifications ? [NOTIFICATIONS_NAV] : []),
   ];
   const nav = isPlatformAdmin

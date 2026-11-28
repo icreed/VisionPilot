@@ -392,3 +392,42 @@ def _action_context(summary: str = "Person detected in Driveway") -> ActionConte
         source_location="Main entrance",
         timezone="Africa/Lagos",
     )
+
+
+# ---------------------------------------------------------------- connector channel and media
+
+
+def _jpeg(width: int, height: int) -> bytes:
+    import struct
+
+    sof = b"\xff\xc0" + struct.pack(">HBHHB", 11, 8, height, width, 1) + b"\x01\x11\x00"
+    return b"\xff\xd8" + sof + b"\xff\xd9"
+
+
+def test_jpeg_dimensions_reads_size_and_rejects_junk() -> None:
+    from visionpilot_core.media import jpeg_dimensions
+
+    assert jpeg_dimensions(_jpeg(640, 480)) == (640, 480)
+    assert jpeg_dimensions(b"") is None
+    assert jpeg_dimensions(b"GIF89a....") is None
+    assert jpeg_dimensions(b"\xff\xd8\xff\xd9") is None
+    assert jpeg_dimensions(_jpeg(0, 10)) is None
+    assert jpeg_dimensions(b"\xff\xd8\xff\xe0\x00") is None
+
+
+def test_frame_signature_binds_body_source_and_time() -> None:
+    from visionpilot_core import connector as proto
+
+    key = b"k" * 32
+    body = b"\xff\xd8abc"
+    sig = proto.frame_signature(key, connector_id="c", source_id="s", ts=100, body=body)
+    ok = dict(connector_id="c", source_id="s", ts=100, signature=sig, body=body)
+    from datetime import UTC, datetime
+
+    now = datetime.fromtimestamp(100, tz=UTC)
+    assert proto.verify_frame(key, **ok, now=now) is None
+    assert proto.verify_frame(key, **{**ok, "body": body + b"x"}, now=now) is not None
+    assert proto.verify_frame(key, **{**ok, "source_id": "t"}, now=now) is not None
+    assert proto.verify_frame(key, **{**ok, "ts": 101}, now=now) is not None
+    assert proto.verify_frame(key, **ok, now=datetime.fromtimestamp(5000, tz=UTC)) is not None
+    assert proto.verify_frame(b"z" * 32, **ok, now=now) is not None

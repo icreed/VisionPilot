@@ -376,6 +376,7 @@ export interface Device {
   maxOnSeconds: number;
   requiresConfirmation: boolean;
   firmwareVersion: string | null;
+  connectorId: string | null;
   hasCredentials: boolean;
   lastSeenAt: string | null;
   lastStateOn: boolean | null;
@@ -449,4 +450,30 @@ export interface VoiceConsent {
   grantedAt: string;
   grantedById: string | null;
   revokedAt: string | null;
+}
+
+// ---------------- On-site connectors ----------------
+
+export type ConnectorStatus = 'PENDING' | 'ACTIVE' | 'REVOKED';
+
+export interface Connector {
+  id: string;
+  name: string;
+  status: ConnectorStatus;
+  /** Derived from the last heartbeat, not stored. */
+  online: boolean;
+  version: string | null;
+  /** Device state reports waiting on the site box. Commands are never queued. */
+  queueDepth: number;
+  capabilities: string[];
+  lastHeartbeatAt: string | null;
+  claimedAt: string | null;
+  createdAt: string;
+}
+
+export interface ConnectorCreated {
+  connector: Connector;
+  /** Shown once. Exchange it on the site box with `visionpilot-connector claim`. */
+  token: string;
+  expiresAt: string;
 }

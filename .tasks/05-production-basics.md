@@ -70,7 +70,7 @@ Phase 5. Required before real customers. Sources: ROADMAP.md phase 5, FEATURES.m
   - Accept: grace period, then hard delete of rows and objects, receipt issued, audit tombstone without personal data, legal hold respected.
 - [ ] **P5-23** Retention settings UI. Source: FEATURES.md, Compliance features.
   - Accept: per org and per camera retention bounded by plan, enforced by the reaper.
-- [ ] **P5-24** Privacy masking. Source: FEATURES.md, Compliance features.
+- [ ] **P5-24** Privacy masking. Source: FEATURES.md, Compliance features. Connector side built (`CONNECTOR_MASKS_FILE`); ingest side and the cloud-managed mask editor are not.
   - Accept: polygon blur or black zones applied before frames leave the connector or ingest, masked regions never reach the VLM or storage.
 
 ## Operations

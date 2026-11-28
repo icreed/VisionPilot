@@ -92,6 +92,8 @@ Runs a labelled set of clips through a trigger configuration and reports precisi
 
 The connector runs a small detector locally (motion and person class) so only relevant frames are uploaded. This cuts bandwidth and cloud cost, and keeps working during short internet outages.
 
+Built: Stage 0 motion gate and an optional Stage 1 OpenCV HOG person check on the connector, a persistent frame queue for outages, and a signed frame upload endpoint that feeds the normal candidate pipeline. Reduction is counted (`EdgeStats.reduction`) but has not been measured on real cameras. See [HARDWARE.md](HARDWARE.md).
+
 ## Alarm monitoring and incident timelines
 
 - **Integration.** Forward verified alerts to a professional monitoring service through its API or SIA/Contact ID.
@@ -107,4 +109,4 @@ EMAIL, SMS, WEBHOOK, PUSH and VOICE are handlers in the registry. WEBHOOK, PUSH 
 
 ## Connector and third-party devices
 
-The connector (`apps/connector`, behind `feature.connector`) provides an RTSP relay and a BLE and local MQTT gateway. Admins register a connector, exchange its one-time token on the site box, then manage it from the connectors list (status, last heartbeat, queue depth, revoke). A `CONNECTOR` camera source is assigned to a connector and is pulled from the LAN by it. See [HARDWARE.md](HARDWARE.md) for what is and is not verified. Shelly, Tasmota, Home Assistant and generic webhooks are supported alongside the platform's own relay. Matter and Zigbee come later.
+The connector (`apps/connector`, behind `feature.connector`) provides an RTSP relay and a BLE and local MQTT gateway. Admins register a connector, exchange its one-time token on the site box, then manage it from the connectors list (status, last heartbeat, queue depth, revoke). A `CONNECTOR` camera source is assigned to a connector and is pulled from the LAN by it. The cloud reaches a connector only by outbound polling (command channel), and relayed state, acks and frames come back over signed uploads. Connectors have a page in the web app. See [HARDWARE.md](HARDWARE.md) for what is and is not verified. Shelly, Tasmota, Home Assistant and generic webhooks are supported alongside the platform's own relay. Matter and Zigbee come later.

@@ -234,7 +234,9 @@ class FakeUploader:
         self.frames: list[tuple[str, bytes]] = []
         self.clips: list[list[bytes]] = []
 
-    async def upload_frame(self, source_id: str, jpeg: bytes, captured_at: float) -> None:
+    async def upload_frame(
+        self, source_id: str, jpeg: bytes, captured_at: float, motion: float = 0.0
+    ) -> None:
         self.frames.append((source_id, jpeg))
 
     async def upload_clip(self, source_id: str, frames: list[bytes], captured_at: float) -> None:

@@ -7,15 +7,23 @@ a one-time token, the second by an HMAC signature, and both answer with one unif
 
 from __future__ import annotations
 
+import logging
+from datetime import UTC, datetime
 from typing import Annotated
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from visionpilot_core import connector as proto
+from visionpilot_core.constants import StorageKeys, Streams
+from visionpilot_core.contracts import CandidateFrame, Schedule
+from visionpilot_core.devices.protocol import Rejection
 from visionpilot_core.enums import ConnectorStatus
+from visionpilot_core.media import jpeg_dimensions
+from visionpilot_core.schedule import is_within_schedule
 
 from ..deps import AdminDep, ClientIpDep, CurrentUserDep, SessionDep, require_flag, require_member
-from ..models import Connector, Organization
+from ..models import Connector, Organization, Trigger
 from ..pagination import Page, paginate
 from ..schemas import (
     ConnectorClaimRequest,
@@ -41,6 +49,11 @@ agent_router = APIRouter(prefix="/connectors", tags=["connectors"])
 
 CLAIM_LIMIT = (10, 60.0)
 HEARTBEAT_LIMIT = (60, 60.0)
+POLL_LIMIT = (120, 60.0)
+STATE_LIMIT = (120, 60.0)
+FRAME_LIMIT = (900, 60.0)
+
+log = logging.getLogger(__name__)
 
 
 def _out(connector: Connector) -> ConnectorOut:
@@ -168,6 +181,7 @@ async def claim_connector(
     await session.commit()
     return {
         "connectorId": connector.id,
+        "orgId": connector.org_id,
         "signingKey": key,
         "heartbeatIntervalS": proto.HEARTBEAT_INTERVAL_SECONDS,
     }
@@ -191,3 +205,145 @@ async def heartbeat(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid heartbeat")
     await session.commit()
     return result
+
+
+async def _gate(request: Request, session: SessionDep, connector_id: str) -> None:
+    """Common precheck: unknown connector or flag off for its org answers one uniform 401."""
+    org_id = (
+        await session.execute(sa.select(Connector.org_id).where(Connector.id == connector_id))
+    ).scalar_one_or_none()
+    if org_id is None or not await _org_flag_on(request, session, org_id):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid request")
+
+
+@agent_router.post("/commands/poll", response_model=proto.CommandPollReply)
+async def poll_commands(
+    body: proto.CommandPoll, request: Request, session: SessionDep, ip: ClientIpDep
+) -> proto.CommandPollReply:
+    """Outbound command channel: the connector asks, the cloud never connects to the site."""
+    await _limit(request, f"connector-poll:{ip or 'unknown'}", POLL_LIMIT)
+    await _gate(request, session, body.connector_id)
+    result = await svc.poll_commands(session, body)
+    if not isinstance(result, proto.CommandPollReply):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid request")
+    await session.commit()
+    return result
+
+
+@agent_router.post("/state", response_model=proto.StateReceipt)
+async def upload_state(
+    body: proto.StateBatch, request: Request, session: SessionDep, ip: ClientIpDep
+) -> proto.StateReceipt:
+    """Queued device state from the site. Each message is still verified against the device key."""
+    await _limit(request, f"connector-state:{ip or 'unknown'}", STATE_LIMIT)
+    await _gate(request, session, body.connector_id)
+    result = await svc.accept_state(session, body)
+    if isinstance(result, Rejection):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid request")
+    receipt, allowed = result
+    await session.commit()
+    for item in allowed:
+        await request.app.state.devices.handle_message(item.topic, item.payload.encode())
+    return receipt
+
+
+async def _read_capped(request: Request, limit: int) -> bytes | None:
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > limit:
+        return None
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > limit:
+            return None
+    return bytes(body)
+
+
+@agent_router.post("/frames/{source_id}")
+async def upload_frame(
+    source_id: str, request: Request, session: SessionDep, ip: ClientIpDep
+) -> JSONResponse:
+    """Selected frame from a connector camera, entering the same pipeline as ingest frames."""
+    await _limit(request, f"connector-frame:{ip or 'unknown'}", FRAME_LIMIT)
+    headers = request.headers
+    connector_id = headers.get(proto.FRAME_HEADER_CONNECTOR, "")
+    signature = headers.get(proto.FRAME_HEADER_SIGNATURE, "")
+    try:
+        ts = int(headers.get(proto.FRAME_HEADER_TS, ""))
+        motion = float(headers.get(proto.FRAME_HEADER_MOTION, "0"))
+    except ValueError:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request") from None
+    if not 0.0 <= motion <= 1.0:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
+    await _gate(request, session, connector_id)
+    found = await svc.frame_auth(session, connector_id, source_id)
+    if found is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
+    connector, source, key = found
+    # Authenticate before reading the body past the cap check, then verify over the bytes.
+    body = await _read_capped(request, proto.MAX_FRAME_BYTES)
+    if body is None:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Frame too large")
+    if (
+        proto.verify_frame(
+            key,
+            connector_id=connector.id,
+            source_id=source_id,
+            ts=ts,
+            signature=signature,
+            body=body,
+            motion=motion,
+        )
+        is not None
+    ):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
+    # One use per signature inside the skew window. Fails closed if the store is down.
+    try:
+        fresh = await request.app.state.bus.client.set(
+            f"vp:connector-frame:{signature}", 1, nx=True, ex=proto.MAX_SKEW_SECONDS * 2
+        )
+    except Exception:  # noqa: BLE001 - any store failure must not let a replay through
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Try again") from None
+    if not fresh:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
+    size = jpeg_dimensions(body)
+    if size is None:
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Not a JPEG")
+
+    captured = datetime.fromtimestamp(ts, tz=UTC)
+    triggers = (
+        await session.execute(
+            sa.select(Trigger.id, Trigger.schedule).where(
+                Trigger.source_id == source.id, Trigger.enabled.is_(True)
+            )
+        )
+    ).all()
+    trigger_ids = [
+        trigger_id
+        for trigger_id, schedule in triggers
+        if is_within_schedule(
+            Schedule.model_validate(schedule) if schedule else None, captured, source.timezone
+        )
+    ]
+    source.last_frame_at = datetime.now(UTC)
+    await session.commit()
+    if not trigger_ids:
+        # Nothing to evaluate: do not pay for storage or GPU.
+        return JSONResponse({"accepted": False, "reason": "no_active_triggers"}, status_code=202)
+    captured_ms = ts * 1000
+    frame_key = StorageKeys.candidate_frame(source.id, captured_ms)
+    await request.app.state.storage.put_bytes(frame_key, body, "image/jpeg")
+    await request.app.state.bus.publish(
+        Streams.CANDIDATES,
+        CandidateFrame(
+            source_id=source.id,
+            org_id=source.org_id,
+            captured_at_ms=captured_ms,
+            frame_key=frame_key,
+            frame_width=size[0],
+            frame_height=size[1],
+            motion_score=motion,
+            trigger_ids=trigger_ids,
+        ),
+    )
+    return JSONResponse({"accepted": True}, status_code=202)

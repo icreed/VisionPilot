@@ -42,7 +42,7 @@ from visionpilot_core.enums import ActionTier, CommandStatus, DeviceKind, Device
 
 from ..db import rowcount, session_scope
 from ..models import Device, DeviceCommand, DeviceStateLog
-from . import audit
+from . import audit, connectors
 from .flags import EvalContext, FlagService
 from .mqtt import MqttTransport, MqttUnavailable
 
@@ -50,6 +50,7 @@ log = logging.getLogger(__name__)
 
 FLAG_RELAY_ACTIONS = "feature.relay_actions"
 FLAG_RELAY_KILL = "kill.relay_commands"
+FLAG_CONNECTOR = "feature.connector"
 #: Retries of a failed third-party auto-off, spaced by REVERT_RETRY_SECONDS times the attempt.
 MAX_REVERT_ATTEMPTS = 5
 REVERT_RETRY_SECONDS = 30
@@ -511,8 +512,13 @@ class DeviceService:
             if existing is not None:
                 command.attempts += 1
             envelope = None
+            via_connector = device.kind is DeviceKind.RELAY and device.connector_id is not None
+            if via_connector and not await self.flags.is_enabled(
+                session, FLAG_CONNECTOR, EvalContext(org_id=org_id)
+            ):
+                return RelayOutcome(False, command_id, "On-site connector is disabled", False)
             if device.kind is DeviceKind.RELAY:
-                if self.transport is None:
+                if self.transport is None and not via_connector:
                     return RelayOutcome(False, command_id, "MQTT is not configured", False)
                 envelope = protocol.build_command(
                     _signing_key(device),
@@ -531,6 +537,18 @@ class DeviceService:
             command.status = CommandStatus.SENT
             command.error = None
             session.add(command)
+            if via_connector and envelope is not None and device.connector_id is not None:
+                # No cloud broker path: the connector fetches it by polling, then verifies it
+                # again with the device key before forwarding.
+                await connectors.enqueue_command(
+                    session,
+                    connector_id=device.connector_id,
+                    org_id=org_id,
+                    device_id=device.id,
+                    command_id=command_id,
+                    payload=protocol.canonical_json(envelope.model_dump(mode="json")),
+                    expires_at=command.expires_at,
+                )
             await session.commit()
 
             if envelope is None:
@@ -552,17 +570,20 @@ class DeviceService:
                 third_party = None
                 event = self._waiters.setdefault(command_id, asyncio.Event())
                 topic = topics.cmd_topic(device.org_id, device.id)
-                assert self.transport is not None  # envelope is only built for a configured relay
-                try:
-                    await self.transport.publish(
-                        topic, protocol.canonical_json(envelope.model_dump(mode="json")), qos=1
-                    )
-                except MqttUnavailable as exc:
-                    self._waiters.pop(command_id, None)
-                    command.status = CommandStatus.EXPIRED
-                    command.error = f"Broker unavailable: {exc}"[:500]
-                    await session.commit()
-                    return RelayOutcome(False, command_id, "Message broker unavailable", True)
+                if not via_connector:
+                    assert self.transport is not None  # a cloud-broker relay needs MQTT
+                    try:
+                        await self.transport.publish(
+                            topic,
+                            protocol.canonical_json(envelope.model_dump(mode="json")),
+                            qos=1,
+                        )
+                    except MqttUnavailable as exc:
+                        self._waiters.pop(command_id, None)
+                        command.status = CommandStatus.EXPIRED
+                        command.error = f"Broker unavailable: {exc}"[:500]
+                        await session.commit()
+                        return RelayOutcome(False, command_id, "Message broker unavailable", True)
 
         if third_party is not None:
             return await self._drive_third_party(third_party)
