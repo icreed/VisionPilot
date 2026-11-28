@@ -105,7 +105,7 @@ services:
     image: bluenviron/mediamtx:1
     restart: unless-stopped
     environment:
-      MTX_AUTHHTTPADDRESS: http://api:4000/api/media/auth?secret=${MEDIAMTX_HOOK_SECRET:-}
+      MTX_AUTHHTTPADDRESS: http://mediamtx:${MEDIAMTX_HOOK_SECRET:-}@api:4000/api/media/auth
       MTX_WEBRTCALLOWORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
     ports:
       - "8889:8889"

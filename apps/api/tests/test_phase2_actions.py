@@ -6,6 +6,7 @@ this proves our request building, flag gating and bookkeeping, not delivery to r
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -32,6 +33,7 @@ from app.models import (
     Trigger,
     TriggerAction,
     VoiceConsent,
+    VoiceQuotaCounter,
 )
 from app.services.action_runtime import ActionRuntimeService
 from app.services.flags import ensure_defaults
@@ -427,50 +429,6 @@ class TestVoiceRuntime:
             )
             await session.commit()
 
-    async def _delivery(self, session_factory, seeded: dict, sent_at: datetime) -> None:  # noqa: ANN001
-        async with session_factory() as session:
-            trigger = Trigger(
-                org_id=seeded["org_id"],
-                source_id=seeded["source_id"],
-                name="v",
-                preset_id="person_in_zone",
-                config={},
-            )
-            session.add(trigger)
-            await session.flush()
-            action = TriggerAction(
-                trigger_id=trigger.id,
-                type=ActionType.VOICE,
-                tier=ActionTier.NOTIFY,
-                config={"recipients": ["+2348012345678"]},
-                include_thumbnail=False,
-                escalate_after_seconds=None,
-            )
-            event = Event(
-                org_id=seeded["org_id"],
-                source_id=seeded["source_id"],
-                trigger_id=trigger.id,
-                status=EventStatus.CONFIRMED,
-                stage=PipelineStage.STAGE_2_SPECIALIST,
-                confidence=0.9,
-                summary="s",
-                captured_at=sent_at,
-                dedup_key=f"k-{sent_at.isoformat()}",
-            )
-            session.add_all([action, event])
-            await session.flush()
-            session.add(
-                ActionDelivery(
-                    event_id=event.id,
-                    trigger_action_id=action.id,
-                    target="+2348012345678",
-                    idempotency_key=f"ik-{sent_at.isoformat()}",
-                    status=DeliveryStatus.SENT,
-                    sent_at=sent_at,
-                )
-            )
-            await session.commit()
-
     async def test_consent_required_then_revoked(
         self, client: AsyncClient, seeded: dict, runtime, session_factory
     ) -> None:
@@ -490,21 +448,106 @@ class TestVoiceRuntime:
         self, client: AsyncClient, seeded: dict, runtime, session_factory
     ) -> None:
         await self._consent(session_factory, seeded["org_id"])
+        org, phone = seeded["org_id"], "+2348012345678"
+        day = datetime(2026, 9, 20, 12, 0, tzinfo=UTC)
+        # Three calls on different days use the monthly cap (3) without touching the hourly one.
+        for offset in range(3):
+            assert await runtime.voice_refusal(org, phone, day + timedelta(days=offset)) is None
+        refusal = await runtime.voice_refusal(org, phone, day + timedelta(days=4))
+        assert "Monthly" in (refusal or "")
+        # A new month starts clean. Two calls fill the hourly bucket (2), the third is refused.
+        october = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+        assert await runtime.voice_refusal(org, phone, october) is None
+        assert await runtime.voice_refusal(org, phone, october + timedelta(minutes=5)) is None
+        refusal = await runtime.voice_refusal(org, phone, october + timedelta(minutes=10))
+        assert "Hourly" in (refusal or "")
+        # The next hour has room again, and old hourly rows are pruned.
+        assert await runtime.voice_refusal(org, phone, october + timedelta(hours=1)) is None
+        async with session_factory() as session:
+            buckets = (
+                (
+                    await session.execute(
+                        sa.select(VoiceQuotaCounter.bucket).where(VoiceQuotaCounter.org_id == org)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert "h2026100112" not in buckets and "h2026100113" in buckets
+
+    async def test_refused_monthly_does_not_burn_an_hourly_slot(
+        self, client: AsyncClient, seeded: dict, runtime, session_factory
+    ) -> None:
+        await self._consent(session_factory, seeded["org_id"])
+        org, phone = seeded["org_id"], "+2348012345678"
+        day = datetime(2026, 9, 20, 12, 0, tzinfo=UTC)
+        for offset in range(3):
+            assert await runtime.voice_refusal(org, phone, day + timedelta(days=offset)) is None
+        late = day + timedelta(days=5)
+        for _ in range(4):
+            assert "Monthly" in (await runtime.voice_refusal(org, phone, late) or "")
+        async with session_factory() as session:
+            counted = (
+                await session.execute(
+                    sa.select(VoiceQuotaCounter.count).where(
+                        VoiceQuotaCounter.org_id == org, VoiceQuotaCounter.bucket == "h2026092512"
+                    )
+                )
+            ).scalar_one_or_none()
+        assert counted is None
+
+    async def test_concurrent_deliveries_cannot_exceed_caps(
+        self,
+        client: AsyncClient,
+        seeded: dict,
+        runtime,
+        tmp_path,
+        monkeypatch,  # noqa: ANN001
+    ) -> None:
+        """Real concurrent connections: a file database, because the shared in-memory test
+        connection would serialise every session onto one transaction."""
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+        from app import db as db_module
+        from app.models import Base, Organization
+
+        engine = create_async_engine(
+            f"sqlite+aiosqlite:///{tmp_path}/quota.db", connect_args={"timeout": 30}
+        )
+        factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        org = "org_concurrent"
         phone = "+2348012345678"
-        now = datetime(2026, 9, 23, 12, 0, tzinfo=UTC)
-        # Two earlier in the month, outside the hour: only the monthly count grows.
-        await self._delivery(session_factory, seeded, now - timedelta(days=3))
-        await self._delivery(session_factory, seeded, now - timedelta(days=2))
-        assert await runtime.voice_refusal(seeded["org_id"], phone, now) is None
-        await self._delivery(session_factory, seeded, now - timedelta(days=1))
-        assert "Monthly" in (await runtime.voice_refusal(seeded["org_id"], phone, now) or "")
-        # A new month starts clean.
-        next_month = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
-        assert await runtime.voice_refusal(seeded["org_id"], phone, next_month) is None
-        # Hourly: two calls in the last hour reach the bucket of 2.
-        await self._delivery(session_factory, seeded, next_month - timedelta(minutes=5))
-        await self._delivery(session_factory, seeded, next_month - timedelta(minutes=10))
-        assert "Hourly" in (await runtime.voice_refusal(seeded["org_id"], phone, next_month) or "")
+        async with factory() as session:
+            session.add(Organization(id=org, name="Race", slug="race"))
+            await session.flush()
+            session.add(VoiceConsent(org_id=org, phone=phone, holder_name="Ada", evidence="form"))
+            await session.commit()
+        monkeypatch.setattr(db_module, "get_session_factory", lambda: factory)
+        try:
+            now = datetime(2026, 9, 23, 12, 0, tzinfo=UTC)
+            results = await asyncio.gather(
+                *(runtime.voice_refusal(org, phone, now) for _ in range(12)),
+                return_exceptions=True,
+            )
+            errors = [r for r in results if isinstance(r, BaseException)]
+            assert not errors, errors
+            assert sum(1 for r in results if r is None) == 2  # hourly cap of 2
+            async with factory() as session:
+                rows = (
+                    await session.execute(
+                        sa.select(VoiceQuotaCounter.bucket, VoiceQuotaCounter.count).where(
+                            VoiceQuotaCounter.org_id == org
+                        )
+                    )
+                ).all()
+            assert {bucket: count for bucket, count in rows} == {
+                "h2026092312": 2,
+                "m202609": 2,
+            }
+        finally:
+            await engine.dispose()
 
 
 # ---------------------------------------------------------------- triggers and orchestrator

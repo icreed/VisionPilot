@@ -8,25 +8,24 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from visionpilot_core.actions.runtime import PushOutcome
 from visionpilot_core.crypto import decrypt_secret
 from visionpilot_core.devices.adapters import HttpRequest, HttpResponse, UnsafeTarget
-from visionpilot_core.enums import ActionType, DeliveryStatus
+from visionpilot_core.enums import DeliveryStatus
 from visionpilot_core.webpush import VapidKeys, WebPushError, build_push_request
 
 from ..config import get_settings
-from ..db import session_scope
+from ..db import rowcount, session_scope
 from ..models import (
-    ActionDelivery,
-    Event,
     Organization,
     PushSubscription,
-    TriggerAction,
     VoiceConsent,
+    VoiceQuotaCounter,
 )
 from .flags import EvalContext, FlagService
 
@@ -147,30 +146,55 @@ class ActionRuntimeService:
             if consent is None:
                 return "No active consent recorded for this number"
 
-            hourly = await _calls_since(session, org_id, now - timedelta(hours=1))
-            if hourly >= settings.VOICE_MAX_CALLS_PER_HOUR:
+            # Reserve a slot in each window with one conditional UPDATE each. Both commit or
+            # neither does, so a refused monthly cap does not burn an hourly slot.
+            utc = now.astimezone(UTC)
+            hour_bucket = f"h{utc:%Y%m%d%H}"
+            month_bucket = f"m{utc:%Y%m}"
+            if not await _reserve(session, org_id, hour_bucket, settings.VOICE_MAX_CALLS_PER_HOUR):
+                await session.rollback()
                 return "Hourly voice call limit reached"
-            month_start = now.astimezone(UTC).replace(
-                day=1, hour=0, minute=0, second=0, microsecond=0
-            )
-            if await _calls_since(session, org_id, month_start) >= settings.VOICE_MONTHLY_CAP:
+            if not await _reserve(session, org_id, month_bucket, settings.VOICE_MONTHLY_CAP):
+                await session.rollback()
                 return "Monthly voice call cap reached"
+            # Old hourly rows are never read again.
+            await session.execute(
+                sa.delete(VoiceQuotaCounter).where(
+                    VoiceQuotaCounter.org_id == org_id,
+                    VoiceQuotaCounter.bucket.like("h%"),
+                    VoiceQuotaCounter.bucket < hour_bucket,
+                )
+            )
+            await session.commit()
         return None
 
 
-async def _calls_since(session: AsyncSession, org_id: str, since: datetime) -> int:
-    return int(
-        (
-            await session.execute(
-                sa.select(sa.func.count(ActionDelivery.id))
-                .join(TriggerAction, TriggerAction.id == ActionDelivery.trigger_action_id)
-                .join(Event, Event.id == ActionDelivery.event_id)
-                .where(
-                    TriggerAction.type == ActionType.VOICE,
-                    Event.org_id == org_id,
-                    ActionDelivery.status.in_(SENT_STATES),
-                    ActionDelivery.sent_at >= since,
-                )
-            )
-        ).scalar_one()
+async def _reserve(session: AsyncSession, org_id: str, bucket: str, cap: int) -> bool:
+    """Take one slot below ``cap``. The UPDATE is atomic, so concurrent callers cannot overshoot."""
+    claim = (
+        sa.update(VoiceQuotaCounter)
+        .where(
+            VoiceQuotaCounter.org_id == org_id,
+            VoiceQuotaCounter.bucket == bucket,
+            VoiceQuotaCounter.count < cap,
+        )
+        .values(count=VoiceQuotaCounter.count + 1)
     )
+    if rowcount(await session.execute(claim)) == 1:
+        return True
+    existing = (
+        await session.execute(
+            sa.select(VoiceQuotaCounter.count).where(
+                VoiceQuotaCounter.org_id == org_id, VoiceQuotaCounter.bucket == bucket
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return False  # row exists and is at the cap
+    try:
+        async with session.begin_nested():
+            session.add(VoiceQuotaCounter(org_id=org_id, bucket=bucket, count=1))
+    except IntegrityError:
+        # Another delivery created the row first. Retry the conditional UPDATE once.
+        return rowcount(await session.execute(claim)) == 1
+    return True

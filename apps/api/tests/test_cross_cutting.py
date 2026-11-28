@@ -760,3 +760,60 @@ class TestNetguard:
             resolver=resolver,
         )
         assert target.port == 8080 and target.host_header == "hooks.example.com:8080"
+
+
+class TestTrustedProxiesDefaults:
+    """X-Forwarded-For must not be believed unless the peer is a configured proxy."""
+
+    @staticmethod
+    def _request(peer: str, forwarded: str | None):  # noqa: ANN205
+        from starlette.requests import Request
+
+        headers = [(b"x-forwarded-for", forwarded.encode())] if forwarded else []
+        scope = {"type": "http", "headers": headers, "client": (peer, 5000)}
+        return Request(scope)
+
+    def test_default_trusts_nobody(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app import config as config_module
+        from app.deps import client_ip
+
+        monkeypatch.delenv("TRUSTED_PROXIES", raising=False)
+        config_module.get_settings.cache_clear()
+        try:
+            assert config_module.get_settings().TRUSTED_PROXIES == []
+            assert client_ip(self._request("10.0.0.5", "1.2.3.4")) == "10.0.0.5"
+        finally:
+            config_module.get_settings.cache_clear()
+
+    def test_header_honoured_only_from_configured_proxy(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app import config as config_module
+        from app.deps import client_ip
+
+        monkeypatch.setenv("TRUSTED_PROXIES", '["10.0.0.0/8"]')
+        config_module.get_settings.cache_clear()
+        try:
+            assert client_ip(self._request("10.0.0.5", "1.2.3.4")) == "1.2.3.4"
+            # A client connecting directly cannot forge the header.
+            assert client_ip(self._request("198.51.100.9", "1.2.3.4")) == "198.51.100.9"
+            # Spoofed leftmost entries behind a trusted proxy are not trusted over the real hop.
+            assert client_ip(self._request("10.0.0.5", "9.9.9.9, 1.2.3.4")) == "1.2.3.4"
+        finally:
+            config_module.get_settings.cache_clear()
+
+    @pytest.mark.parametrize("value", ['["0.0.0.0/0"]', '["::/0"]', '["not-a-network"]'])
+    def test_trust_all_and_garbage_are_refused(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        from pydantic import ValidationError
+
+        from app import config as config_module
+
+        monkeypatch.setenv("TRUSTED_PROXIES", value)
+        config_module.get_settings.cache_clear()
+        try:
+            with pytest.raises(ValidationError):
+                config_module.get_settings()
+        finally:
+            config_module.get_settings.cache_clear()

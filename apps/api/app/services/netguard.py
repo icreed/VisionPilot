@@ -20,13 +20,24 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from visionpilot_core.netguard import is_blocked_ip
+
 DEFAULT_TIMEOUT_SECONDS = 5.0
 DEFAULT_MAX_BYTES = 1_000_000
 DEFAULT_SCHEMES = frozenset({"https"})
 
-_CGNAT = ipaddress.ip_network("100.64.0.0/10")
-
 Resolver = Callable[[str, int], Awaitable[list[str]]]
+
+
+__all__ = [
+    "DEFAULT_MAX_BYTES",
+    "DEFAULT_SCHEMES",
+    "DEFAULT_TIMEOUT_SECONDS",
+    "PinnedTarget",
+    "UnsafeUrl",
+    "is_blocked_ip",
+    "resolve_public_url",
+]
 
 
 class UnsafeUrl(ValueError):
@@ -45,27 +56,6 @@ class PinnedTarget:
     def host_header(self) -> str:
         default = 443 if self.scheme == "https" else 80
         return self.host if self.port == default else f"{self.host}:{self.port}"
-
-
-def is_blocked_ip(value: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(value)
-    except ValueError:
-        return True
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    if isinstance(ip, ipaddress.IPv6Address) and ip.sixtofour is not None:
-        if is_blocked_ip(str(ip.sixtofour)):
-            return True
-    return (
-        ip.is_loopback
-        or ip.is_private
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-        or (isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT)
-    )
 
 
 async def _system_resolver(host: str, port: int) -> list[str]:

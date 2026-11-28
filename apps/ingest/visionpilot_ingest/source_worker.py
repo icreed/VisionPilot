@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from datetime import UTC, datetime
 
@@ -31,7 +32,8 @@ from visionpilot_core import (
 )
 
 from .config import settings
-from .inputs import input_args
+from .egress_proxy import EgressProxy
+from .inputs import HTTP_KINDS, input_args
 from .motion import MotionGate
 from .ring_buffer import RingBuffer
 from .storage import Storage
@@ -45,6 +47,21 @@ JPEG_EOI = b"\xff\xd9"
 # Cap the reassembly buffer. Without this, a desynchronised stream would grow it
 # without bound and eventually exhaust memory across the whole fleet.
 MAX_BUFFER_BYTES = 12 * 1024 * 1024
+
+
+_egress_proxy: EgressProxy | None = None
+_egress_lock = asyncio.Lock()
+
+
+async def shared_egress_proxy() -> EgressProxy:
+    """One loopback proxy per ingest process, started on first use by an HTTP source."""
+    global _egress_proxy  # noqa: PLW0603
+    async with _egress_lock:
+        if _egress_proxy is None:
+            proxy = EgressProxy()
+            await proxy.start()
+            _egress_proxy = proxy
+        return _egress_proxy
 
 
 class SourceWorker:
@@ -155,7 +172,9 @@ class SourceWorker:
 
     # ---------------- capture ----------------
 
-    def _ffmpeg_args(self, bundle: TriggerBundle, sample_fps: float) -> list[str]:
+    def _ffmpeg_args(
+        self, bundle: TriggerBundle, sample_fps: float, egress_proxy: str | None = None
+    ) -> list[str]:
         scale = f"scale={settings.ANALYSIS_WIDTH}:-2"
         return [
             settings.FFMPEG_BINARY,
@@ -163,7 +182,12 @@ class SourceWorker:
             "-loglevel",
             "error",
             # Input options include a timeout so a dead camera cannot block the task forever.
-            *input_args(bundle.kind, bundle.stream_url, rtsp_transport=settings.RTSP_TRANSPORT),
+            *input_args(
+                bundle.kind,
+                bundle.stream_url,
+                rtsp_transport=settings.RTSP_TRANSPORT,
+                egress_proxy=egress_proxy,
+            ),
             # Output 1: ring buffer, stream-copied.
             "-map",
             "0:v",
@@ -204,7 +228,11 @@ class SourceWorker:
         assert bundle is not None
 
         sample_fps = await self._effective_fps(bundle)
-        args = self._ffmpeg_args(bundle, sample_fps)
+        proxy_url: str | None = None
+        if bundle.kind in HTTP_KINDS:
+            proxy = await shared_egress_proxy()
+            proxy_url = proxy.url
+        args = self._ffmpeg_args(bundle, sample_fps, proxy_url)
 
         log.info(
             "source %s starting capture at %.1f fps (%d trigger(s))",
@@ -213,10 +241,21 @@ class SourceWorker:
             len(bundle.triggers),
         )
 
+        env = None
+        if proxy_url is not None:
+            # Belt and braces: the option above is the contract, the environment covers
+            # nested protocol handlers that read it instead.
+            env = {
+                **os.environ,
+                "http_proxy": proxy_url,
+                "https_proxy": proxy_url,
+                "no_proxy": "",
+            }
         process = await asyncio.create_subprocess_exec(
             *args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=env,
         )
         self._process = process
         self._failures = 0

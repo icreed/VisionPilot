@@ -6,6 +6,7 @@ added is far worse than a refusal to start.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from functools import lru_cache
 from typing import Annotated, Literal
@@ -117,6 +118,9 @@ class Settings(BaseSettings):
     MEDIAMTX_API_PASSWORD: str = ""
     #: Shared secret MediaMTX appends to the auth hook URL. Empty disables the hook.
     MEDIAMTX_HOOK_SECRET: str = ""
+    #: The hook secret is read from the ``X-Hook-Secret`` header or HTTP Basic password. The
+    #: query string (``?secret=``) lands in access logs, so it is refused unless this is true.
+    MEDIAMTX_HOOK_ALLOW_QUERY_SECRET: bool = False
     PUBLISH_TOKEN_TTL_SECONDS: int = 60
     #: Follow-up WHIP requests (ICE trickle, teardown) may reuse a just-consumed token from the
     #: same address for this long.
@@ -158,6 +162,24 @@ class Settings(BaseSettings):
     def _media_secret_strength(cls, value: str) -> str:
         if value and len(value) < MEDIAMTX_SECRET_MIN_LENGTH:
             raise ValueError(f"must be empty or at least {MEDIAMTX_SECRET_MIN_LENGTH} characters")
+        return value
+
+    @field_validator("TRUSTED_PROXIES")
+    @classmethod
+    def _proxies_are_specific(cls, value: list[str]) -> list[str]:
+        """Trusting every address would let any client forge ``X-Forwarded-For``."""
+        for entry in value:
+            text = entry.strip()
+            if not text:
+                continue
+            try:
+                network = ipaddress.ip_network(text, strict=False)
+            except ValueError as exc:
+                raise ValueError(
+                    f"TRUSTED_PROXIES entry {text!r} is not an address or CIDR"
+                ) from exc
+            if network.prefixlen == 0:
+                raise ValueError("TRUSTED_PROXIES must not trust every address (0.0.0.0/0 or ::/0)")
         return value
 
     @field_validator("CREDENTIAL_ENCRYPTION_KEY")

@@ -15,3 +15,10 @@ Phase 3. Depends on the device gateway work in phase 1. Sources: ROADMAP.md phas
   - Accept: local bridge keeps local devices working during an outage and queues state only, never commands.
 - [ ] **P3-05** Edge inference on the connector. Source: FEATURES.md, Edge inference.
   - Accept: small local detector (motion and person) uploads only relevant frames, keeps working during short outages, upload volume reduction measured.
+
+## Review follow-up (camera sources review)
+
+- [x] MJPEG/HLS egress: loopback egress proxy in ingest checks every connection (redirects, segments, pinned IP); deploy egress policy documented in SECURITY.md. Not run against ffmpeg.
+- [x] MediaMTX hook secret moved to header or Basic auth, query form off by default. Not run against MediaMTX.
+- [x] `TRUSTED_PROXIES` safe by default, trust-all refused, tests with and without trusted proxies.
+- [x] Voice caps atomic (see 02).

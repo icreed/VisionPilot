@@ -6,6 +6,7 @@ The hook is called by MediaMTX, not by a user, and is protected by a shared secr
 
 from __future__ import annotations
 
+import base64
 import logging
 from typing import Annotated
 
@@ -197,6 +198,29 @@ class MediaAuthRequest(BaseModel):
     protocol: str = ""
 
 
+def hook_secret_from_request(request: Request, query_secret: str, *, allow_query: bool) -> str:
+    """The hook secret, preferring places that proxies and access logs do not record.
+
+    ``X-Hook-Secret`` header first, then the password of HTTP Basic auth (what an HTTP client
+    sends for ``http://user:secret@host/...``), then the query string only when explicitly
+    allowed.
+    """
+    header = request.headers.get("x-hook-secret")
+    if header:
+        return header[:200]
+    authorization = request.headers.get("authorization", "")
+    scheme, _, value = authorization.partition(" ")
+    if scheme.lower() == "basic" and value:
+        try:
+            decoded = base64.b64decode(value.strip(), validate=True).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            decoded = ""
+        _, sep, password = decoded.partition(":")
+        if sep:
+            return password[:200]
+    return query_secret if allow_query else ""
+
+
 @media_router.post("/auth", include_in_schema=False)
 async def media_auth(
     body: MediaAuthRequest,
@@ -207,7 +231,10 @@ async def media_auth(
 ) -> Response:
     """200 allows the request, 401 refuses it. The reason is never given to the caller."""
     settings = get_settings()
-    if not cams.secrets_equal(secret, settings.MEDIAMTX_HOOK_SECRET):
+    presented = hook_secret_from_request(
+        request, secret, allow_query=settings.MEDIAMTX_HOOK_ALLOW_QUERY_SECRET
+    )
+    if not cams.secrets_equal(presented, settings.MEDIAMTX_HOOK_SECRET):
         # Not MediaMTX. Throttle guessing per source address, and do not reveal the route.
         decision = await request.app.state.rate_limiter.check(
             f"mediaauth-secret:{ip or 'unknown'}", *HOOK_SECRET_LIMIT, fail_closed=False

@@ -6,6 +6,7 @@ MediaMTX is documented to send, and ONVIF replies are canned XML.
 
 from __future__ import annotations
 
+import base64
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -67,7 +68,7 @@ async def _create_browser(client: AsyncClient, headers: dict) -> str:
 
 
 def _hook(client: AsyncClient, **body):  # noqa: ANN202
-    return client.post(f"/api/media/auth?secret={HOOK_SECRET}", json=body)
+    return client.post("/api/media/auth", headers={"X-Hook-Secret": HOOK_SECRET}, json=body)
 
 
 class TestCreateGating:
@@ -308,6 +309,50 @@ class TestPublishToken:
             f"/api/sources/{seeded['source_id']}/publish-token", headers=headers
         )
         assert response.status_code == 404
+
+
+class TestHookSecretTransport:
+    """The secret must be accepted from places that access logs do not record."""
+
+    async def test_header_and_basic_auth_are_accepted(self, client) -> None:  # noqa: ANN001
+        body = {"action": "read", "user": "nobody", "password": "x", "protocol": "rtsp"}
+        by_header = await client.post(
+            "/api/media/auth", headers={"X-Hook-Secret": HOOK_SECRET}, json=body
+        )
+        token = base64.b64encode(f"mediamtx:{HOOK_SECRET}".encode()).decode()
+        by_basic = await client.post(
+            "/api/media/auth", headers={"Authorization": f"Basic {token}"}, json=body
+        )
+        assert by_header.status_code == 401
+        assert by_basic.status_code == 401
+
+    async def test_query_secret_is_refused_by_default(self, client) -> None:  # noqa: ANN001
+        body = {"action": "read", "user": "nobody", "password": "x", "protocol": "rtsp"}
+        response = await client.post(f"/api/media/auth?secret={HOOK_SECRET}", json=body)
+        assert response.status_code == 404
+
+    async def test_query_secret_works_only_when_enabled(
+        self,
+        client,
+        monkeypatch,  # noqa: ANN001
+    ) -> None:
+        monkeypatch.setenv("MEDIAMTX_HOOK_ALLOW_QUERY_SECRET", "true")
+        config_module.get_settings.cache_clear()
+        body = {"action": "read", "user": "nobody", "password": "x", "protocol": "rtsp"}
+        response = await client.post(f"/api/media/auth?secret={HOOK_SECRET}", json=body)
+        assert response.status_code == 401
+
+    async def test_malformed_basic_auth_is_404(self, client) -> None:  # noqa: ANN001
+        response = await client.post(
+            "/api/media/auth", headers={"Authorization": "Basic !!!"}, json={"action": "read"}
+        )
+        assert response.status_code == 404
+
+    def test_access_log_line_is_redacted(self) -> None:
+        from app.logging_filters import redact
+
+        line = f'POST /api/media/auth?secret={HOOK_SECRET} HTTP/1.1" 200'
+        assert HOOK_SECRET not in redact(line)
 
 
 class TestMediaHook:

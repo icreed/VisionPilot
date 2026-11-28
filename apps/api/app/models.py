@@ -989,3 +989,20 @@ class VoiceConsent(Base, TimestampMixin):
     )
     revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     revoked_by_id: Mapped[str | None] = mapped_column(sa.String(32))
+
+
+class VoiceQuotaCounter(Base):
+    """Calls reserved per organisation and window, so the caps hold under concurrency.
+
+    ``bucket`` is ``h<YYYYMMDDHH>`` (UTC hour) or ``m<YYYYMM>`` (UTC month). A call reserves a
+    slot with one conditional UPDATE that only succeeds below the cap, so concurrent deliveries
+    cannot both pass.
+    """
+
+    __tablename__ = "voice_quota_counters"
+
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    bucket: Mapped[str] = mapped_column(sa.String(16), primary_key=True)
+    count: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)

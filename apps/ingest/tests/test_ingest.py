@@ -189,7 +189,7 @@ class TestInputArgs:
     def _args(kind: str, url: str) -> list[str]:
         from visionpilot_ingest.inputs import input_args
 
-        return input_args(kind, url, rtsp_transport="tcp")
+        return input_args(kind, url, rtsp_transport="tcp", egress_proxy="http://127.0.0.1:9")
 
     @pytest.mark.parametrize("kind", ["RTSP_DIRECT", "CONNECTOR", "EDGE_AGENT", "BROWSER_CAMERA"])
     def test_rtsp_kinds_keep_transport_and_timeout(self, kind: str) -> None:
@@ -230,3 +230,25 @@ class TestInputArgs:
             }
         )
         assert bundle.kind == "RTSP_DIRECT"
+
+
+class TestHttpInputsRequireProxy:
+    def test_http_kinds_fail_closed_without_the_egress_proxy(self) -> None:
+        from visionpilot_ingest.inputs import input_args
+
+        for kind in ("HTTP_MJPEG", "HLS"):
+            with pytest.raises(ValueError):
+                input_args(kind, "http://cam.example.com/x", rtsp_transport="tcp")
+
+    @pytest.mark.parametrize("kind", ["HTTP_MJPEG", "HLS"])
+    def test_proxy_option_precedes_input(self, kind: str) -> None:
+        from visionpilot_ingest.inputs import input_args
+
+        args = input_args(
+            kind,
+            "http://cam.example.com/x",
+            rtsp_transport="tcp",
+            egress_proxy="http://127.0.0.1:9",
+        )
+        assert args[args.index("-http_proxy") + 1] == "http://127.0.0.1:9"
+        assert args.index("-http_proxy") < args.index("-i")

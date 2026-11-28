@@ -28,7 +28,8 @@ Target: 500k registered users, 300k active users. "Active" here means at least o
 - **MQTT connections.** 150k persistent connections plus connectors. One tuned Mosquitto instance is single-threaded and is realistically good for tens of thousands of connections, so the 150k target needs the EMQX path below.
 - **Web and Socket.IO.** 30k concurrent connections. Each API or Socket.IO node handles about 5k to 10k, so 6 to 8 nodes with headroom, behind a load balancer with sticky sessions or a Redis adapter.
 - **Object storage.** 1.2M events x 3 frames x 100 KB = 360 GB/day promoted. With 14 day default retention that is about 5 TB steady state. Video clips are extra and plan limited.
-- **Notifications.** If 1.2M events/day trigger on average 1.5 messages, 1.8M/day, 21/s average. SMS and voice are cost-gated.
+- **Notifications.** If 1.2M events/day trigger on average 1.5 messages, 1.8M/day, 21/s average. SMS and voice are cost-gated. Voice caps use one counter row per org and window, claimed with a conditional UPDATE, so cost is one indexed write per call and old hourly rows are pruned on the way.
+- **Ingest egress.** The egress proxy runs once per ingest process and serves HTTP_MJPEG and HLS sources only (512 concurrent connections, 60 s idle timeout). It relays bytes without parsing them, so it adds no decode cost, but it does add one hop for those sources.
 
 ## Pagination
 
