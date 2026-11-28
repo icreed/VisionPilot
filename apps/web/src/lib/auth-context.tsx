@@ -16,7 +16,7 @@ interface AuthState {
   user: AuthUser | null;
   /** True until the initial session check resolves. */
   loading: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string, stepUpToken?: string) => Promise<void>;
   logout: () => Promise<void>;
   isPlatformAdmin: boolean;
   canManage: boolean;
@@ -56,12 +56,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(
-    async (email: string, password: string) => {
+    async (email: string, password: string, stepUpToken?: string) => {
       const result = await api.post<{
         accessToken: string;
         refreshToken: string;
         user: AuthUser;
-      }>('/auth/login', { email, password });
+      }>('/auth/login', { email, password, stepUpToken });
 
       tokens.set(result.accessToken, result.refreshToken);
       setUser(result.user);

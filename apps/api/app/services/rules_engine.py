@@ -61,6 +61,13 @@ SENSOR_HISTORY_DAYS = 90
 FIRING_HISTORY_DAYS = 90
 WORKER_BATCH_ORGS = 200
 PRUNE_BATCH = 1000
+#: Batches removed per table per prune run, so retention can catch up after a busy period.
+PRUNE_MAX_BATCHES = 20
+#: A sensor that changes again within this many seconds still updates its state, but writes no
+#: extra history row, so a flapping contact cannot grow the history table without bound.
+SENSOR_HISTORY_MIN_GAP_SECONDS = 5
+#: Name and lifetime of the cross-replica lease the evaluator takes each tick.
+WORKER_LEASE_TTL_SECONDS = 20
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -268,14 +275,21 @@ async def ingest_sensor_readings(
             first = False
         sensor.last_seen_at = now
         if first or sensor.active != reading.active:
+            previous_change = _aware(sensor.last_changed_at)
+            record_history = (
+                first
+                or previous_change is None
+                or (now - previous_change).total_seconds() >= SENSOR_HISTORY_MIN_GAP_SECONDS
+            )
             sensor.active = reading.active
             sensor.last_changed_at = now
             if reading.active:
                 sensor.last_active_at = now
             await session.flush()
-            session.add(
-                SensorHistory(sensor_id=sensor.id, org_id=org_id, active=reading.active, at=now)
-            )
+            if record_history:
+                session.add(
+                    SensorHistory(sensor_id=sensor.id, org_id=org_id, active=reading.active, at=now)
+                )
             changes += 1
             if reading.active and sensor.arming_mode_on_active is not None:
                 await set_arming(
@@ -383,9 +397,10 @@ async def gate_event(
         return GateResult(True)
     compiled = [(r, compile_rule(r)) for r in rules]
     usable = [(r, c) for r, c in compiled if c is not None]
-    if not usable:
-        # Every attached rule is broken. Failing closed would silence alerts for a typo, so the
-        # event passes and the warning above is the signal.
+    if len(usable) < len(compiled):
+        # An attached rule is broken (for example after a vocabulary change). The rule set
+        # cannot be judged as intended, and suppressing events on a partial set could silence a
+        # real alert, so the event passes and the warning from compile_rule is the signal.
         return GateResult(True)
     facts = await load_facts(session, org_id, [c for _, c in usable], now=now, tz=tz)
     facts.camera_name = camera_name
@@ -409,14 +424,25 @@ async def gate_event(
 class RulesWorker:
     """Periodic evaluator: arming schedules, standalone rules, history pruning."""
 
-    def __init__(self, flags: FlagService, realtime=None) -> None:  # noqa: ANN001
+    def __init__(self, flags: FlagService, realtime=None, lease=None) -> None:  # noqa: ANN001
         self.flags = flags
         self.realtime = realtime
+        #: Optional ``async (name, ttl_seconds) -> bool``. With several API replicas it makes
+        #: exactly one of them evaluate per tick, so firings are not duplicated.
+        self.lease = lease
         self._running = False
 
     async def tick(self, now: datetime | None = None) -> dict[str, int]:
         if self._running:
             return {}
+        if self.lease is not None:
+            try:
+                if not await self.lease("rules-evaluator", WORKER_LEASE_TTL_SECONDS):
+                    return {}
+            except Exception as exc:  # noqa: BLE001
+                # Cannot tell whether another replica holds it. Skip rather than risk a double run.
+                log.error("rules evaluator lease unavailable: %s", exc)
+                return {}
         self._running = True
         try:
             return await self._tick(now or datetime.now(UTC))
@@ -493,6 +519,10 @@ class RulesWorker:
             result = rule_applies(expr, facts, modes=list(rule.modes or []), schedule=rule.schedule)
             last = _aware(rule.last_fired_at)
             cooled = last is None or (now - last).total_seconds() >= rule.cooldown_seconds
+            if result and not rule.last_result and not cooled:
+                # Still cooling down: keep the edge pending so the rule fires as soon as the
+                # cooldown ends if the condition still holds, instead of missing the event.
+                continue
             if result and not rule.last_result and cooled:
                 session.add(
                     RuleFiring(
@@ -529,18 +559,22 @@ class RulesWorker:
                 (SensorHistory, SensorHistory.at, SENSOR_HISTORY_DAYS),
                 (RuleFiring, RuleFiring.fired_at, FIRING_HISTORY_DAYS),
             ):
-                ids = (
-                    (
-                        await session.execute(
-                            sa.select(model.id)
-                            .where(col < now - timedelta(days=days))
-                            .limit(PRUNE_BATCH)
+                for _ in range(PRUNE_MAX_BATCHES):
+                    ids = (
+                        (
+                            await session.execute(
+                                sa.select(model.id)
+                                .where(col < now - timedelta(days=days))
+                                .limit(PRUNE_BATCH)
+                            )
                         )
+                        .scalars()
+                        .all()
                     )
-                    .scalars()
-                    .all()
-                )
-                if ids:
+                    if not ids:
+                        break
                     result = await session.execute(sa.delete(model).where(model.id.in_(ids)))
                     removed += rowcount(result)
+                    if len(ids) < PRUNE_BATCH:
+                        break
         return removed

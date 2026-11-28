@@ -320,7 +320,7 @@ function RuleEditor({
           </div>
         </Field>
 
-        <Field label="Attach to trigger" hint="Leave empty for a standalone rule.">
+        <Field label="Attach to trigger" hint="Leave empty for a standalone rule. Standalone rules only record a firing and a live message for now; they do not send alerts or run actions.">
           <Select value={draft.triggerId} onChange={(e) => set({ triggerId: e.target.value })}>
             <option value="">Standalone</option>
             {triggers.map((t) => (

@@ -25,6 +25,8 @@ export class ApiError extends Error {
     message: string,
     /** Field-keyed messages from the API's Zod pipe, for inline form errors. */
     readonly fieldErrors?: { field: string; message: string }[],
+    /** Machine-readable code from the API (`detail.code`), for example `step_up_required`. */
+    readonly code?: string,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -133,12 +135,18 @@ export async function apiFetch<T>(
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     let fieldErrors: { field: string; message: string }[] | undefined;
+    let code: string | undefined;
 
     try {
       const payload = (await response.json()) as {
         message?: string | string[];
         errors?: { field: string; message: string }[];
+        detail?: { code?: string; message?: string } | string;
       };
+      if (payload.detail && typeof payload.detail === 'object') {
+        code = payload.detail.code;
+        if (payload.detail.message && !payload.message) message = payload.detail.message;
+      }
       if (Array.isArray(payload.message)) message = payload.message.join(', ');
       else if (payload.message) message = payload.message;
       fieldErrors = payload.errors;
@@ -146,7 +154,7 @@ export async function apiFetch<T>(
       // Non-JSON error body; the status-based message stands.
     }
 
-    throw new ApiError(response.status, message, fieldErrors);
+    throw new ApiError(response.status, message, fieldErrors, code);
   }
 
   if (response.status === 204) return undefined as T;

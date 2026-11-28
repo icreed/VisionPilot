@@ -210,7 +210,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             id="device-auto-off",
             max_instances=1,
         )
-        rules_worker = RulesWorker(app.state.flags, realtime)
+
+        async def rules_lease(name: str, ttl: int) -> bool:
+            return bool(await bus.client.set(f"vp:lease:{name}", 1, nx=True, ex=ttl))
+
+        rules_worker = RulesWorker(app.state.flags, realtime, lease=rules_lease)
         scheduler.add_job(
             rules_worker.tick,
             IntervalTrigger(seconds=15),

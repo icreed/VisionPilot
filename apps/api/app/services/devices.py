@@ -732,7 +732,14 @@ class DeviceService:
 
     # ---------------------------------------------------------- inbound
 
-    async def handle_message(self, topic: str, payload: bytes) -> None:
+    async def handle_message(
+        self, topic: str, payload: bytes, *, received_at: datetime | None = None
+    ) -> None:
+        """Handle a device message. ``received_at`` is the connector-attested receive time.
+
+        A queued report relayed after an outage is judged against when the connector heard it,
+        not when it reached the cloud. The device signature and the replay guard still apply.
+        """
         parsed = topics.parse_topic(topic)
         if parsed is None:
             return
@@ -757,7 +764,7 @@ class DeviceService:
                 if parsed.leaf == topics.ACK:
                     ack = protocol.parse_report(protocol.AckMessage, payload)
                     if ack is None or protocol.verify_report(
-                        key, ack, expected_device_id=device.id
+                        key, ack, expected_device_id=device.id, now=received_at
                     ):
                         log.warning("rejected ack for %s", device.id)
                         return
@@ -765,12 +772,14 @@ class DeviceService:
                 else:
                     report = protocol.parse_report(protocol.StateReport, payload)
                     if report is None or protocol.verify_report(
-                        key, report, expected_device_id=device.id
+                        key, report, expected_device_id=device.id, now=received_at
                     ):
                         log.warning("rejected %s report for %s", parsed.leaf, device.id)
                         return
                     if not await self._accept_report(session, device, report):
-                        log.warning("dropped replayed %s report for %s", parsed.leaf, device.id)
+                        log.warning(
+                            "dropped replayed %s report for %s", parsed.leaf, parsed.device_id
+                        )
                         return
                     await self._apply_report(session, device, report)
         except Exception as exc:  # noqa: BLE001

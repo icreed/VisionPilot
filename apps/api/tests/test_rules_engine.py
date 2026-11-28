@@ -46,6 +46,12 @@ async def rules_on(env, session_factory):  # noqa: ANN001, ANN201
     return env
 
 
+@pytest.fixture(autouse=True)
+def _no_history_debounce(monkeypatch):  # noqa: ANN001, ANN202
+    # Tests send several changes within one second; the debounce has its own test.
+    monkeypatch.setattr(rules_engine, "SENSOR_HISTORY_MIN_GAP_SECONDS", 0)
+
+
 async def _audit(session_factory, action: str) -> list[AuditLog]:  # noqa: ANN001
     async with session_factory() as session:
         return list(
@@ -443,6 +449,22 @@ class TestSensorInputs:
         ).json()["items"]
         assert [h["active"] for h in history] == [False, True, False]
 
+    async def test_flapping_sensor_keeps_state_but_not_every_history_row(
+        self, rules_on, seeded: dict, auth, monkeypatch
+    ) -> None:  # noqa: ANN001
+        monkeypatch.setattr(rules_engine, "SENSOR_HISTORY_MIN_GAP_SECONDS", 60)
+        env = rules_on
+        owner = await auth(seeded["owner_email"])
+        _, sim = await _sensor_device(env, owner, seeded)
+        for active in (False, True, False, True, False):
+            await sim.heartbeat(sensors=[_sensor("Hall door", active)])
+        door = (await env.client.get("/api/sensors", headers=owner)).json()["items"][0]
+        assert door["active"] is False
+        history = (
+            await env.client.get(f"/api/sensors/{door['id']}/history", headers=owner)
+        ).json()["items"]
+        assert len(history) == 1
+
     async def test_history_is_keyset_paginated(self, rules_on, seeded: dict, auth) -> None:
         env = rules_on
         owner = await auth(seeded["owner_email"])
@@ -563,6 +585,28 @@ class TestSensorInputs:
             await session.commit()
         worker = rules_engine.RulesWorker(env.client._app.state.flags)  # noqa: SLF001
         assert await worker.prune() == 1
+
+    async def test_prune_keeps_going_past_one_batch(
+        self,
+        rules_on,
+        seeded: dict,
+        auth,
+        session_factory,
+        monkeypatch,  # noqa: ANN001
+    ) -> None:
+        monkeypatch.setattr(rules_engine, "PRUNE_BATCH", 2)
+        env = rules_on
+        owner = await auth(seeded["owner_email"])
+        _, sim = await _sensor_device(env, owner, seeded)
+        for i in range(5):
+            await sim.heartbeat(sensors=[_sensor("Door", i % 2 == 0)])
+        async with session_factory() as session:
+            await session.execute(
+                sa.update(SensorHistory).values(at=datetime.now(UTC) - timedelta(days=200))
+            )
+            await session.commit()
+        worker = rules_engine.RulesWorker(env.client._app.state.flags)  # noqa: SLF001
+        assert await worker.prune() == 5
 
 
 # ------------------------------------------------------------------ P4-05 fusion
@@ -695,6 +739,60 @@ class TestFusion:
         await env.client.put("/api/arming", headers=owner, json={"mode": "AWAY"})
         assert (await worker.tick(now + timedelta(seconds=700)))["firings"] == 1
 
+    async def test_condition_that_turns_true_during_cooldown_fires_when_it_ends(
+        self,
+        rules_on,
+        seeded: dict,
+        auth,
+        session_factory,  # noqa: ANN001
+    ) -> None:
+        env = rules_on
+        owner = await auth(seeded["owner_email"])
+        await env.client.post(
+            "/api/rules",
+            headers=owner,
+            json={"name": "late", "expression": 'arming.mode == "away"', "cooldownSeconds": 600},
+        )
+        worker = rules_engine.RulesWorker(env.client._app.state.flags)  # noqa: SLF001
+        now = datetime.now(UTC)
+        await env.client.put("/api/arming", headers=owner, json={"mode": "AWAY"})
+        assert (await worker.tick(now))["firings"] == 1
+        await env.client.put("/api/arming", headers=owner, json={"mode": "HOME"})
+        await worker.tick(now + timedelta(seconds=20))
+        await env.client.put("/api/arming", headers=owner, json={"mode": "AWAY"})
+        assert (await worker.tick(now + timedelta(seconds=40)))["firings"] == 0
+        # Still true once the cooldown has passed: the pending edge fires, once.
+        assert (await worker.tick(now + timedelta(seconds=700)))["firings"] == 1
+        assert (await worker.tick(now + timedelta(seconds=720)))["firings"] == 0
+
+    async def test_only_one_replica_evaluates_per_tick(
+        self,
+        rules_on,
+        seeded: dict,
+        auth,
+    ) -> None:
+        env = rules_on
+        owner = await auth(seeded["owner_email"])
+        await env.client.post("/api/rules", headers=owner, json={"name": "r", "expression": "true"})
+        held: set[str] = set()
+
+        async def lease(name: str, ttl: int) -> bool:
+            if name in held:
+                return False
+            held.add(name)
+            return True
+
+        flags = env.client._app.state.flags  # noqa: SLF001
+        first = rules_engine.RulesWorker(flags, lease=lease)
+        second = rules_engine.RulesWorker(flags, lease=lease)
+        assert (await first.tick())["firings"] == 1
+        assert await second.tick() == {}
+
+        async def broken(name: str, ttl: int) -> bool:
+            raise ConnectionError
+
+        assert await rules_engine.RulesWorker(flags, lease=broken).tick() == {}
+
     async def test_firings_list_is_keyset_paginated(
         self,
         rules_on,
@@ -815,6 +913,37 @@ class TestTriggerGate:
         assert (
             await self._gate(session_factory, flags, seeded, trigger_id, zones=["Garage"])
         ).allowed
+
+    async def test_one_broken_rule_makes_the_whole_set_pass_through(
+        self,
+        rules_on,
+        seeded: dict,
+        session_factory,  # noqa: ANN001
+    ) -> None:
+        env = rules_on
+        trigger_id = await _trigger(session_factory, seeded)
+        async with session_factory() as session:
+            session.add_all(
+                [
+                    Rule(
+                        org_id=seeded["org_id"],
+                        trigger_id=trigger_id,
+                        name="strict",
+                        expression="false",
+                        modes=["HOME", "AWAY", "NIGHT"],
+                    ),
+                    Rule(
+                        org_id=seeded["org_id"],
+                        trigger_id=trigger_id,
+                        name="broken",
+                        expression="__import__('os')",
+                        modes=["HOME"],
+                    ),
+                ]
+            )
+            await session.commit()
+        flags = env.client._app.state.flags  # noqa: SLF001
+        assert (await self._gate(session_factory, flags, seeded, trigger_id)).allowed
 
     async def test_broken_stored_rule_does_not_silence_the_trigger(
         self,

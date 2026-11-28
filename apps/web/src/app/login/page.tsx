@@ -1,9 +1,60 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import { ApiError } from '@/lib/api';
 import { Alert, Button, Card, Field, Input } from '@/components/ui';
+
+const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? '';
+const TURNSTILE_SRC =
+  'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+
+interface TurnstileApi {
+  render: (
+    el: HTMLElement,
+    options: { sitekey: string; callback: (token: string) => void },
+  ) => string;
+  remove: (id: string) => void;
+}
+
+/** Cloudflare Turnstile widget. Loads the provider script only when a challenge is needed. */
+function StepUpChallenge({ onToken }: { onToken: (token: string) => void }) {
+  const host = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let widgetId: string | null = null;
+    const mount = () => {
+      const turnstile = (window as unknown as { turnstile?: TurnstileApi })
+        .turnstile;
+      if (!turnstile || !host.current || widgetId) return;
+      widgetId = turnstile.render(host.current, {
+        sitekey: TURNSTILE_SITE_KEY,
+        callback: onToken,
+      });
+    };
+    const existing = document.querySelector<HTMLScriptElement>(
+      `script[src="${TURNSTILE_SRC}"]`,
+    );
+    if (existing) {
+      if ((window as unknown as { turnstile?: TurnstileApi }).turnstile) mount();
+      else existing.addEventListener('load', mount);
+    } else {
+      const script = document.createElement('script');
+      script.src = TURNSTILE_SRC;
+      script.async = true;
+      script.addEventListener('load', mount);
+      document.head.appendChild(script);
+    }
+    return () => {
+      const turnstile = (window as unknown as { turnstile?: TurnstileApi })
+        .turnstile;
+      if (turnstile && widgetId) turnstile.remove(widgetId);
+    };
+  }, [onToken]);
+
+  return <div ref={host} />;
+}
 
 export default function LoginPage() {
   const { login, user, loading } = useAuth();
@@ -12,6 +63,8 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [stepUp, setStepUp] = useState(false);
+  const [stepUpToken, setStepUpToken] = useState('');
 
   useEffect(() => {
     if (!loading && user) router.replace('/dashboard');
@@ -22,8 +75,19 @@ export default function LoginPage() {
     setBusy(true);
     setError(null);
     try {
-      await login(email, password);
+      await login(email, password, stepUpToken || undefined);
     } catch (exception) {
+      if (exception instanceof ApiError && exception.code === 'step_up_required') {
+        // Too many failures against this account: ask for a challenge instead of locking it.
+        setStepUp(true);
+        setStepUpToken('');
+        setError(
+          TURNSTILE_SITE_KEY
+            ? 'Complete the verification below, then sign in again.'
+            : 'Extra verification is required but is not set up in this app. Contact your administrator.',
+        );
+        return;
+      }
       // Surface the API's message verbatim: it is deliberately generic ("Invalid email
       // or password") so it cannot be used to enumerate accounts.
       setError(
@@ -69,6 +133,10 @@ export default function LoginPage() {
                 onChange={(event) => setPassword(event.target.value)}
               />
             </Field>
+
+            {stepUp && TURNSTILE_SITE_KEY && (
+              <StepUpChallenge onToken={setStepUpToken} />
+            )}
 
             <Button type="submit" loading={busy} className="w-full">
               Sign in

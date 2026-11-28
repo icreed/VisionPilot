@@ -716,6 +716,32 @@ class TestHardening:
         )
         assert over.status_code == 429
 
+    async def test_login_fails_closed_when_the_limiter_backend_is_down(
+        self, client: AsyncClient, seeded
+    ) -> None:  # noqa: ANN001
+        # Deliberate: failing open would leave credential stuffing unthrottled during an outage.
+        class Broken:
+            async def count(self, key: str, window: float):  # noqa: ANN202
+                raise ConnectionError
+
+            async def hit(self, key: str, limit: int, window: float):  # noqa: ANN202
+                raise ConnectionError
+
+            async def add(self, key: str, ttl: float) -> None:
+                raise ConnectionError
+
+        app = client._app  # type: ignore[attr-defined]
+        original = app.state.rate_limiter.backend
+        app.state.rate_limiter.backend = Broken()
+        try:
+            response = await client.post(
+                "/api/auth/login",
+                json={"email": seeded["owner_email"], "password": seeded["password"]},
+            )
+            assert response.status_code == 429
+        finally:
+            app.state.rate_limiter.backend = original
+
     async def test_step_up_is_required_after_distributed_failures(
         self, client: AsyncClient, seeded
     ) -> None:  # noqa: ANN001

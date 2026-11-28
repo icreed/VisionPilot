@@ -32,6 +32,14 @@ class FakeBus:
         self.published: list[tuple[str, object]] = []
         self.seen: set[str] = set()
         self.client = self
+        self.counters: dict[str, int] = {}
+
+    async def incr(self, key: str) -> int:
+        self.counters[key] = self.counters.get(key, 0) + 1
+        return self.counters[key]
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        return True
 
     async def set(self, key: str, value: object, nx: bool = False, ex: int | None = None):  # noqa: ANN201
         if nx and key in self.seen:
@@ -329,6 +337,62 @@ class TestStateUpload:
             ).scalar_one()
             assert device.last_state_on is not True
 
+    async def test_report_queued_through_a_long_outage_is_accepted_via_attested_time(
+        self, env, session_factory
+    ) -> None:  # noqa: ANN001
+        device_id, key = await _bound_device(env, session_factory)
+        heard = datetime.now(UTC) - timedelta(minutes=30)
+        async with session_factory() as session:
+            await session.execute(
+                sa.update(Device).where(Device.id == device_id).values(last_report_ts=None)
+            )
+            await session.commit()
+        report = protocol.build_state_report(key, device_id=device_id, relay_on=True, now=heard)
+        topic = topics.topic(env["org"], device_id, topics.STATE)
+
+        def batch(received_at: int, payload: str, offset: int = 0) -> dict:
+            signed = proto.sign_request(
+                env["key"],
+                proto.StateBatch(
+                    connector_id=env["cid"],
+                    ts=protocol.epoch() + offset,
+                    items=[
+                        proto.StateUpload(topic=topic, payload=payload, received_at=received_at)
+                    ],
+                ),
+            )
+            return signed.model_dump(mode="json")
+
+        async def relay_on() -> bool | None:
+            async with session_factory() as session:
+                return (
+                    await session.execute(
+                        sa.select(Device.last_state_on).where(Device.id == device_id)
+                    )
+                ).scalar_one()
+
+        # Claiming a receive time of "now" does not make a 30 minute old report fresh.
+        stale = await env["client"].post(
+            "/api/connectors/state", json=batch(protocol.epoch(), report.model_dump_json())
+        )
+        assert stale.status_code == 200
+        assert await relay_on() is not True
+        # The honest receive time (30 minutes ago) is within the cap and the report is applied.
+        ok = await env["client"].post(
+            "/api/connectors/state",
+            json=batch(int(heard.timestamp()), report.model_dump_json(), 2),
+        )
+        assert ok.status_code == 200
+        assert await relay_on() is True
+
+    async def test_attested_time_older_than_the_cap_is_ignored(self, env) -> None:  # noqa: ANN001
+        from app.routers.connectors import MAX_QUEUED_STATE_AGE, _attested_time
+
+        now = datetime.now(UTC)
+        assert _attested_time(int(now.timestamp()) - 600, now) is not None
+        assert _attested_time(int(now.timestamp()) - MAX_QUEUED_STATE_AGE - 5, now) is None
+        assert _attested_time(int(now.timestamp()) + 3600, now) is None
+
     async def test_unsigned_batch_is_rejected(self, env) -> None:  # noqa: ANN001
         body = proto.StateBatch(connector_id=env["cid"], ts=protocol.epoch(), items=[]).model_dump(
             mode="json"
@@ -398,6 +462,38 @@ class TestFrameUpload:
         assert stream == "vp:candidates"
         assert (message.frame_width, message.frame_height) == (64, 48)  # type: ignore[attr-defined]
         assert message.org_id == env["org"]  # type: ignore[attr-defined]
+
+    async def test_frames_signed_in_the_same_second_get_distinct_keys(
+        self, env, session_factory
+    ) -> None:  # noqa: ANN001
+        source_id = await _frame_source(env, session_factory)
+        url = f"/api/connectors/frames/{source_id}"
+        ts = protocol.epoch()
+        for i in range(3):
+            body = fake_jpeg() + bytes([i]) * 2
+            response = await env["client"].post(
+                url, content=body, headers=_frame_headers(env, source_id, body, ts=ts)
+            )
+            assert response.status_code == 202, response.text
+        assert len(env["storage"].puts) == 3
+        assert len({m.frame_key for _, m in env["bus"].published}) == 3  # type: ignore[attr-defined]
+
+    async def test_stale_frame_is_refused_before_the_body_is_read(
+        self, env, session_factory, monkeypatch
+    ) -> None:  # noqa: ANN001
+        from app.routers import connectors as router
+
+        async def boom(*a, **k):  # noqa: ANN002, ANN003, ANN202
+            raise AssertionError("body must not be read")
+
+        monkeypatch.setattr(router, "_read_capped", boom)
+        source_id = await _frame_source(env, session_factory)
+        body = fake_jpeg()
+        stale = _frame_headers(env, source_id, body, ts=protocol.epoch() - 3600)
+        response = await env["client"].post(
+            f"/api/connectors/frames/{source_id}", content=body, headers=stale
+        )
+        assert response.status_code == 401
 
     async def test_replayed_frame_is_refused(self, env, session_factory) -> None:  # noqa: ANN001
         source_id = await _frame_source(env, session_factory)

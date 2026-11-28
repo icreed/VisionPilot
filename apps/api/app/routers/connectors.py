@@ -51,7 +51,11 @@ CLAIM_LIMIT = (10, 60.0)
 HEARTBEAT_LIMIT = (60, 60.0)
 POLL_LIMIT = (120, 60.0)
 STATE_LIMIT = (120, 60.0)
-FRAME_LIMIT = (900, 60.0)
+#: The signature covers the body hash, so the body is read before it can be checked. This
+#: per-IP budget bounds what an unauthenticated caller can make the API read (2 MB each).
+FRAME_LIMIT = (300, 60.0)
+#: Oldest queued device report the cloud will accept from a connector, in seconds.
+MAX_QUEUED_STATE_AGE = 24 * 3600
 
 log = logging.getLogger(__name__)
 
@@ -242,9 +246,25 @@ async def upload_state(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid request")
     receipt, allowed = result
     await session.commit()
+    now = datetime.now(UTC)
     for item in allowed:
-        await request.app.state.devices.handle_message(item.topic, item.payload.encode())
+        await request.app.state.devices.handle_message(
+            item.topic, item.payload.encode(), received_at=_attested_time(item.received_at, now)
+        )
     return receipt
+
+
+def _attested_time(received_at: int, now: datetime) -> datetime | None:
+    """Connector-attested receive time, or None (judge by arrival) when it is not plausible.
+
+    The connector is authenticated and the device signature plus replay guard still apply, so
+    the claim only widens the freshness window for queued state, up to MAX_QUEUED_STATE_AGE.
+    A time in the future or older than the cap is ignored.
+    """
+    age = now.timestamp() - received_at
+    if age < -proto.MAX_SKEW_SECONDS or age > MAX_QUEUED_STATE_AGE:
+        return None
+    return datetime.fromtimestamp(min(received_at, int(now.timestamp())), tz=UTC)
 
 
 async def _read_capped(request: Request, limit: int) -> bytes | None:
@@ -280,7 +300,10 @@ async def upload_frame(
     if found is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
     connector, source, key = found
-    # Authenticate before reading the body past the cap check, then verify over the bytes.
+    # The signature covers the body hash, so it can only be verified after the read. Cheap
+    # checks (known connector and source, fresh timestamp, size cap, per-IP budget) come first.
+    if abs(ts - proto.epoch()) > proto.MAX_SKEW_SECONDS:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
     body = await _read_capped(request, proto.MAX_FRAME_BYTES)
     if body is None:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Frame too large")
@@ -330,7 +353,15 @@ async def upload_frame(
     if not trigger_ids:
         # Nothing to evaluate: do not pay for storage or GPU.
         return JSONResponse({"accepted": False, "reason": "no_active_triggers"}, status_code=202)
-    captured_ms = ts * 1000
+    # Frames drained after an outage share a signing second. A per-second counter gives each
+    # its own object key instead of letting later frames overwrite earlier ones.
+    try:
+        seq_key = f"vp:connector-frame-seq:{source.id}:{ts}"
+        seq = int(await request.app.state.bus.client.incr(seq_key))
+        await request.app.state.bus.client.expire(seq_key, 30)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Try again") from None
+    captured_ms = ts * 1000 + min(seq - 1, 999)
     frame_key = StorageKeys.candidate_frame(source.id, captured_ms)
     await request.app.state.storage.put_bytes(frame_key, body, "image/jpeg")
     await request.app.state.bus.publish(
