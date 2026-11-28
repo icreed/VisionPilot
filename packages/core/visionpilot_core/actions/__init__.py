@@ -13,12 +13,14 @@ import os
 from ..enums import ActionTier, ActionType
 from .base import ActionContext, ActionHandler, ActionResult
 from .email import EmailActionHandler, EmailConfig
+from .relay import RelayActionHandler, RelayConfig
 from .sms import SmsActionHandler, SmsConfig
 
 #: The single place a new action is registered.
 HANDLER_LIST: list[ActionHandler] = [
     EmailActionHandler(),
     SmsActionHandler(),
+    RelayActionHandler(),
 ]
 
 _REGISTRY: dict[ActionType, ActionHandler] = {}
@@ -52,17 +54,6 @@ PLANNED_ACTIONS: list[dict] = [
         "label": "Call a webhook",
         "description": "POSTs the event payload to your own endpoint for custom integrations.",
         "tier": ActionTier.NOTIFY.value,
-    },
-    {
-        "type": ActionType.RELAY.value,
-        "label": "Switch a hardware device",
-        "description": (
-            "Sends a boolean to an IoT relay to drive an alarm, strobe, gate, or lock. "
-            "Requires an on-premise connector."
-        ),
-        # Physical world, so it can never be NOTIFY. A device flagged requires_confirmation
-        # escalates this to HIGH_CONSEQUENCE at dispatch time.
-        "tier": ActionTier.PHYSICAL.value,
     },
 ]
 
@@ -136,6 +127,8 @@ __all__ = [
     "is_dry_run",
     "list_action_handlers",
     "PLANNED_ACTIONS",
+    "RelayActionHandler",
+    "RelayConfig",
     "require_action_handler",
     "requires_human_confirmation",
     "SmsActionHandler",

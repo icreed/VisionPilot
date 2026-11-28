@@ -321,8 +321,9 @@ class TestActions:
     def test_catalog_marks_unbuilt_actions_unavailable(self) -> None:
         catalog = {entry["type"]: entry for entry in describe_actions()}
         assert catalog["EMAIL"]["available"] is True
-        assert catalog["RELAY"]["available"] is False
+        assert catalog["VOICE"]["available"] is False
         # Physical world, so it can never be a plain notification.
+        assert catalog["RELAY"]["available"] is True
         assert catalog["RELAY"]["tier"] == "PHYSICAL"
 
     def test_high_consequence_always_needs_a_human(self) -> None:

@@ -58,6 +58,9 @@ class ActionResult:
     #: False for permanent failures (invalid address, unsubscribed) so the orchestrator
     #: stops burning its attempt budget on something that can never succeed.
     retryable: bool = True
+    #: True when the far end confirmed the effect (a device ack with matching state). The
+    #: orchestrator records DELIVERED instead of SENT, since "sent" is all a message can claim.
+    delivered: bool = False
 
 
 class ActionHandler(ABC):

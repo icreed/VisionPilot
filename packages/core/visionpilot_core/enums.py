@@ -164,6 +164,31 @@ class DeviceStatus(str, Enum):
     ONLINE = "ONLINE"
     OFFLINE = "OFFLINE"
     ERROR = "ERROR"
+    #: Credentials wiped. Terminal: a revoked device is re-registered, never revived.
+    REVOKED = "REVOKED"
+
+
+class DeviceKind(str, Enum):
+    """What is on the other end. Decides the trust tier and which adapter drives it."""
+
+    #: Our own ESP32 relay board, dry contact only, signed MQTT protocol.
+    RELAY = "RELAY"
+    SHELLY = "SHELLY"
+    TASMOTA = "TASMOTA"
+    HOME_ASSISTANT = "HOME_ASSISTANT"
+    WEBHOOK = "WEBHOOK"
+
+    @property
+    def is_third_party(self) -> bool:
+        return self is not DeviceKind.RELAY
+
+
+class CommandStatus(str, Enum):
+    PENDING = "PENDING"
+    SENT = "SENT"
+    ACKED = "ACKED"
+    FAILED = "FAILED"
+    EXPIRED = "EXPIRED"
 
 
 class PresetCategory(str, Enum):
