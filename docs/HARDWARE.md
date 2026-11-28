@@ -148,3 +148,15 @@ Updated with the firmware and PWA work. "Host tested" means the pure C++ logic i
 | BLE gateway | `BleGateway` interface and bridge plus `BleakGateway` (scan for the VisionPilot service UUID, chunked provisioning write after the setup code, read of a device-signed report). Tested with a fake `bleak` module. The GATT layout is defined in `apps/connector/visionpilot_connector/ble.py` and the firmware does not implement it yet, so nothing was run against an adapter or a device. Readings without a device signature are queued but the cloud drops them. Needs the `ble` extra and BlueZ on the host, so it is not in the container image. |
 | Local MQTT gateway | `MqttGateway` interface and bridge plus `AiomqttGateway` (own-org subscriptions, reconnect loop, publish fails when disconnected). During an outage state is queued in SQLite (persists across restarts, bounded, oldest dropped) and commands are dropped. Tested with a fake `aiomqtt` module. Not run against a real broker. |
 | Edge inference on the connector | Stage 0 frame-differencing motion gate and optional Stage 1 person check (OpenCV HOG people detector, needs OpenCV 4.x) before upload, with `EdgeStats.reduction` counting frames kept local. Tested on synthetic images; HOG only smoke tested on a blank image (OpenCV 4.10 in a throwaway install). The upload reduction on real footage has not been measured, and HOG is coarse (cloud inference still decides events). Enable with `CONNECTOR_EDGE_ENABLED` and `CONNECTOR_EDGE_REQUIRE_PERSON`. |
+
+## Migrating from Mosquitto to EMQX
+
+Do this when one Mosquitto node no longer fits (see SCALABILITY.md). Not run in the sandbox.
+
+1. Run EMQX next to Mosquitto on a new port. Keep topics unchanged (`vp/{org}/{device}/{cmd,ack,state,hb,lwt}`).
+2. Authentication: import device credentials from the registry through the built-in database authenticator (username is the device id, password hash is the stored PBKDF2 hash converted to an EMQX supported algorithm, or re-issue by `rotate-credentials`). Client certificate devices use the X.509 authenticator with the same CA.
+3. Authorization: translate `render_acl` output into EMQX ACL rules, one rule set per device: allow subscribe to its own `cmd`, allow publish to its own `state`, `ack`, `hb`, `lwt`, deny everything else. Only platform services may publish to `cmd`.
+4. Limits: set `max_connections`, per-client message rate and `max_packet_size` to match `infra/mosquitto` values.
+5. Point `MQTT_URL` of one API replica at EMQX, check heartbeats and a relay command round trip, then move the rest. Devices reconnect to the new endpoint after a credential refresh or a DNS switch.
+6. Live disconnect: replace `MQTT_DISCONNECT_COMMAND` with a call to the EMQX REST API `DELETE /api/v5/clients/{client_id}`.
+7. Roll back by switching DNS or `MQTT_URL` back. Retained `state` messages are rebuilt by the next device report.

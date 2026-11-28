@@ -514,6 +514,56 @@ def due_revert_query(now: datetime) -> sa.Select:
     )
 
 
+OfflineNotifier = Callable[[str, dict[str, str]], Awaitable[Any]]
+
+FLAG_THIRD_PARTY_RATE = "feature.third_party_rate_limits"
+FLAG_OFFLINE_NOTIFY = "feature.device_offline_notifications"
+FLAG_COMMAND_ALERTS = "feature.device_command_alerts"
+#: Defaults for third-party on-commands. A device's config may lower or raise them with
+#: ``maxOnPerMinute`` and ``maxOnPerHour`` (integers from 1 to 600).
+DEFAULT_ON_PER_MINUTE = 6
+DEFAULT_ON_PER_HOUR = 60
+
+
+def _rate_limit(config: dict[str, Any], key: str, default: int) -> int:
+    value = config.get(key)
+    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 600:
+        return value
+    return default
+
+
+async def third_party_rate_exceeded(
+    session: AsyncSession, device: Device, now: datetime, *, exclude_command_id: str
+) -> str | None:
+    """Reason when this device already took its quota of on-commands, else ``None``.
+
+    Counts stored commands, so the limit holds across replicas and restarts. Commands that
+    failed before reaching the device do not count.
+    """
+    config = dict(device.config or {})
+    for window, key, default, label in (
+        (60, "maxOnPerMinute", DEFAULT_ON_PER_MINUTE, "minute"),
+        (3600, "maxOnPerHour", DEFAULT_ON_PER_HOUR, "hour"),
+    ):
+        limit = _rate_limit(config, key, default)
+        used = (
+            await session.execute(
+                sa.select(sa.func.count())
+                .select_from(DeviceCommand)
+                .where(
+                    DeviceCommand.device_id == device.id,
+                    DeviceCommand.desired_state.is_(True),
+                    DeviceCommand.status.in_((CommandStatus.SENT, CommandStatus.ACKED)),
+                    DeviceCommand.created_at > now - timedelta(seconds=window),
+                    DeviceCommand.command_id != exclude_command_id,
+                )
+            )
+        ).scalar_one()
+        if used >= limit:
+            return f"Rate limit: at most {limit} on-commands per {label}"
+    return None
+
+
 class DeviceService:
     """Binds the transport, flags and adapters. One per process; implements ``RelayDispatcher``."""
 
@@ -527,6 +577,7 @@ class DeviceService:
         command_ttl: int = protocol.DEFAULT_COMMAND_TTL_SECONDS,
         heartbeat_seconds: int = 60,
         missed_heartbeats: int = 3,
+        notifier: OfflineNotifier | None = None,
     ) -> None:
         self.transport = transport
         self.flags = flags
@@ -535,6 +586,8 @@ class DeviceService:
         self.command_ttl = command_ttl
         self.heartbeat_seconds = heartbeat_seconds
         self.missed_heartbeats = missed_heartbeats
+        #: Sends the organisation a push message; wired to the push service in ``main``.
+        self.notifier = notifier
         self._waiters: dict[str, asyncio.Event] = {}
         if transport is not None:
             transport.set_handler(self.handle_message)
@@ -615,6 +668,32 @@ class DeviceService:
                     return RelayOutcome(True, command_id)
                 if existing.status is CommandStatus.FAILED:
                     return RelayOutcome(False, command_id, existing.error or "Failed", False)
+
+            if (
+                state
+                and existing is None
+                and device.kind is not DeviceKind.RELAY
+                and await self.flags.is_enabled(
+                    session, FLAG_THIRD_PARTY_RATE, EvalContext(org_id=org_id)
+                )
+            ):
+                limited = await third_party_rate_exceeded(
+                    session, device, datetime.now(UTC), exclude_command_id=command_id
+                )
+                if limited is not None:
+                    await self._record_failure(
+                        session,
+                        existing,
+                        device,
+                        command_id,
+                        state,
+                        duration,
+                        event_id,
+                        actor_id,
+                        limited,
+                    )
+                    await session.commit()
+                    return RelayOutcome(False, command_id, limited, False)
 
             unavailable = self._unavailable_reason(device)
             if unavailable is not None:
@@ -790,7 +869,51 @@ class DeviceService:
             outcome = await self._outcome_from_db(command_id)
             if outcome is not None:
                 return outcome
+        else:
+            await self._alert_command_timeout(command_id)
         return RelayOutcome(False, command_id, "No ack from device before timeout", True)
+
+    async def _alert_command_timeout(self, command_id: str) -> None:
+        """Audit entry plus a push message when a command got no ack (P1-03)."""
+        try:
+            async with session_scope() as session:
+                row = (
+                    await session.execute(
+                        sa.select(DeviceCommand.org_id, DeviceCommand.device_id).where(
+                            DeviceCommand.command_id == command_id
+                        )
+                    )
+                ).one_or_none()
+                if row is None:
+                    return
+                org_id, device_id = row
+                ctx = EvalContext(org_id=org_id)
+                if not await self.flags.is_enabled(session, FLAG_COMMAND_ALERTS, ctx):
+                    return
+                name = (
+                    await session.execute(sa.select(Device.name).where(Device.id == device_id))
+                ).scalar_one_or_none()
+                await audit.record(
+                    session,
+                    action="device.command_timeout",
+                    target_type="device",
+                    target_id=device_id,
+                    org_id=org_id,
+                    metadata={"commandId": command_id},
+                )
+                await session.commit()
+            if self.notifier is not None:
+                await self.notifier(
+                    org_id,
+                    {
+                        "title": "Device did not respond",
+                        "body": f"{name or 'A device'} did not confirm a command.",
+                        "url": "/devices",
+                        "tag": f"timeout-{device_id}",
+                    },
+                )
+        except Exception as exc:  # noqa: BLE001 - alerting must never change the command outcome
+            log.warning("command timeout alert failed: %s", type(exc).__name__)
 
     async def _outcome_from_db(self, command_id: str) -> RelayOutcome | None:
         async with session_scope() as session:
@@ -1062,11 +1185,28 @@ class DeviceService:
             org_id=device.org_id,
             metadata={"reason": reason, "failedCommands": len(failed)},
         )
+        org_id, name, device_id = device.org_id, device.name, device.id
+        notify = await self.flags.is_enabled(
+            session, FLAG_OFFLINE_NOTIFY, EvalContext(org_id=org_id)
+        )
         await session.commit()
         for command_id in failed:
             waiter = self._waiters.get(command_id)
             if waiter is not None:
                 waiter.set()
+        if notify and self.notifier is not None:
+            try:
+                await self.notifier(
+                    org_id,
+                    {
+                        "title": "Device offline",
+                        "body": f"{name} went offline ({reason}).",
+                        "url": "/devices",
+                        "tag": f"offline-{device_id}",
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001 - a push failure must not undo the state change
+                log.warning("offline notification failed: %s", type(exc).__name__)
 
     # ---------------------------------------------------------- sweeps
 

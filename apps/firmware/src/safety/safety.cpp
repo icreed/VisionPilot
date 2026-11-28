@@ -29,6 +29,16 @@ void Safety::prune(uint64_t now_ms) {
 
 bool Safety::override_active(uint64_t now_ms) const { return now_ms < override_until_ms_; }
 
+uint32_t Safety::override_remaining_s(uint64_t now_ms) const {
+  if (now_ms >= override_until_ms_) return 0;
+  return uint32_t((override_until_ms_ - now_ms + 999) / 1000);
+}
+
+uint32_t Safety::link_silent_s(uint64_t now_ms) const {
+  if (now_ms <= last_link_ms_) return 0;
+  return uint32_t((now_ms - last_link_ms_) / 1000);
+}
+
 uint32_t Safety::on_remaining_s(uint64_t now_ms) const {
   if (!on_ || on_deadline_ms_ <= now_ms) return 0;
   return uint32_t((on_deadline_ms_ - now_ms + 999) / 1000);

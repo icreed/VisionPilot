@@ -17,4 +17,4 @@ Phase 4. Needs sensor inputs from phases 1 and 3. Sources: ROADMAP.md phase 4, F
 ## Phase 4 close-out
 
 - [ ] Not verified here: Postgres, Redis, a broker, firmware that reads sensor pins, load behaviour of the 15 second evaluator, the web UI (not built).
-- [ ] Follow-ups: browser test of the rules and sensors pages, firmware sensor pin drivers feeding `StateInfo.sensors`, arming control from the keypad hardware.
+- [ ] Still open after round 2 (needs a browser or hardware, see docs/VERIFICATION.md): browser test of the rules and sensors pages, firmware sensor pin drivers feeding `StateInfo.sensors`, arming control from the keypad hardware.

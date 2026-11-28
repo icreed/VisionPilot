@@ -42,6 +42,10 @@ class Safety {
   bool override_active(uint64_t now_ms) const;
   // Seconds until the max-on timer turns the output off, 0 when off.
   uint32_t on_remaining_s(uint64_t now_ms) const;
+  // Seconds left in the manual override lockout, 0 when none.
+  uint32_t override_remaining_s(uint64_t now_ms) const;
+  // Seconds since the last valid cloud traffic.
+  uint32_t link_silent_s(uint64_t now_ms) const;
 
  private:
   void set_on(bool on, uint64_t now_ms, uint32_t duration_s);

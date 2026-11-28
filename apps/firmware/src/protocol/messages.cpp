@@ -152,6 +152,13 @@ std::string build_state_report(const std::string& key_hex, const StateInfo& info
     }
     m.set("sensors", list);
   }
+  if (info.has_safety_timers) {
+    Json t = Json::object();
+    t.set("on_remaining_s", Json::integer(info.safety_timers.on_remaining_s));
+    t.set("override_remaining_s", Json::integer(info.safety_timers.override_remaining_s));
+    t.set("link_silent_s", Json::integer(info.safety_timers.link_silent_s));
+    m.set("safety_timers", t);
+  }
   m.set("ts", Json::integer(info.ts));
   m.set("signature", Json::string(sign(key_hex, m)));
   return canonical_json(m);

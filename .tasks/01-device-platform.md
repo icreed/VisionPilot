@@ -12,7 +12,7 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
   - Accept: envelope fields `device_id`, `command_id`, `nonce`, `issued_at`, `expires_at`, `action`, `params`, `signature`. Ed25519 with HMAC-SHA256 fallback, key set with ids.
   - Accept: repeated `command_id` returns the earlier ack. Expired, replayed or badly signed commands are rejected (tests in `packages/core` and cross-tested with firmware logic).
   - Accept: action succeeds only when reported state matches. Timeout is a failure and alerts. Offline devices fail commands instead of queueing.
-  - Status: partial. HMAC-SHA256 envelope with expiry, nonce window, idempotent `command_id`, ack with matching state, no queueing for offline devices (`packages/core/visionpilot_core/devices/protocol.py`). Firmware cross-test done: shared vectors (`apps/firmware/test/vectors.json`, `packages/core/tests/firmware_vectors.json`) pass in the C++ host tests and in Python. Not done: Ed25519, key ids, alert on timeout.
+  - Status: partial. HMAC-SHA256 envelope with expiry, nonce window, idempotent `command_id`, ack with matching state, no queueing for offline devices (`packages/core/visionpilot_core/devices/protocol.py`). Firmware cross-test done: shared vectors (`apps/firmware/test/vectors.json`, `packages/core/tests/firmware_vectors.json`) pass in the C++ host tests and in Python. Closed in round 2 behind `feature.device_command_alerts`: an ack timeout writes a `device.command_timeout` audit entry and sends a push message (tested with a fake notifier). Not done: Ed25519 and key ids. Firmware would need an Ed25519 verifier that cannot be tested against real hardware here, so HMAC stays the only scheme.
 - [x] **P1-04** RELAY action handler. Source: HARDWARE.md, Relay architecture; ROADMAP.md.
   - Accept: handler in `HANDLER_LIST`, removed from planned actions, idempotent, tier gated, `ActionResult.retryable` set correctly, duration required and capped.
   - Accept: `kill.relay_commands` flag stops all relay commands.
@@ -24,7 +24,7 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
   - Accept: own README, build and host tests. MQTT over TLS 1.2+ on 8883 with embedded CA, topics `cmd`, `ack`, `state` (retained), `hb`.
   - Accept: 60 second heartbeat with version, uptime, RSSI, relay state, safety timers. Last will `offline`.
   - Note: cannot be compiled in the sandbox, so protocol logic is cross-tested against `packages/core`.
-  - Status: partial. Pure modules (protocol, safety, relay polarity, topics, provisioning window, OTA policy) are host tested and cross-tested with shared vectors. Wi-Fi, SNTP, MQTT over TLS with pinned CA, last will, 60 second heartbeat and retained state are written in `src/net/` and `src/main.cpp` but not compiled or run on hardware. Heartbeat does not yet carry safety timers.
+  - Status: partial. Pure modules (protocol, safety, relay polarity, topics, provisioning window, OTA policy) are host tested and cross-tested with shared vectors. Wi-Fi, SNTP, MQTT over TLS with pinned CA, last will, 60 second heartbeat and retained state are written in `src/net/` and `src/main.cpp` but not compiled or run on hardware. The signed state and heartbeat report now carries `safety_timers` (`on_remaining_s`, `override_remaining_s`, `link_silent_s`), cross-tested with shared vectors and accepted by the API; reports without it keep their signature.
 - [ ] **P1-07** Signed OTA. Source: HARDWARE.md, Signed OTA; SECURITY.md, Firmware signing.
   - Accept: Ed25519 signed images and manifests, dual partition with rollback, anti-rollback counter, staged rollout, halt by `kill.ota` flag, update only when idle and safe.
   - Accept: secure boot v2 and flash encryption documented for production units.
@@ -42,7 +42,7 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
   - Status: partial. `app/services/mqtt.py` bridge handles `state`, `ack`, `hb`, `lwt`; state updates in place and history is written only on change. Not done: batched writes. Tested with an in-memory transport only.
 - [ ] **P1-11** Presence and offline alerts. Source: HARDWARE.md, Heartbeats and last will.
   - Accept: offline after last will or three missed heartbeats, alert raised, pending commands fail.
-  - Status: partial. Offline on last will or three missed heartbeats, pending commands fail, `device.offline` audit entry written. Not done: notification to the owner.
+  - Status: partial. Offline on last will or three missed heartbeats, pending commands fail, `device.offline` audit entry written. Round 2, behind `feature.device_offline_notifications`: a push message goes to the organisation's subscriptions when a device goes offline (tested with a fake notifier; real Web Push delivery unverified). A push failure never undoes the offline state.
 - [ ] **P1-12** Shelly integration. Source: HARDWARE.md, Third-party devices.
   - Accept: Gen1 and Gen2+ local HTTP and MQTT through connector or cloud MQTT.
   - Status: partial. Device pages in the web app register third-party devices. Gen2 HTTP adapter behind the SSRF guard (public https addresses only). Not done: Gen1, MQTT.
@@ -57,7 +57,7 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
 - [ ] **P1-16** Third-party trust tier and adapter safety. Source: HARDWARE.md, Third-party devices.
   - Accept: platform-side max on-time and rate limits, explicit target confirmation at setup, lower trust tier shown in UI, tier gates actions and triggers.
   - Accept: mains loads use only certified plugs from the supported list.
-  - Status: partial. Platform-side auto-off (retried up to 5 times with backoff while `revert_at` is held as a lease, then an `device.auto_off_failed` audit entry),  explicit target confirmation at registration, `third_party` trust tier and notice in the API. Third-party badge and notice are shown in the web app (typecheck and build only, no UI tests). Not done: per-minute and per-hour rate limits.
+  - Status: partial. Platform-side auto-off (retried up to 5 times with backoff while `revert_at` is held as a lease, then an `device.auto_off_failed` audit entry),  explicit target confirmation at registration, `third_party` trust tier and notice in the API. Third-party badge and notice are shown in the web app (typecheck and build only, no UI tests). Round 2, behind `feature.third_party_rate_limits`: per-minute (default 6) and per-hour (default 60) on-command limits per device, overridable with `maxOnPerMinute` and `maxOnPerHour` in the device config, counted from stored commands so they hold across replicas; off commands are never limited. Tested on SQLite only. Left unticked because the web UI and real adapters are unverified.
 - [ ] **P1-17** Installer warnings and docs. Source: HARDWARE.md, Relay architecture; COMPLIANCE.md.
   - Accept: app and docs show contact rating (for example 30 V DC, 1 A), fail-open or fail-secure choice for locks, and "not for life-safety" notice.
   - Status: partial. Docs (`apps/firmware/docs/wiring.md`) and web warnings in `device-parts.tsx` show the rating, fail-safe choice and notice. Web side is typechecked and built only, no UI tests, so left unticked.
@@ -67,14 +67,14 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
 These are the not-done parts of the partial items above, collected so none is lost. Each stays open until built and tested.
 
 - Closed in the close-gaps task (tested on SQLite only, not on Postgres, a broker or hardware): automatic broker credential and ACL sync (file regeneration with read-back check and reload command, a real reload is unverified); state report replay record per device (same-second copy still possible); login throttling that third parties cannot use to lock an account, with a step-up hook (Turnstile untested live, no widget in the web form); third-party dispatch no longer holds a DB session during HTTP; auto-off sweep uses `FOR UPDATE SKIP LOCKED` (asserted on the compiled Postgres SQL, not run against Postgres); `requiresConfirmation` defaults to true with an audited opt-out; sources, triggers and deliveries lists return `{items, nextCursor}` (breaking API change).
-- Ed25519 envelope signing, key ids and a timeout alert for commands (P1-03). Only HMAC-SHA256 exists.
+- Ed25519 envelope signing and key ids (P1-03). Only HMAC-SHA256 exists. Needs a firmware Ed25519 verifier and a rollout plan for key ids; not closable without hardware. The timeout alert is closed (`feature.device_command_alerts`).
 - Ed25519 OTA verifier, download, dual partition rollback, staged rollout, secure boot and flash encryption docs (P1-07). The default verifier refuses every image.
 - Compiling and running the BLE glue on an ESP32, starting it from `main.cpp`, and Web Bluetooth (P1-08).
-- Heartbeat does not carry safety timers (P1-06). No firmware has been compiled for or run on an ESP32.
-- EMQX migration steps (P1-09) and a real broker run of the Mosquitto config.
+- Safety timers in the heartbeat are closed in code (P1-06). No firmware has been compiled for or run on an ESP32.
+- EMQX migration steps are written (docs/HARDWARE.md); a real broker run of the Mosquitto config is still open (P1-09).
 - Batched writes in the MQTT bridge (P1-10). Tested with an in-memory transport only.
-- Notification to the owner when a device goes offline (P1-11). Only an audit entry exists.
+- Owner notification when a device goes offline is closed behind `feature.device_offline_notifications` (P1-11). Real push delivery is unverified.
 - Shelly Gen1 and MQTT, Tasmota `cmnd/stat/tele` over MQTT, Home Assistant MQTT discovery (P1-12 to P1-14).
-- Per-minute and per-hour rate limits for third-party devices (P1-16).
+- Third-party rate limits are closed behind `feature.third_party_rate_limits` (P1-16). No UI test.
 - No UI tests for the devices pages, third-party notice or installer warnings (P1-16, P1-17). Typecheck and build only.
 - PWA not verified in a browser. Service worker shell and offline page only.

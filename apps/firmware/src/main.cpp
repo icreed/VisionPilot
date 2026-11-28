@@ -36,6 +36,10 @@ static StateInfo make_state(bool online) {
   info.has_rssi = rssi < 0;
   info.rssi = rssi;
   info.override_active = safety->override_active(millis());
+  info.has_safety_timers = true;
+  info.safety_timers.on_remaining_s = safety->on_remaining_s(millis());
+  info.safety_timers.override_remaining_s = safety->override_remaining_s(millis());
+  info.safety_timers.link_silent_s = safety->link_silent_s(millis());
   info.ts = net ? net->epoch() : 0;
   return info;
 }

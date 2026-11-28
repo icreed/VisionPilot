@@ -21,3 +21,63 @@ run against the real component. Run these before relying on the feature.
 - [ ] Start `ble_start` from `main.cpp` while the provisioning window is open (not wired yet), then run the connector `BleakGateway.provision` against the device and confirm status `ok` and the payload arrives intact at the 247 byte MTU.
 - [ ] Read the report characteristic with `BleakGateway.read` and confirm the connector parses the device's signed state report (including `sensors`).
 - [ ] Wire real sensor pins into `StateInfo.sensors` and confirm the API stores them in `sensor_inputs` after an MQTT report from a real unit.
+
+## Round 2 features (flagged, tested on SQLite with fakes)
+
+- [ ] `feature.third_party_rate_limits`: against Postgres, register a Home Assistant or Shelly device, send more than `maxOnPerMinute` on-commands inside a minute and confirm the extra ones fail with "Rate limit" and an off command still works. Run two API replicas and confirm the limit holds across both.
+- [ ] `feature.device_offline_notifications`: set `VAPID_PRIVATE_KEY`, subscribe a browser, enable `feature.push` and this flag, stop a real device and confirm a "Device offline" notification arrives within about 3 heartbeats (about 3 minutes), or at once on a last will.
+- [ ] `feature.device_command_alerts`: with a device that stays silent, send a relay command and confirm a notification and a `device.command_timeout` audit entry after the ack timeout.
+- [ ] Heartbeat safety timers: flash a unit, press the button, read the `hb` topic and confirm `safety_timers.override_remaining_s` counts down and the API accepts the report. Confirm older firmware without the field still activates and reports.
+
+## Connector
+
+- [ ] Run the connector container or a mini PC with real cameras, ffmpeg and a local broker. Confirm frame upload, the offline frame queue and the cloud to connector command channel.
+- [ ] Device key distribution (`feature.connector_device_keys`): rotate a device key, confirm the connector holds both keys during the overlap and a relay command works before and after. Check on Postgres.
+- [ ] Clip upload (`feature.connector_clips`): upload a signed clip larger than the cap (expect rejection) and one under it (expect storage in S3 or the configured store).
+- [ ] Measure edge inference reduction (motion gate and HOG person check, OpenCV 4.x) on real footage and record the percentage of frames dropped.
+
+## Rules engine and sensors
+
+- [ ] On Postgres and Redis, run the 15 second rules evaluator with realistic rule counts. Confirm only one replica evaluates at a time (lease) and a pass finishes well inside 15 s.
+- [ ] Arm and disarm with a real keypad or the API, trigger a contact sensor plus a camera person event inside the fusion window, and confirm one alert fires.
+- [ ] Rules and sensors web pages: open them in a browser, create, edit and delete a rule and a sensor, and check form errors.
+
+## Web and browser
+
+- [ ] Turnstile: set real site and secret keys, fail a login enough times to trigger the step-up, solve the widget, and confirm the widget resets after a failed attempt.
+- [ ] PWA: install the app in Chrome and Safari, confirm the service worker shell and offline page load without network and that no authenticated data is cached.
+- [ ] Device pages: create first-party and third-party devices, confirm the third-party badge, notice, contact rating, fail-open or fail-secure choice and the "not for life-safety" notice render.
+- [ ] Web Push end to end on FCM, Mozilla and Apple endpoints (only the RFC 8291 vector and a round trip are tested).
+
+## Camera sources and ingest
+
+- [ ] ffmpeg: MJPEG and HLS URL sources through the egress proxy, including a redirect to a private address (expect refusal).
+- [ ] MediaMTX: browser camera over WebRTC, and the hook secret in a header or Basic auth (query form off by default).
+- [ ] ONVIF discovery on a real LAN with a real camera.
+
+## Firmware and OTA
+
+- [ ] `pio run` for the real board, then run on an ESP32: Wi-Fi, SNTP, MQTT over TLS with the pinned CA, last will, 60 second heartbeat, relay polarity, button override and 10 second factory reset.
+- [ ] Temporary AP provisioning: closes after 10 minutes or on success.
+- [ ] OTA: implement the Ed25519 verifier (the default refuses every image), then test download, dual partition rollback, anti-rollback counter, staged rollout, `kill.ota`, and document secure boot v2 and flash encryption.
+- [ ] Ed25519 command envelopes with key ids: not built. Needs a firmware verifier and a migration plan from HMAC.
+- [ ] Batched MQTT bridge writes: not built. Measure write load with many devices first.
+- [ ] EMQX migration steps in docs/HARDWARE.md: run them once on a staging broker.
+- [ ] Third-party protocols: Shelly Gen1 and MQTT, Tasmota `cmnd/stat/tele`, Home Assistant MQTT discovery are not built. The existing HTTP adapters have not run against real devices.
+
+## Unclosed items and why
+
+| Item | Why it is still open |
+| --- | --- |
+| P1-03 Ed25519 and key ids | Needs a firmware Ed25519 implementation and a hardware test. HMAC stays the only scheme. |
+| P1-06, P1-08 firmware on hardware, BLE glue, Web Bluetooth | No ESP32, no PlatformIO toolchain, no browser here. |
+| P1-07 signed OTA | Needs the Ed25519 verifier, a signing key ceremony and real flash partitions. |
+| P1-09 real broker run | No Mosquitto or Docker. |
+| P1-10 batched writes | Needs load numbers from a real broker and Postgres. Design is not justified without them. |
+| P1-12 to P1-14 other protocols | Large adapters (Shelly Gen1 and MQTT, Tasmota MQTT, HA discovery) that cannot be tested without the devices or a broker. |
+| P1-15 Matter and Zigbee | Deferred by the roadmap. |
+| P1-16, P1-17 UI | Typecheck and build only, no browser test. |
+| P2 real delivery | No FCM, Twilio or provider accounts. |
+| P3 connector run, clip to event link, retention | Needs a container host, ffmpeg and real cameras. Linking clips to events is a feature still to design. |
+| P4 UI and evaluator load | Needs a browser, Postgres and Redis. |
+| Phases 5 and 6 | Out of scope for this task. |

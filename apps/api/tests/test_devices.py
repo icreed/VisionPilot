@@ -1788,3 +1788,195 @@ class TestClientCertificatesAndLiveDisconnect:
         assert not await CommandBrokerControl(["true", "{client_id}"]).disconnect("a b; rm -rf /")
         with pytest.raises(ValueError, match="client_id"):
             CommandBrokerControl(["true"])
+
+
+# ------------------------------------------------------------------ rate limits and offline push
+
+
+async def _flag_on(session_factory, env: Env, *keys: str) -> None:  # noqa: ANN001
+    async with session_factory() as session:
+        for key in keys:
+            await session.execute(
+                sa.text("UPDATE feature_flags SET enabled = 1 WHERE key = :k"), {"k": key}
+            )
+        await session.commit()
+    env.service.flags.invalidate()
+
+
+class TestThirdPartyRateLimits:
+    async def _device(self, env: Env, owner: dict, **config) -> dict:  # noqa: ANN003
+        response = await env.client.post(
+            "/api/devices",
+            headers=owner,
+            json={
+                "name": "Plug",
+                "kind": "HOME_ASSISTANT",
+                "address": PUBLIC,
+                "config": {"entity_id": "switch.siren", **config},
+                "secret": "tok",
+                "failSafeState": False,
+                "confirmTarget": True,
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    async def _on(self, env: Env, seeded: dict, device_id: str, n: int):  # noqa: ANN202
+        return await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=device_id,
+            state=True,
+            duration_s=10,
+            command_id=f"cmd_rate_{n:04d}_xxxx",
+            event_id=None,
+        )
+
+    async def test_unlimited_while_the_flag_is_off(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        device = await self._device(env, owner, maxOnPerMinute=1)
+        assert (await self._on(env, seeded, device["id"], 1)).ok
+        assert (await self._on(env, seeded, device["id"], 2)).ok
+
+    async def test_per_minute_limit_rejects_and_off_still_works(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        await _flag_on(session_factory, env, "feature.third_party_rate_limits")
+        owner = await auth(seeded["owner_email"])
+        device = await self._device(env, owner, maxOnPerMinute=2)
+        assert (await self._on(env, seeded, device["id"], 1)).ok
+        assert (await self._on(env, seeded, device["id"], 2)).ok
+        third = await self._on(env, seeded, device["id"], 3)
+        assert not third.ok and not third.retryable and "per minute" in (third.error or "")
+        off = await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=device["id"],
+            state=False,
+            duration_s=None,
+            command_id="cmd_rate_off_xxxx",
+            event_id=None,
+        )
+        assert off.ok
+
+    async def test_per_hour_limit_counts_older_commands(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        await _flag_on(session_factory, env, "feature.third_party_rate_limits")
+        owner = await auth(seeded["owner_email"])
+        device = await self._device(env, owner, maxOnPerHour=2)
+        assert (await self._on(env, seeded, device["id"], 1)).ok
+        assert (await self._on(env, seeded, device["id"], 2)).ok
+        async with session_factory() as session:
+            await session.execute(
+                sa.update(DeviceCommand).values(
+                    created_at=datetime.now(UTC) - timedelta(minutes=30)
+                )
+            )
+            await session.commit()
+        result = await self._on(env, seeded, device["id"], 3)
+        assert not result.ok and "per hour" in (result.error or "")
+
+    async def test_repeated_command_id_is_not_counted_twice(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        await _flag_on(session_factory, env, "feature.third_party_rate_limits")
+        owner = await auth(seeded["owner_email"])
+        device = await self._device(env, owner, maxOnPerMinute=1)
+        assert (await self._on(env, seeded, device["id"], 1)).ok
+        assert (await self._on(env, seeded, device["id"], 1)).ok
+
+
+class TestOfflineNotification:
+    async def _offline(self, env: Env, seeded: dict, owner: dict) -> None:
+        sim = await _online_device(env, owner, seeded)
+        await env.transport.inject(sim.topic("lwt"), b"offline")
+
+    async def test_owner_is_notified_when_the_flag_is_on(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        await _flag_on(session_factory, env, "feature.device_offline_notifications")
+        sent: list[tuple[str, dict]] = []
+
+        async def notifier(org_id: str, message: dict) -> None:
+            sent.append((org_id, message))
+
+        env.service.notifier = notifier
+        owner = await auth(seeded["owner_email"])
+        await self._offline(env, seeded, owner)
+        assert len(sent) == 1
+        assert sent[0][0] == seeded["org_id"]
+        assert sent[0][1]["title"] == "Device offline" and "Siren" in sent[0][1]["body"]
+
+    async def test_no_notification_while_the_flag_is_off(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        sent: list[object] = []
+
+        async def notifier(org_id: str, message: dict) -> None:
+            sent.append(message)
+
+        env.service.notifier = notifier
+        await self._offline(env, seeded, await auth(seeded["owner_email"]))
+        assert sent == []
+
+    async def test_a_failing_notifier_does_not_undo_the_offline_state(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        await _flag_on(session_factory, env, "feature.device_offline_notifications")
+
+        async def notifier(org_id: str, message: dict) -> None:
+            raise RuntimeError("push down")
+
+        env.service.notifier = notifier
+        owner = await auth(seeded["owner_email"])
+        await self._offline(env, seeded, owner)
+        async with session_factory() as session:
+            status = (await session.execute(sa.select(Device.status))).scalar_one()
+        assert status is DeviceStatus.OFFLINE
+
+
+class TestCommandTimeoutAlert:
+    async def _timeout(self, env: Env, seeded: dict, owner: dict) -> None:
+        sim = await _online_device(env, owner, seeded)
+        sim.behaviour = "silent"
+        outcome = await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=sim.device_id,
+            state=True,
+            duration_s=10,
+            command_id="cmd_timeout_alert_1",
+            event_id=None,
+        )
+        assert not outcome.ok and outcome.retryable
+
+    async def test_timeout_is_audited_and_pushed_when_the_flag_is_on(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        await _flag_on(session_factory, env, "feature.device_command_alerts")
+        sent: list[dict] = []
+
+        async def notifier(org_id: str, message: dict) -> None:
+            sent.append(message)
+
+        env.service.notifier = notifier
+        await self._timeout(env, seeded, await auth(seeded["owner_email"]))
+        assert len(sent) == 1 and sent[0]["title"] == "Device did not respond"
+        async with session_factory() as session:
+            actions = (await session.execute(sa.select(AuditLog.action))).scalars().all()
+        assert "device.command_timeout" in actions
+
+    async def test_nothing_extra_while_the_flag_is_off(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        sent: list[dict] = []
+
+        async def notifier(org_id: str, message: dict) -> None:
+            sent.append(message)
+
+        env.service.notifier = notifier
+        await self._timeout(env, seeded, await auth(seeded["owner_email"]))
+        assert sent == []
+        async with session_factory() as session:
+            actions = (await session.execute(sa.select(AuditLog.action))).scalars().all()
+        assert "device.command_timeout" not in actions

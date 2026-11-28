@@ -155,6 +155,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     action_runtime = ActionRuntimeService(app.state.flags, safe_request)
     app.state.action_runtime = action_runtime
     set_action_runtime(action_runtime)
+    device_service.notifier = lambda org_id, message: action_runtime.push_send(
+        org_id, "*", message
+    )
     if transport is not None:
         try:
             await transport.start()

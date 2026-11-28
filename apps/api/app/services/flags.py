@@ -82,6 +82,21 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         enabled=True,
     ),
     _feature(
+        "feature.third_party_rate_limits",
+        "Per-minute and per-hour on-command limits for third-party devices",
+        enabled=False,
+    ),
+    _feature(
+        "feature.device_offline_notifications",
+        "Push notification to the organisation when a device goes offline",
+        enabled=False,
+    ),
+    _feature(
+        "feature.device_command_alerts",
+        "Audit entry and push message when a device command gets no acknowledgement",
+        enabled=False,
+    ),
+    _feature(
         "feature.connector_device_keys",
         "Distribute device signing keys to a connector, with rotation overlap",
         enabled=False,

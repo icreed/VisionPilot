@@ -196,6 +196,19 @@ def build() -> dict:
                 {"name": "Kitchen_smoke-2", "kind": "SMOKE", "active": False},
             ],
         },
+        {
+            "relay_on": True,
+            "online": True,
+            "firmware_version": "0.3.0",
+            "uptime_s": 99,
+            "rssi": -55,
+            "override": True,
+            "safety_timers": {
+                "on_remaining_s": 42,
+                "override_remaining_s": 300,
+                "link_silent_s": 7,
+            },
+        },
     ):
         report = protocol.build_state_report(key, device_id=DEVICE, now=NOW_DT, **kwargs)
         states.append(

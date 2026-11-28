@@ -100,6 +100,19 @@ class SensorReading(BaseModel):
     active: bool
 
 
+class SafetyTimers(BaseModel):
+    """Safety timers on the device, in whole seconds, as of the report."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Seconds until the max-on timer switches the output off (0 when off).
+    on_remaining_s: int = Field(ge=0, le=86_400)
+    #: Seconds left in the manual override lockout (0 when none).
+    override_remaining_s: int = Field(ge=0, le=86_400)
+    #: Seconds since the last valid cloud traffic. Compare with the link timeout.
+    link_silent_s: int = Field(ge=0, le=10_000_000)
+
+
 class StateReport(BaseModel):
     """State or heartbeat. The first valid one activates a pending device."""
 
@@ -117,14 +130,17 @@ class StateReport(BaseModel):
     #: Sensor inputs wired to the device. Left out of the signed bytes while absent, so reports
     #: from existing firmware keep their signature.
     sensors: list[SensorReading] | None = Field(default=None, max_length=8)
+    #: Safety timers, same rule: absent means not in the signed bytes.
+    safety_timers: SafetyTimers | None = None
     ts: int
     signature: str = ""
 
     @model_serializer(mode="wrap")
-    def _omit_absent_sensors(self, handler: Any) -> dict[str, Any]:
+    def _omit_absent_optionals(self, handler: Any) -> dict[str, Any]:
         data = handler(self)
-        if data.get("sensors") is None:
-            data.pop("sensors", None)
+        for key in ("sensors", "safety_timers"):
+            if data.get(key) is None:
+                data.pop(key, None)
         return data
 
 
@@ -341,6 +357,7 @@ __all__ = [
     "DEFAULT_COMMAND_TTL_SECONDS",
     "NonceWindow",
     "Rejection",
+    "SafetyTimers",
     "SensorReading",
     "StateReport",
     "build_ack",

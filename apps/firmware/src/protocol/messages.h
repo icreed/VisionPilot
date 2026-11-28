@@ -73,6 +73,13 @@ struct SensorInfo {
 
 const size_t kMaxSensors = 8;  // matches StateReport.sensors max_length on the server
 
+// Safety timers in whole seconds. Left out of the signed bytes unless `has_safety_timers`.
+struct SafetyTimersInfo {
+  uint32_t on_remaining_s = 0;
+  uint32_t override_remaining_s = 0;
+  uint32_t link_silent_s = 0;
+};
+
 struct StateInfo {
   std::string device_id;
   bool relay_on = false;
@@ -86,6 +93,8 @@ struct StateInfo {
   // Left out of the signed bytes while empty, like the server, so reports without sensors are
   // unchanged. Entries beyond kMaxSensors are dropped.
   std::vector<SensorInfo> sensors;
+  bool has_safety_timers = false;
+  SafetyTimersInfo safety_timers;
   int64_t ts = 0;
 };
 

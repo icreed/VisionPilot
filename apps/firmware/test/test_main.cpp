@@ -148,6 +148,12 @@ static void test_vectors(const char* path) {
             {sj.find("name")->s, sj.find("kind")->s, sj.find("active")->b});
       }
     }
+    if (const Json* timers = in->find("safety_timers")) {
+      info.has_safety_timers = true;
+      info.safety_timers.on_remaining_s = uint32_t(timers->find("on_remaining_s")->i);
+      info.safety_timers.override_remaining_s = uint32_t(timers->find("override_remaining_s")->i);
+      info.safety_timers.link_silent_s = uint32_t(timers->find("link_silent_s")->i);
+    }
     CHECK_EQ(build_state_report(key, info), item.find("expected")->s);
   }
 }
@@ -193,6 +199,17 @@ static void test_safety() {
     CHECK(s.tick(t + 59000) == TickEvent::None);
     CHECK(s.tick(t + 60000) == TickEvent::MaxOnExpired);
     CHECK(!s.relay_on());
+  }
+  {  // timers reported in the heartbeat
+    Safety s(base_config(), t);
+    CHECK(s.link_silent_s(t) == 0 && s.override_remaining_s(t) == 0);
+    s.manual_toggle(t);
+    CHECK(s.override_remaining_s(t) == 100);
+    CHECK(s.override_remaining_s(t + 1) == 100);  // rounds up, never reports 0 while locked
+    CHECK(s.override_remaining_s(t + 100000) == 0);
+    CHECK(s.link_silent_s(t + 5999) == 5);
+    s.link_alive(t + 6000);
+    CHECK(s.link_silent_s(t + 6000) == 0);
   }
   {  // rate limits per minute and per hour, off is never limited
     Safety s(base_config(), t);
