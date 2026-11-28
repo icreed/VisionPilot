@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import { FlagsProvider } from '@/lib/flags';
 import { Button, Spinner } from '@/components/ui';
 
 const NAV = [
@@ -14,6 +15,14 @@ const NAV = [
 ];
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <FlagsProvider>
+      <AppShell>{children}</AppShell>
+    </FlagsProvider>
+  );
+}
+
+function AppShell({ children }: { children: React.ReactNode }) {
   const { user, loading, logout, isPlatformAdmin } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
@@ -34,7 +43,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }
 
   const nav = isPlatformAdmin
-    ? [...NAV, { href: '/admin/models', label: 'AI models' }]
+    ? [
+        ...NAV,
+        { href: '/admin/models', label: 'AI models' },
+        { href: '/admin/flags', label: 'Flags' },
+        { href: '/admin/users', label: 'Users' },
+      ]
     : NAV;
 
   return (

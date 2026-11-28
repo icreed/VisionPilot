@@ -112,3 +112,8 @@ Each run records the result, bottleneck and the capacity numbers that replace th
 1. Single region, one primary, one replica, Mosquitto, up to 20k users.
 2. Add replicas, partitions, worker autoscaling and EMQX cluster as measured load approaches the limits above.
 3. Multi-region and enterprise isolation later.
+
+## Implementation notes (FEAT-004)
+
+- `app/pagination.py` signs cursors with HMAC (keyed from `JWT_SECRET`) and binds a filter hash. Admin lists return `{items, nextCursor}`.
+- To keep the web client working, `GET /api/sources`, `/api/triggers` and `/api/deliveries` still return a bare array and carry the next cursor in the `X-Next-Cursor` response header. They default to 50 rows and cap at 200, so a client that needs more must follow the header. `GET /api/events` keeps its `{items, nextCursor}` shape.

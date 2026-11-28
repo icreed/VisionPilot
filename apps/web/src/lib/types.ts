@@ -250,3 +250,80 @@ export interface LiveEvent {
   triggerName: string;
   presetId: string;
 }
+
+// ---------------- Admin console ----------------
+
+export interface Page<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export type FlagKind = 'feature' | 'ui_component' | 'kill_switch' | 'experiment';
+
+export interface AdminFlag {
+  key: string;
+  kind: FlagKind;
+  description: string;
+  enabled: boolean;
+  critical: boolean;
+  rolloutPercent: number;
+  overrideCount: number;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+
+export interface FlagRule {
+  id: string;
+  scope: 'user' | 'org' | 'plan';
+  scopeRef: string;
+  enabled: boolean;
+  rolloutPercent: number;
+  reason: string | null;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+
+export interface FlagHistoryEntry {
+  id: string;
+  createdAt: string;
+  action: string;
+  actorId: string | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface AdminFlagDetail extends AdminFlag {
+  rules: FlagRule[];
+  history: FlagHistoryEntry[];
+}
+
+export interface AdminUser {
+  id: string;
+  orgId: string;
+  email: string;
+  name: string | null;
+  role: UserRole;
+  platformRole: PlatformRole;
+  isActive: boolean;
+  isSuspended: boolean;
+  suspendedReason: string | null;
+  lastLoginAt: string | null;
+  createdAt: string;
+}
+
+export interface ActivityEntry {
+  id: string;
+  createdAt: string;
+  feature: string;
+  action: string;
+  actorId: string | null;
+  orgId: string | null;
+  targetType: string;
+  targetId: string | null;
+  ip: string | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface FeatureUsage {
+  feature: string;
+  count: number;
+}
