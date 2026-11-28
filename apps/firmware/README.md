@@ -1,0 +1,45 @@
+# VisionPilot relay firmware
+
+ESP32 firmware for the VisionPilot relay. It switches a **low-voltage dry contact only**. It never switches mains. For anything bigger than the contact rating, the user adds a transistor stage or an extra relay (see [docs/wiring.md](docs/wiring.md)). Not for life-safety functions.
+
+Design: [docs/HARDWARE.md](../../docs/HARDWARE.md) and [docs/SECURITY.md](../../docs/SECURITY.md).
+
+## Layout
+
+| Folder | Purpose | Arduino includes |
+| --- | --- | --- |
+| `src/protocol/` | SHA-256, HMAC, strict JSON, canonical form, signed command, ack and state messages, nonce window | no |
+| `src/safety/` | Max on-time, link-loss fail-safe, rate limits, manual override lockout | no |
+| `src/relay/` | Output interface and polarity (`relay.h`), GPIO driver (`relay_gpio.*`) | only `relay_gpio.*` |
+| `src/net/` | Topic builder (`topics.*`), Wi-Fi, SNTP and MQTT over TLS (`wifi_mqtt.*`) | only `wifi_mqtt.*` |
+| `src/provisioning/` | Provisioning window and reset-button logic (`provisioning.*`), temporary AP (`provisioning_ap.*`) | only `provisioning_ap.*` |
+| `src/ota/` | Signed OTA acceptance policy (`ota_policy.*`), verifier hook (`ota_update.*`) | only `ota_update.*` |
+| `src/config/` | Pins and limits, NVS storage, embedded CA | only `config_store.*` |
+| `src/main.cpp` | Arduino glue | yes |
+| `test/` | Host C++ tests and `vectors.json` | no |
+| `tests/` | Python cross-check against `packages/core` | no |
+| `tools/gen_vectors.py` | Regenerates the vectors from `packages/core` | no |
+| `docs/` | Wiring, provisioning, flashing | |
+
+Files without Arduino includes compile with plain `g++`. That is what the host tests use.
+
+## Tests
+
+```sh
+make firmware-test      # from the repository root
+make firmware-vectors   # after changing packages/core devices/protocol.py
+```
+
+`firmware-test` compiles the pure modules with `g++ -std=c++17 -Wall -Wextra -Werror`, runs the unit tests, then runs the Python conformance test. Both sides read the same `test/vectors.json`, which `tools/gen_vectors.py` produces from the platform protocol. The firmware code must reach the same canonical JSON, the same signatures and the same accept or reject decision as the platform for every vector.
+
+## Build and flash
+
+See [docs/flashing.md](docs/flashing.md). The PlatformIO build cannot run in the project's CI sandbox, so **the Arduino glue files (`main.cpp`, `*_gpio`, `wifi_mqtt`, `provisioning_ap`, `config_store`) have not been compiled yet.** Treat the first flash as bring-up.
+
+## Status
+
+Implemented and host tested: signed command verification (signature, device, expiry, skew, action, params, replay), signed ack and state, safety rules, topic building, provisioning window and reset hold, OTA acceptance policy.
+
+Written, not compiled or run on hardware: Wi-Fi, SNTP, MQTT over TLS with pinned CA, last will, 60 second heartbeat, retained state, temporary AP provisioning with one-time claim, NVS config, GPIO relay, button handling, factory reset.
+
+Planned: BLE provisioning, Ed25519 verifier and OTA download and rollback, secure boot and flash encryption, client certificates.

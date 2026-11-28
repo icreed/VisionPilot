@@ -14,10 +14,15 @@ API       := apps/api
 INGEST    := apps/ingest
 INFERENCE := apps/inference
 WEB       := apps/web
+FIRMWARE  := apps/firmware
+FW_BUILD  := $(FIRMWARE)/build
+FW_SRCS   := $(wildcard $(FIRMWARE)/src/protocol/*.cpp) $(FIRMWARE)/src/safety/safety.cpp \
+             $(FIRMWARE)/src/net/topics.cpp $(FIRMWARE)/src/provisioning/provisioning.cpp \
+             $(FIRMWARE)/src/ota/ota_policy.cpp
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-web install-models infra infra-down db-upgrade db-downgrade \
-        db-revision seed mosquitto-config dev-api dev-web dev-ingest dev-inference test test-py test-web \
+        db-revision seed mosquitto-config dev-api dev-web dev-ingest dev-inference test test-py test-web firmware-test firmware-vectors \
         lint fmt typecheck verify clean
 
 help: ## Show this help
@@ -89,12 +94,21 @@ test: test-py ## Run all tests
 test-py: ## Run the Python suites
 	$(PY) -m pytest $(CORE) $(API) $(INGEST) $(INFERENCE) -q
 
+firmware-test: ## Host C++ tests for the firmware logic, plus the Python cross-check
+	@mkdir -p $(FW_BUILD)
+	g++ -std=c++17 -Wall -Wextra -Werror -o $(FW_BUILD)/host_tests $(FIRMWARE)/test/test_main.cpp $(FW_SRCS)
+	$(FW_BUILD)/host_tests $(FIRMWARE)/test/vectors.json
+	$(PY) -m pytest $(FIRMWARE)/tests -q
+
+firmware-vectors: ## Regenerate the firmware cross-check vectors from packages/core
+	$(PY) $(FIRMWARE)/tools/gen_vectors.py
+
 test-web: ## Typecheck and build the frontend
 	pnpm --filter @visionpilot/web typecheck
 	pnpm --filter @visionpilot/web build
 
-lint: ## Lint Python
-	$(VENV)/bin/ruff check $(CORE) $(API) $(INGEST) $(INFERENCE)
+lint: ## Lint Python (including the firmware tools and tests)
+	$(VENV)/bin/ruff check $(CORE) $(API) $(INGEST) $(INFERENCE) $(FIRMWARE)
 
 fmt: ## Format Python
 	$(VENV)/bin/ruff format $(CORE) $(API) $(INGEST) $(INFERENCE)
