@@ -40,7 +40,7 @@ from visionpilot_core.devices.safety import (
 )
 from visionpilot_core.enums import ActionTier, CommandStatus, DeviceKind, DeviceStatus
 
-from ..db import session_scope
+from ..db import rowcount, session_scope
 from ..models import Device, DeviceCommand, DeviceStateLog
 from . import audit
 from .flags import EvalContext, FlagService
@@ -199,7 +199,7 @@ async def claim_device(
         .where(Device.id == device.id, Device.provisioning_token_hash == sha256_hex(token))
         .values(provisioning_token_hash=None, provisioning_expires_at=None)
     )
-    if consumed.rowcount == 0:
+    if rowcount(consumed) == 0:
         return None
     credentials = _issue_credentials(device, broker_url)
     await audit.record(
@@ -502,6 +502,7 @@ class DeviceService:
 
             event = self._waiters.setdefault(command_id, asyncio.Event())
             topic = topics.cmd_topic(device.org_id, device.id)
+            assert self.transport is not None  # envelope is only built for a configured relay
             try:
                 await self.transport.publish(
                     topic, protocol.canonical_json(envelope.model_dump(mode="json")), qos=1
@@ -578,7 +579,7 @@ class DeviceService:
                 )
                 .values(status=CommandStatus.EXPIRED, error="No ack from device before timeout")
             )
-        if result.rowcount == 0:
+        if rowcount(result) == 0:
             outcome = await self._outcome_from_db(command_id)
             if outcome is not None:
                 return outcome

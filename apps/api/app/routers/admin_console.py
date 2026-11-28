@@ -17,6 +17,7 @@ from pydantic import Field
 from visionpilot_core.enums import PlatformRole, UserRole
 from visionpilot_core.schema import CamelModel
 
+from ..db import rowcount
 from ..deps import ClientIpDep, PlatformAdminDep, SessionDep, UserAgentDep, require_platform_admin
 from ..models import AuditLog, FeatureFlag, FeatureFlagRule, Organization, RefreshToken, User
 from ..pagination import Page, paginate
@@ -625,7 +626,7 @@ async def _set_suspension(
             .where(RefreshToken.user_id == target.id, RefreshToken.revoked_at.is_(None))
             .values(revoked_at=datetime.now(UTC))
         )
-        revoked = result.rowcount or 0
+        revoked = rowcount(result) or 0
 
     await audit.record(
         session,

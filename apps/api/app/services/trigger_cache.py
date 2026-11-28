@@ -68,7 +68,7 @@ class TriggerCache:
                 or source.kind is SourceKind.CONNECTOR
             ):
                 await self.bus.client.delete(RedisKeys.trigger_bundle(source_id))
-                await self.bus.client.srem(RedisKeys.ACTIVE_SOURCES, source_id)
+                await self.bus.client.srem(RedisKeys.ACTIVE_SOURCES, source_id)  # type: ignore[misc]  # redis stubs type sets as sync|async
                 return
 
             try:
@@ -157,11 +157,11 @@ class TriggerCache:
             RedisKeys.trigger_bundle(source.id),
             bundle.model_dump_json(by_alias=True, exclude_none=True),
         )
-        await self.bus.client.sadd(RedisKeys.ACTIVE_SOURCES, source.id)
+        await self.bus.client.sadd(RedisKeys.ACTIVE_SOURCES, source.id)  # type: ignore[misc]
 
     async def remove_source(self, source_id: str) -> None:
         await self.bus.client.delete(RedisKeys.trigger_bundle(source_id))
-        await self.bus.client.srem(RedisKeys.ACTIVE_SOURCES, source_id)
+        await self.bus.client.srem(RedisKeys.ACTIVE_SOURCES, source_id)  # type: ignore[misc]
 
     async def republish_all(self) -> None:
         """Full reconcile.

@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import sys
+from typing import Any
 
 import sqlalchemy as sa
 from visionpilot_core.actions import require_action_handler
@@ -48,7 +49,7 @@ DEMO_PASSWORD = "visionpilot-dev"
 # no hardware. Override with SEED_RTSP_URL for a real camera.
 RTSP_URL = os.getenv("SEED_RTSP_URL", "rtsp://localhost:8554/test")
 
-BINDINGS = [
+BINDINGS: list[dict[str, Any]] = [
     {
         "preset_id": None,
         "capability": Capability.OBJECT_DETECTION,
@@ -84,7 +85,7 @@ BINDINGS = [
     },
 ]
 
-TRIGGERS = [
+TRIGGERS: list[dict[str, Any]] = [
     {
         "name": "After-hours driveway intrusion",
         "preset_id": "person_in_zone",
@@ -283,28 +284,27 @@ async def seed() -> None:
             # Validate action config through the handler rather than writing raw dicts. An
             # invalid recipient written straight to the database would pass the seed and then
             # fail when the orchestrator parsed it — at 3am, on the alert that mattered.
-            for position, (action_type, raw_config, extras) in enumerate(
-                [
-                    (
-                        ActionType.EMAIL,
-                        {
-                            "recipients": [owner.email, "security@example.com"],
-                            "subjectPrefix": "[VisionPilot]",
-                        },
-                        {"include_thumbnail": True, "include_clip": True},
-                    ),
-                    (
-                        ActionType.SMS,
-                        {"recipients": ["+15550000001"], "includeLink": True},
-                        {
-                            "include_thumbnail": False,
-                            "include_clip": False,
-                            # No ack within 2 minutes escalates, once a voice handler exists.
-                            "escalate_after_seconds": 120,
-                        },
-                    ),
-                ]
-            ):
+            action_specs: list[tuple[ActionType, dict[str, Any], dict[str, Any]]] = [
+                (
+                    ActionType.EMAIL,
+                    {
+                        "recipients": [owner.email, "security@example.com"],
+                        "subjectPrefix": "[VisionPilot]",
+                    },
+                    {"include_thumbnail": True, "include_clip": True},
+                ),
+                (
+                    ActionType.SMS,
+                    {"recipients": ["+15550000001"], "includeLink": True},
+                    {
+                        "include_thumbnail": False,
+                        "include_clip": False,
+                        # No ack within 2 minutes escalates, once a voice handler exists.
+                        "escalate_after_seconds": 120,
+                    },
+                ),
+            ]
+            for position, (action_type, raw_config, extras) in enumerate(action_specs):
                 handler = require_action_handler(action_type)
                 session.add(
                     TriggerAction(

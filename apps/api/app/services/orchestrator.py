@@ -31,6 +31,7 @@ from visionpilot_core.enums import ActionType, DeliveryStatus, MediaKind, MediaS
 from visionpilot_core.presets import get_preset
 
 from ..config import get_settings
+from ..db import rowcount
 from ..models import ActionDelivery, Event, Trigger
 from . import audit, devices
 from .storage import Storage
@@ -192,7 +193,7 @@ class ActionOrchestrator:
             )
             .values(attempts=delivery.attempts + 1, next_attempt_at=None)
         )
-        if claimed.rowcount == 0:
+        if rowcount(claimed) == 0:
             return  # another worker took it
 
         attempts = delivery.attempts + 1
@@ -320,7 +321,7 @@ class ActionOrchestrator:
             )
             .values(status=DeliveryStatus.ACKED, acked_at=datetime.now(UTC))
         )
-        return result.rowcount > 0
+        return rowcount(result) > 0
 
     # ------------------------------------------------------------------ context
 

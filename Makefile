@@ -118,7 +118,7 @@ fmt: ## Format Python
 typecheck: ## Type-check Python
 	$(VENV)/bin/mypy $(CORE)/visionpilot_core $(API)/app
 
-verify: lint test-py test-web ## Everything CI should run
+verify: lint typecheck test-py test-web ## Everything CI should run
 	@echo "all checks passed"
 
 clean: ## Remove caches and build output

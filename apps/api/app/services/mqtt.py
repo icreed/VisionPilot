@@ -84,7 +84,7 @@ class FakeTransport:
         self.published.append(message)
         for hook in list(self.hooks):
             # Detached, as a real device replies after publish returns.
-            asyncio.get_running_loop().create_task(hook(message))
+            asyncio.ensure_future(hook(message))
 
     async def inject(self, topic: str, payload: bytes) -> None:
         """Deliver an inbound message as if the broker received it from a device."""

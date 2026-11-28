@@ -14,6 +14,7 @@ Contract rules, each earning its place:
 
 from __future__ import annotations
 
+import builtins
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
@@ -69,7 +70,7 @@ class ActionHandler(ABC):
     description: ClassVar[str]
     tier: ClassVar[ActionTier]
     #: Validates TriggerAction.config; the web builder renders its form from this model.
-    config_model: ClassVar[type[BaseModel]]
+    config_model: ClassVar[builtins.type[BaseModel]]
     #: Can this channel carry a still image? Drives the include-thumbnail toggle.
     supports_thumbnail: ClassVar[bool] = False
     #: Can it carry video, inline or by link? Drives the include-clip toggle.

@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import selectinload
 from visionpilot_core.enums import DeliveryStatus
 
-from ..db import session_scope
+from ..db import rowcount, session_scope
 from ..models import (
     ActionDelivery,
     Event,
@@ -294,10 +294,11 @@ class Sweeps:
                     result = await session.execute(
                         sa.delete(Event).where(Event.org_id == org_id, Event.detected_at < cutoff)
                     )
-                    if result.rowcount:
+                    pruned = rowcount(result)
+                    if pruned:
                         log.info(
                             "pruned %d event(s) older than %dd for org %s",
-                            result.rowcount,
+                            pruned,
                             days,
                             org_id,
                         )
