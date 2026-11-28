@@ -2,7 +2,7 @@
 
 Phase 3. Depends on the device gateway work in phase 1. Sources: ROADMAP.md phase 3, HARDWARE.md (On-site connector), FEATURES.md (Edge inference, Connector).
 
-- [x] **P3-00** Connector and edge agent source kinds. Built (`SourceKind`). Source: ROADMAP.md phase 3.
+- [ ] **P3-00** Connector and edge agent source kinds. Only the enum values are declared; no behaviour yet. Source: ROADMAP.md phase 3.
   - Accept: enum values exist and are accepted by source routes.
 - [ ] **P3-01** Connector packaging in `apps/connector`. Source: HARDWARE.md, On-site connector.
   - Accept: container or package for a mini PC, own credential, outbound connections only, no inbound ports, `connector` registration and heartbeat routes.
