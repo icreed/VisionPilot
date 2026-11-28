@@ -83,6 +83,54 @@ Only `RTSP_DIRECT` is wired in this build (`docker-compose` ships a synthetic RT
 camera so the pipeline runs with zero hardware). The connector is a deployment
 artifact, not a new pipeline, it terminates at the same Redis stream contract.
 
+### Camera source kinds added after the first slice
+
+| Kind | Input | Flag |
+|---|---|---|
+| `BROWSER_CAMERA` | Phone or laptop camera, WebRTC (WHIP) to MediaMTX, republished as internal RTSP | `feature.browser_camera` |
+| `HTTP_MJPEG` | Multipart MJPEG over public http(s) | `feature.http_cameras` |
+| `HLS` | HLS playlist over public http(s) | `feature.http_cameras` |
+
+ONVIF WS-Discovery (`feature.onvif_discovery`) finds cameras on the API host's network and
+returns their addresses. It does not create sources by itself.
+
+#### Browser camera: why MediaMTX
+
+The browser can only publish WebRTC. Ingest reads RTSP through ffmpeg. Something has to
+convert, and the choice is where.
+
+| Option | Verdict |
+|---|---|
+| **MediaMTX** (chosen) | One Go binary. Accepts WHIP, serves RTSP, and calls an HTTP hook to authorise every publish and read, so the API stays the only authority. The ingest worker needs no new code: the source stores an internal RTSP URL. Cost: one more service to run and patch. |
+| LiveKit | A full SFU with rooms, its own token system and egress. Built for many participants. We have one publisher and one reader, so most of it would be unused, and its token model would duplicate ours. |
+| Janus / mediasoup | Capable, but need a custom signalling layer and glue to get RTSP out. More code to write and secure than the problem warrants. |
+| aiortc inside the API or ingest | No extra service, but video decoding and WebRTC state would run in the API or in every worker. Harder to scale and to isolate. |
+
+Flow: the admin creates the source (the API stores `rtsp://ingest:<pw>@mediamtx:8554/<source_id>`
+encrypted). The browser calls `POST /api/sources/{id}/publish-token` for a random token
+(stored hashed, valid 60 s, single use), then POSTs its SDP offer to
+`<MEDIAMTX_WHIP_URL>/<source_id>/whip` with the token as a Bearer credential. MediaMTX asks
+`POST /api/media/auth?secret=...`. The API consumes the token with one conditional UPDATE, so
+only one request can win. Follow-up WHIP requests from the same address within 30 s are
+accepted, since a session sends more than one request. Reads are allowed only for the ingest
+user over RTSP. `POST /api/sources/{id}/stop-publish` revokes the token and asks MediaMTX to
+drop the session. The web app shows a persistent banner with a Stop button, requests a Screen
+Wake Lock, and refuses to start outside a secure context.
+
+Verified by automated tests: token single use, expiry, replacement, flag gating, org
+isolation, hook decisions, URL rules, ONVIF parsing, ffmpeg argument building.
+
+**Not verified** (no Docker, MediaMTX, ffmpeg or camera hardware were available): the real
+MediaMTX config keys and hook payload for your pinned version (in particular whether a WHIP
+Bearer token arrives as `token` or `password`; the hook accepts either), WHIP negotiation from
+real browsers, the kick call, ffmpeg reading the `mpjpeg` and `hls` inputs, multicast
+discovery on a real network, and the Wake Lock and banner behaviour on devices.
+
+Limits: HLS and MJPEG URLs are checked against private ranges at creation, but ffmpeg resolves
+the name again when it connects. The ffmpeg protocol whitelist narrows this and the gap is
+listed in `docs/SECURITY.md`. Credentials in MJPEG or HLS URLs are not accepted, so cameras
+that need basic auth must go through the connector.
+
 ---
 
 ## 4. Components

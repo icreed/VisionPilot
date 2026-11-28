@@ -61,6 +61,13 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
     _feature("feature.voice", "Voice call alerts", enabled=False),
     _feature("feature.rules", "Rules engine", enabled=False),
     _feature("feature.connector", "On-site connector", enabled=False),
+    _feature(
+        "feature.browser_camera",
+        "Use a phone or laptop camera as a source (WebRTC to MediaMTX)",
+        enabled=False,
+    ),
+    _feature("feature.http_cameras", "MJPEG and HLS URL camera sources", enabled=False),
+    _feature("feature.onvif_discovery", "ONVIF WS-Discovery of IP cameras", enabled=False),
     _ui("ui.nav.devices", "Devices entry in the main navigation"),
     _ui("ui.nav.rules", "Rules entry in the main navigation"),
     _ui("ui.dashboard.stats", "Dashboard statistics cards"),

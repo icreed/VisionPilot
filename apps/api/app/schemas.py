@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from visionpilot_core.contracts import Schedule
 from visionpilot_core.enums import (
     ActionTier,
@@ -110,34 +110,37 @@ class ZoneOut(CamelModel):
 
 class SourceCreate(CamelModel):
     name: Annotated[str, Field(min_length=1, max_length=120)]
-    stream_url: Annotated[str, Field(min_length=1, max_length=500)]
+    #: Required for every kind except BROWSER_CAMERA, which gets its URL from the server.
+    stream_url: Annotated[str, Field(min_length=1, max_length=500)] | None = None
     location: Annotated[str, Field(max_length=200)] | None = None
     kind: SourceKind = SourceKind.RTSP_DIRECT
     timezone: str = "UTC"
     sample_fps: Annotated[float, Field(ge=0.2, le=30)] = 3.0
     burst_fps: Annotated[float, Field(ge=0.2, le=30)] = 10.0
 
-    @field_validator("stream_url")
-    @classmethod
-    def _rtsp_only(cls, value: str) -> str:
+    @model_validator(mode="after")
+    def _url_matches_kind(self) -> SourceCreate:
         """Scheme allow-list, and it is a security control rather than mere validation.
 
         Without it the field becomes an SSRF primitive: ``file://``, or ``http://`` pointed at
-        a cloud metadata endpoint, fetched by our own workers from inside the VPC.
+        a cloud metadata endpoint, fetched by our own workers from inside the VPC. MJPEG and
+        HLS additionally pass the DNS-level guard in the router.
         """
-        lowered = value.strip().lower()
-        if not (lowered.startswith("rtsp://") or lowered.startswith("rtsps://")):
-            raise ValueError("Stream URL must start with rtsp:// or rtsps://")
-        from urllib.parse import urlparse
+        from .services.camera_sources import check_url_syntax
 
-        parsed = urlparse(value)
-        if not parsed.hostname:
-            raise ValueError("Stream URL must include a host")
-        return value.strip()
+        if self.kind is SourceKind.BROWSER_CAMERA:
+            if self.stream_url is not None:
+                raise ValueError("A browser camera has no stream URL")
+            return self
+        if self.stream_url is None:
+            raise ValueError("Stream URL is required")
+        self.stream_url = check_url_syntax(self.kind, self.stream_url)
+        return self
 
 
 class SourceUpdate(CamelModel):
     name: Annotated[str, Field(min_length=1, max_length=120)] | None = None
+    #: Checked against the source's kind in the router.
     stream_url: Annotated[str, Field(min_length=1, max_length=500)] | None = None
     location: Annotated[str, Field(max_length=200)] | None = None
     timezone: str | None = None
@@ -146,8 +149,6 @@ class SourceUpdate(CamelModel):
     #: Explicit enable/disable. The other statuses belong to the ingest worker's connection
     #: lifecycle and are not settable by a client.
     enabled: bool | None = None
-
-    _rtsp_only = field_validator("stream_url")(SourceCreate._rtsp_only.__func__)  # type: ignore[attr-defined]
 
 
 class SourceOut(CamelModel):
@@ -169,6 +170,25 @@ class SourceOut(CamelModel):
     created_at: datetime
     zones: list[ZoneOut] = Field(default_factory=list)
     trigger_count: int = 0
+    #: ONLINE with a frame in the last 30 seconds.
+    streaming: bool = False
+
+
+class PublishTokenOut(CamelModel):
+    """Shown once. ``whip_url`` is the endpoint the browser POSTs its SDP offer to."""
+
+    token: str
+    expires_at: datetime
+    whip_url: str
+
+
+class DiscoveredCameraOut(CamelModel):
+    address: str
+    xaddrs: list[str]
+    urn: str | None = None
+    name: str | None = None
+    hardware: str | None = None
+    location: str | None = None
 
 
 class SourceDetailOut(SourceOut):

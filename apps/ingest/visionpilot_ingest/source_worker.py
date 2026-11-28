@@ -31,6 +31,7 @@ from visionpilot_core import (
 )
 
 from .config import settings
+from .inputs import input_args
 from .motion import MotionGate
 from .ring_buffer import RingBuffer
 from .storage import Storage
@@ -161,13 +162,8 @@ class SourceWorker:
             "-hide_banner",
             "-loglevel",
             "error",
-            "-rtsp_transport",
-            settings.RTSP_TRANSPORT,
-            # Give up on a dead camera instead of blocking the task forever.
-            "-stimeout",
-            "10000000",  # microseconds
-            "-i",
-            bundle.stream_url,
+            # Input options include a timeout so a dead camera cannot block the task forever.
+            *input_args(bundle.kind, bundle.stream_url, rtsp_transport=settings.RTSP_TRANSPORT),
             # Output 1: ring buffer, stream-copied.
             "-map",
             "0:v",

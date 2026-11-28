@@ -98,6 +98,23 @@ services:
       - ./infra/mosquitto/certs:/mosquitto/certs:ro
       - ./infra/mosquitto/generated:/mosquitto/generated:ro
 
+  # Browser camera ingest: WHIP in, internal RTSP out. Auth goes through the API hook.
+  # Run behind a TLS reverse proxy: browsers only allow the camera on https. Port 8554 and the
+  # control API (9997) must stay on the internal network. Not verified without Docker.
+  mediamtx:
+    image: bluenviron/mediamtx:1
+    restart: unless-stopped
+    environment:
+      MTX_AUTHHTTPADDRESS: http://api:4000/api/media/auth?secret=${MEDIAMTX_HOOK_SECRET:-}
+      MTX_WEBRTCALLOWORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+    ports:
+      - "8889:8889"
+    expose:
+      - "8554"
+      - "9997"
+    volumes:
+      - ./infra/mediamtx/mediamtx.yml:/mediamtx.yml:ro
+
 volumes:
   pgdata:
   redisdata:

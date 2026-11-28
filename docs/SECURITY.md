@@ -63,6 +63,13 @@ Applies to outbound webhooks, camera URLs entered by users, and connector-reacha
 - Fixed timeouts and response size caps. No credentials in URLs.
 - Cloud-side RTSP fetching of user-supplied URLs is limited to public addresses. LAN cameras are reached only through the connector.
 
+### MJPEG, HLS and browser camera sources
+
+- `HTTP_MJPEG` and `HLS` URLs pass `resolve_public_url` (http and https only, no userinfo, every resolved address public) on create and on URL change. ffmpeg runs with `-protocol_whitelist http,https,tcp,tls,crypto`, so a playlist cannot pull `file:` entries.
+- Known gap: ffmpeg resolves the host again when it connects (DNS rebinding), and redirects or HLS segment hosts are not individually checked. Egress filtering on the ingest workers is the compensating control.
+- Browser camera publish tokens are random, stored as SHA-256, expire after 60 s and are consumed by one conditional UPDATE. The MediaMTX hook is authenticated by a shared secret in its URL (404 otherwise), exempt from the shared write bucket, and limits failures per client address. Reads are allowed only for the ingest user over RTSP. Keep RTSP (8554) and the control API (9997) off the public network.
+- ONVIF discovery returns only addresses whose host equals the datagram's sender, rejects DOCTYPE and ENTITY, and fetches nothing.
+
 ## Secrets handling
 
 - Secrets come from environment or a secret manager, never from the repository or logs.

@@ -113,3 +113,13 @@ The flag service is built in Phase 1 so every later feature ships behind a flag 
 - The 30 second cache is per process and cleared on local admin writes. Redis pub/sub invalidation across replicas is not built yet, so other replicas converge within the TTL. The one exception is `kill.relay_commands`, which relay dispatch reads uncached.
 - Admin routes are `/api/admin/flags`, `/api/admin/users`, `/api/admin/activity` and `/api/admin/usage`. They require the platform admin role. 2FA and the `support` and `billing` roles are not built.
 - Client map: `GET /api/flags` (alias `/api/flags/evaluate`). Socket.IO `flags.changed` is not built; the web app polls every 60 seconds.
+
+## Camera source flags
+
+All default off and are editable in the admin flags page like any other flag.
+
+| Flag | Gates |
+|---|---|
+| `feature.browser_camera` | Creating `BROWSER_CAMERA` sources, publish tokens, stop, and MediaMTX publish authorisation (switching it off stops new publishing) |
+| `feature.http_cameras` | Creating `HTTP_MJPEG` and `HLS` sources |
+| `feature.onvif_discovery` | `GET /api/sources/onvif/discover` |

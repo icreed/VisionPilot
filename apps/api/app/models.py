@@ -295,6 +295,12 @@ class CameraSource(Base, TimestampMixin):
     burst_fps: Mapped[float] = mapped_column(default=10.0, nullable=False)
 
     timezone: Mapped[str] = mapped_column(sa.String(64), default="UTC", nullable=False)
+
+    # BROWSER_CAMERA publish credential. Only the hash is stored; the token is shown once.
+    publish_token_hash: Mapped[str | None] = mapped_column(sa.String(64))
+    publish_token_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    publish_token_used_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    publish_token_used_ip: Mapped[str | None] = mapped_column(sa.String(64))
     last_frame_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     last_error_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     last_error_text: Mapped[str | None] = mapped_column(sa.String(500))

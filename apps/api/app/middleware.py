@@ -140,6 +140,7 @@ class RateLimitConfig:
 
 
 _AUTH_PATH = re.compile(r"^/api/(auth/(login|refresh)|devices/claim)$")
+_MEDIA_HOOK_PATH = "/api/media/auth"
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -191,6 +192,10 @@ class RateLimitMiddleware:
             decision = await self.limiter.check(
                 f"auth:{ip}", cfg.auth_limit, cfg.auth_window, fail_closed=True
             )
+        elif path == _MEDIA_HOOK_PATH:
+            # Called by MediaMTX from one address. The handler rate limits failures per
+            # end-user address, so a flood at the media server cannot exhaust a shared bucket.
+            pass
         elif method in _WRITE_METHODS and path.startswith("/api/"):
             # Bucket by credential when present so one noisy user behind a shared NAT does not
             # starve colleagues; the token is hashed so it never sits in limiter storage.

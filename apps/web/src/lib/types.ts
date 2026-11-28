@@ -31,7 +31,13 @@ export interface CameraSource {
   id: string;
   name: string;
   location: string | null;
-  kind: 'RTSP_DIRECT' | 'CONNECTOR' | 'EDGE_AGENT';
+  kind:
+    | 'RTSP_DIRECT'
+    | 'CONNECTOR'
+    | 'EDGE_AGENT'
+    | 'BROWSER_CAMERA'
+    | 'HTTP_MJPEG'
+    | 'HLS';
   status: SourceStatus;
   /** Credentials stripped. The real URL never leaves the API. */
   redactedUrl: string;
@@ -44,6 +50,23 @@ export interface CameraSource {
   lastErrorText: string | null;
   zones?: Zone[];
   triggerCount?: number;
+  /** Online with a frame in the last 30 seconds. */
+  streaming?: boolean;
+}
+
+export interface PublishToken {
+  token: string;
+  expiresAt: string;
+  whipUrl: string;
+}
+
+export interface DiscoveredCamera {
+  address: string;
+  xaddrs: string[];
+  urn: string | null;
+  name: string | null;
+  hardware: string | null;
+  location: string | null;
 }
 
 export type ActionTypeId =

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import sqlalchemy as sa
@@ -11,7 +12,7 @@ from sqlalchemy.orm import selectinload
 from visionpilot_core.constants import Streams
 from visionpilot_core.contracts import SourceControl
 from visionpilot_core.crypto import encrypt_secret, redact_stream_url
-from visionpilot_core.enums import SourceStatus
+from visionpilot_core.enums import SourceKind, SourceStatus
 from visionpilot_core.presets import get_preset
 
 from ..config import get_settings
@@ -30,6 +31,7 @@ from ..schemas import (
     ZoneUpdate,
 )
 from ..services import audit
+from ..services import camera_sources as cams
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +50,29 @@ def _zone_out(zone: Zone) -> ZoneOut:
         color=zone.color,
         polygon=list(zone.polygon or []),
     )
+
+
+STREAMING_WINDOW = timedelta(seconds=30)
+
+
+def _is_streaming(source: CameraSource) -> bool:
+    last = source.last_frame_at
+    if last is None or source.status is not SourceStatus.ONLINE:
+        return False
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=UTC)
+    return datetime.now(UTC) - last <= STREAMING_WINDOW
+
+
+def _unprocessable(detail: str) -> HTTPException:
+    return HTTPException(status_code=422, detail=detail)
+
+
+async def _check_public_http(url: str) -> None:
+    try:
+        await cams.check_http_url_public(url)
+    except cams.UnsafeUrl as exc:
+        raise _unprocessable(f"Stream URL is not allowed: {exc}") from exc
 
 
 def _source_out(source: CameraSource, trigger_count: int = 0) -> SourceOut:
@@ -73,6 +98,7 @@ def _source_out(source: CameraSource, trigger_count: int = 0) -> SourceOut:
         created_at=source.created_at,
         zones=[_zone_out(z) for z in source.zones],
         trigger_count=trigger_count,
+        streaming=_is_streaming(source),
     )
 
 
@@ -194,20 +220,48 @@ async def create_source(
         )
 
     settings = get_settings()
+
+    needed_flag = cams.KIND_FLAGS.get(body.kind)
+    if needed_flag and not await cams.flag_on(
+        request.app.state.flags, session, user.org_id, user.id, needed_flag
+    ):
+        # Same answer a disabled feature gives everywhere else.
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    if body.kind is SourceKind.BROWSER_CAMERA:
+        if not cams.browser_camera_configured(settings):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Browser cameras are not configured on this server",
+            )
+        # The URL contains the source id, so it is set after the row has an id.
+        stream_url = "rtsp://pending/"
+        redacted = "webrtc://this-device"
+    else:
+        assert body.stream_url is not None  # enforced by SourceCreate
+        stream_url = body.stream_url
+        redacted = redact_stream_url(stream_url)
+        if body.kind in cams.HTTP_KINDS:
+            await _check_public_http(stream_url)
+
     source = CameraSource(
         org_id=user.org_id,
         name=body.name,
         location=body.location,
         kind=body.kind,
         status=SourceStatus.PENDING,
-        encrypted_url=encrypt_secret(body.stream_url, settings.CREDENTIAL_ENCRYPTION_KEY),
-        redacted_url=redact_stream_url(body.stream_url),
+        encrypted_url=encrypt_secret(stream_url, settings.CREDENTIAL_ENCRYPTION_KEY),
+        redacted_url=redacted,
         timezone=body.timezone,
         sample_fps=body.sample_fps,
         burst_fps=body.burst_fps,
     )
     session.add(source)
     await session.flush()
+    if body.kind is SourceKind.BROWSER_CAMERA:
+        source.encrypted_url = encrypt_secret(
+            cams.internal_rtsp_url(source.id, settings), settings.CREDENTIAL_ENCRYPTION_KEY
+        )
 
     await audit.record(
         session,
@@ -246,6 +300,14 @@ async def update_source(
             changed.append(field)
 
     if body.stream_url is not None:
+        if source.kind is SourceKind.BROWSER_CAMERA:
+            raise _unprocessable("A browser camera has no stream URL")
+        try:
+            body.stream_url = cams.check_url_syntax(source.kind, body.stream_url)
+        except ValueError as exc:
+            raise _unprocessable(str(exc)) from exc
+        if source.kind in cams.HTTP_KINDS:
+            await _check_public_http(body.stream_url)
         settings = get_settings()
         source.encrypted_url = encrypt_secret(body.stream_url, settings.CREDENTIAL_ENCRYPTION_KEY)
         source.redacted_url = redact_stream_url(body.stream_url)

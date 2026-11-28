@@ -90,6 +90,26 @@ class Settings(BaseSettings):
     DEVICE_MISSED_HEARTBEATS: int = 3
     DEVICE_PROVISIONING_TTL_SECONDS: int = 86_400
 
+    # ---------------- browser cameras (MediaMTX) ----------------
+    #: Internal RTSP base the ingest workers read from. Not exposed publicly.
+    MEDIAMTX_RTSP_URL: str = "rtsp://mediamtx:8554"
+    #: Public WHIP base the browser publishes to, e.g. https://media.example.com
+    MEDIAMTX_WHIP_URL: str = ""
+    #: MediaMTX control API, used to kick a publisher on Stop. Optional.
+    MEDIAMTX_API_URL: str = ""
+    #: Credentials the ingest workers present when reading. Empty disables browser cameras.
+    MEDIAMTX_READ_USER: str = "ingest"
+    MEDIAMTX_READ_PASSWORD: str = ""
+    #: Credentials the API presents to the MediaMTX control API.
+    MEDIAMTX_API_USER: str = "api"
+    MEDIAMTX_API_PASSWORD: str = ""
+    #: Shared secret MediaMTX appends to the auth hook URL. Empty disables the hook.
+    MEDIAMTX_HOOK_SECRET: str = ""
+    PUBLISH_TOKEN_TTL_SECONDS: int = 60
+    #: Follow-up WHIP requests (ICE trickle, teardown) may reuse a just-consumed token from the
+    #: same address for this long.
+    PUBLISH_TOKEN_GRACE_SECONDS: int = 30
+
     # ---------------- hardening ----------------
     #: Largest accepted request body. Larger requests get 413.
     MAX_REQUEST_BYTES: int = 1_000_000

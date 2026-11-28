@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import { BrowserCameraProvider } from '@/lib/browser-camera';
 import { FlagsProvider, useFlags } from '@/lib/flags';
 import { Button, Spinner } from '@/components/ui';
 
@@ -18,7 +19,9 @@ const DEVICES_NAV = { href: '/devices', label: 'Devices' };
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <FlagsProvider>
-      <AppShell>{children}</AppShell>
+      <BrowserCameraProvider>
+        <AppShell>{children}</AppShell>
+      </BrowserCameraProvider>
     </FlagsProvider>
   );
 }

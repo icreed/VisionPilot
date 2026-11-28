@@ -1,0 +1,40 @@
+# MediaMTX for browser cameras. NOT verified here (no Docker in the development sandbox):
+# check these keys against the MediaMTX version you pin before relying on them.
+#
+# Flow: browser --WHIP/WebRTC--> MediaMTX --RTSP (internal network only)--> ingest.
+# Every publish and read request is checked by the API through externalAuthenticationURL.
+# authHTTPAddress and webrtcAllowOrigin hold deployment values, so docker-compose.yml sets
+# them through MTX_AUTHHTTPADDRESS and MTX_WEBRTCALLOWORIGIN instead of this file.
+
+logLevel: info
+
+# Auth: one HTTP hook for publish, read and API access. Anything but 2xx is a refusal.
+authMethod: http
+
+# Only the protocols we use. RTSP is for the ingest workers, on the internal network.
+rtsp: yes
+rtspAddress: :8554
+rtspTransports: [tcp]
+rtmp: no
+hls: no
+srt: no
+
+# WHIP ingest. Published by compose on 8889 behind a TLS reverse proxy in production.
+webrtc: yes
+webrtcAddress: :8889
+webrtcICEServers2:
+  - urls: [stun:stun.l.google.com:19302]
+
+# Control API, used by the VisionPilot API to kick a publisher on Stop. Internal only.
+api: yes
+apiAddress: :9997
+
+metrics: no
+pprof: no
+playback: no
+
+# Streams are created on first publish; the hook only accepts source ids.
+pathDefaults:
+  source: publisher
+paths:
+  all_others:

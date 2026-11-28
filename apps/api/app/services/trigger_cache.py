@@ -139,6 +139,7 @@ class TriggerCache:
                 source_id=source.id,
                 org_id=source.org_id,
                 stream_url=stream_url,
+                kind=source.kind.value,
                 sample_fps=source.sample_fps,
                 burst_fps=source.burst_fps,
                 timezone=source.timezone,

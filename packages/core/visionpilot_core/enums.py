@@ -52,6 +52,13 @@ class SourceKind(str, Enum):
     CONNECTOR = "CONNECTOR"
     #: Relay plus local Stage 0/1 (phase 2).
     EDGE_AGENT = "EDGE_AGENT"
+    #: Phone or laptop camera published over WebRTC (WHIP) to MediaMTX, which republishes it as
+    #: an internal RTSP stream so the ingest path is unchanged.
+    BROWSER_CAMERA = "BROWSER_CAMERA"
+    #: IP camera serving multipart MJPEG over http(s).
+    HTTP_MJPEG = "HTTP_MJPEG"
+    #: IP camera or gateway serving an HLS playlist over http(s).
+    HLS = "HLS"
 
 
 class SourceStatus(str, Enum):
