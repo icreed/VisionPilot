@@ -115,6 +115,7 @@ interface Draft {
   expression: string;
   enabled: boolean;
   triggerId: string;
+  actionTriggerId: string;
   modes: ArmingMode[];
   useSchedule: boolean;
   tz: string;
@@ -131,6 +132,7 @@ function emptyDraft(): Draft {
     expression: '',
     enabled: true,
     triggerId: '',
+    actionTriggerId: '',
     modes: [...ARMING_MODES],
     useSchedule: false,
     tz: '',
@@ -148,6 +150,7 @@ function draftFrom(rule: Rule): Draft {
     expression: rule.expression,
     enabled: rule.enabled,
     triggerId: rule.triggerId ?? '',
+    actionTriggerId: rule.actionTriggerId ?? '',
     modes: rule.modes,
     useSchedule: rule.schedule !== null,
     tz: rule.schedule?.tz ?? '',
@@ -210,6 +213,8 @@ function RuleEditor({
       expression: draft.expression.trim(),
       enabled: draft.enabled,
       triggerId: draft.triggerId === '' ? null : draft.triggerId,
+      actionTriggerId:
+        draft.triggerId === '' && draft.actionTriggerId !== '' ? draft.actionTriggerId : null,
       modes: draft.modes,
       schedule: scheduleOf(draft),
       confidenceBoost: Number(draft.confidenceBoost),
@@ -320,7 +325,7 @@ function RuleEditor({
           </div>
         </Field>
 
-        <Field label="Attach to trigger" hint="Leave empty for a standalone rule. Standalone rules only record a firing and a live message for now; they do not send alerts or run actions.">
+        <Field label="Attach to trigger" hint="Leave empty for a standalone rule. A standalone rule records a firing and a live message, and can also run the actions of a trigger you pick below.">
           <Select value={draft.triggerId} onChange={(e) => set({ triggerId: e.target.value })}>
             <option value="">Standalone</option>
             {triggers.map((t) => (
@@ -330,6 +335,19 @@ function RuleEditor({
             ))}
           </Select>
         </Field>
+
+        {draft.triggerId === '' && (
+          <Field label="Run actions of trigger" hint="When the rule fires, the actions of this trigger run with the same tiers, confirmation and cooldown as a detection. Leave empty to only record the firing.">
+            <Select value={draft.actionTriggerId} onChange={(e) => set({ actionTriggerId: e.target.value })}>
+              <option value="">None</option>
+              {triggers.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Confidence boost" hint="0 to 0.3">

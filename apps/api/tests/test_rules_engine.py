@@ -9,11 +9,24 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import sqlalchemy as sa
 from httpx import AsyncClient
-from test_devices import _create, _provision, env  # noqa: F401 - fixture reused from device tests
+from test_devices import (  # noqa: F401 - env fixture reused from device tests
+    NO_CONFIRM,
+    _create,
+    _online_device,
+    _provision,
+    env,
+)
 from visionpilot_core.devices import protocol
-from visionpilot_core.enums import EventStatus, PipelineStage
+from visionpilot_core.enums import (
+    ActionTier,
+    ActionType,
+    DeliveryStatus,
+    EventStatus,
+    PipelineStage,
+)
 
 from app.models import (
+    ActionDelivery,
     ArmingState,
     AuditLog,
     Event,
@@ -22,9 +35,11 @@ from app.models import (
     SensorHistory,
     SensorInput,
     Trigger,
+    TriggerAction,
 )
 from app.services import rules_engine
 from app.services.flags import ensure_defaults
+from app.services.orchestrator import ActionOrchestrator
 
 KEY = "feature.rules_engine"
 
@@ -966,3 +981,246 @@ class TestTriggerGate:
             await session.commit()
         flags = env.client._app.state.flags  # noqa: SLF001
         assert (await self._gate(session_factory, flags, seeded, trigger_id)).allowed
+
+
+# ------------------------------------------------------------------ standalone rule actions
+
+
+async def _action_trigger(session_factory, seeded, device_id: str, cooldown: int = 0) -> str:  # noqa: ANN001
+    async with session_factory() as session:
+        trigger = Trigger(
+            org_id=seeded["org_id"],
+            source_id=seeded["source_id"],
+            name="alarm",
+            preset_id="person_in_zone",
+            config={},
+            cooldown_seconds=cooldown,
+        )
+        session.add(trigger)
+        await session.flush()
+        session.add(
+            TriggerAction(
+                trigger_id=trigger.id,
+                type=ActionType.RELAY,
+                tier=ActionTier.PHYSICAL,
+                config={"deviceId": device_id, "state": True, "durationSeconds": 15},
+                include_thumbnail=False,
+                escalate_after_seconds=None,
+            )
+        )
+        await session.commit()
+        return trigger.id
+
+
+async def _deliveries(session_factory) -> list[ActionDelivery]:  # noqa: ANN001
+    async with session_factory() as session:
+        return list((await session.execute(sa.select(ActionDelivery))).scalars().all())
+
+
+async def _events(session_factory) -> list[Event]:  # noqa: ANN001
+    async with session_factory() as session:
+        return list((await session.execute(sa.select(Event))).scalars().all())
+
+
+class TestStandaloneActions:
+    async def _setup(self, env, seeded, auth, session_factory, monkeypatch, cooldown=0, **dev):  # noqa: ANN001, ANN003, ANN202
+        monkeypatch.setenv("NOTIFICATIONS_DRY_RUN", "false")
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded, **(dev or NO_CONFIRM))
+        trigger_id = await _action_trigger(session_factory, seeded, sim.device_id, cooldown)
+        rule = (
+            await env.client.post(
+                "/api/rules",
+                headers=owner,
+                json={
+                    "name": "Away alarm",
+                    "expression": 'arming.mode == "away"',
+                    "cooldownSeconds": 600,
+                    "actionTriggerId": trigger_id,
+                },
+            )
+        ).json()
+        assert rule["actionTriggerId"] == trigger_id
+        worker = rules_engine.RulesWorker(
+            env.client._app.state.flags,  # noqa: SLF001
+            orchestrator=ActionOrchestrator(),
+        )
+        return owner, sim, trigger_id, rule, worker
+
+    async def test_firing_runs_actions_once_and_is_audited(
+        self, rules_on, seeded: dict, auth, session_factory, monkeypatch
+    ) -> None:  # noqa: ANN001
+        env = rules_on
+        owner, sim, trigger_id, rule, worker = await self._setup(
+            env, seeded, auth, session_factory, monkeypatch
+        )
+        await env.client.put("/api/arming", headers=owner, json={"mode": "AWAY"})
+        now = datetime.now(UTC)
+        assert (await worker.tick(now))["firings"] == 1
+        [delivery] = await _deliveries(session_factory)
+        assert delivery.status is DeliveryStatus.DELIVERED
+        assert len(env.commands) == 1
+        [event] = await _events(session_factory)
+        assert event.trigger_id == trigger_id and event.status is EventStatus.CONFIRMED
+        [fired] = await _audit(session_factory, "rule.fired")
+        assert fired.metadata_json["eventId"] == event.id
+
+        # The same event planned again, or the edge seen again, sends nothing more.
+        await worker.dispatch_events([event.id])
+        assert (await worker.tick(now + timedelta(seconds=15)))["firings"] == 0
+        assert len(await _deliveries(session_factory)) == 1
+        assert len(env.commands) == 1
+        # The same instant cannot create a second event (idempotent dedup key).
+        async with session_factory() as session:
+            loaded = (await session.execute(sa.select(Rule))).scalar_one()
+            assert await worker._action_event(session, loaded, now, "AWAY") is None  # noqa: SLF001
+
+    async def test_rule_cooldown_blocks_a_second_run(
+        self, rules_on, seeded: dict, auth, session_factory, monkeypatch
+    ) -> None:  # noqa: ANN001
+        env = rules_on
+        owner, _, _, _, worker = await self._setup(env, seeded, auth, session_factory, monkeypatch)
+        now = datetime.now(UTC)
+        await env.client.put("/api/arming", headers=owner, json={"mode": "AWAY"})
+        await worker.tick(now)
+        await env.client.put("/api/arming", headers=owner, json={"mode": "HOME"})
+        await worker.tick(now + timedelta(seconds=20))
+        await env.client.put("/api/arming", headers=owner, json={"mode": "AWAY"})
+        assert (await worker.tick(now + timedelta(seconds=40)))["firings"] == 0
+        assert len(await _events(session_factory)) == 1
+        assert len(env.commands) == 1
+
+    async def test_trigger_cooldown_records_but_does_not_act(
+        self, rules_on, seeded: dict, auth, session_factory, monkeypatch
+    ) -> None:  # noqa: ANN001
+        env = rules_on
+        owner, _, trigger_id, _, worker = await self._setup(
+            env, seeded, auth, session_factory, monkeypatch, cooldown=3600
+        )
+        # An ordinary detection on the trigger just alerted.
+        await _make_event(session_factory, seeded, trigger_id, datetime.now(UTC), "earlier")
+        await env.client.put("/api/arming", headers=owner, json={"mode": "AWAY"})
+        assert (await worker.tick())["firings"] == 1
+        events = await _events(session_factory)
+        assert sorted(e.status.value for e in events) == ["CONFIRMED", "SUPPRESSED"]
+        assert await _deliveries(session_factory) == []
+        assert env.commands == []
+
+    async def test_confirmation_is_still_required(
+        self, rules_on, seeded: dict, auth, session_factory, monkeypatch
+    ) -> None:  # noqa: ANN001
+        env = rules_on
+        owner, _, _, _, worker = await self._setup(
+            env, seeded, auth, session_factory, monkeypatch, requiresConfirmation=True
+        )
+        await env.client.put("/api/arming", headers=owner, json={"mode": "AWAY"})
+        assert (await worker.tick())["firings"] == 1
+        [delivery] = await _deliveries(session_factory)
+        assert delivery.status is DeliveryStatus.AWAITING_CONFIRMATION
+        assert env.commands == []
+
+    async def test_without_an_action_trigger_only_the_firing_is_recorded(
+        self, rules_on, seeded: dict, auth, session_factory
+    ) -> None:
+        env = rules_on
+        owner = await auth(seeded["owner_email"])
+        await env.client.post(
+            "/api/rules", headers=owner, json={"name": "r", "expression": 'arming.mode == "away"'}
+        )
+        worker = rules_engine.RulesWorker(
+            env.client._app.state.flags,  # noqa: SLF001
+            orchestrator=ActionOrchestrator(),
+        )
+        await env.client.put("/api/arming", headers=owner, json={"mode": "AWAY"})
+        assert (await worker.tick())["firings"] == 1
+        assert await _events(session_factory) == []
+
+    async def test_action_trigger_is_org_scoped_and_not_combined_with_a_gate(
+        self, rules_on, seeded: dict, auth, session_factory
+    ) -> None:
+        env = rules_on
+        owner = await auth(seeded["owner_email"])
+        body = {"name": "r", "expression": "true"}
+        missing = await env.client.post(
+            "/api/rules", headers=owner, json={**body, "actionTriggerId": "trg_nope"}
+        )
+        assert missing.status_code == 400
+        trigger_id = await _trigger(session_factory, seeded)
+        both = await env.client.post(
+            "/api/rules",
+            headers=owner,
+            json={**body, "triggerId": trigger_id, "actionTriggerId": trigger_id},
+        )
+        assert both.status_code == 400
+
+
+class TestWorkerLease:
+    async def test_lease_is_released_after_each_tick_and_ttl_is_below_the_tick(
+        self, rules_on
+    ) -> None:
+        assert rules_engine.WORKER_LEASE_TTL_SECONDS < rules_engine.WORKER_TICK_SECONDS
+        held: dict[str, int] = {}
+
+        async def lease(name: str, ttl: int) -> bool:
+            if name in held:
+                return False
+            held[name] = ttl
+            return True
+
+        async def release(name: str) -> None:
+            held.pop(name, None)
+
+        worker = rules_engine.RulesWorker(
+            rules_on.client._app.state.flags,  # noqa: SLF001
+            lease=lease,
+            release=release,
+        )
+        assert await worker.tick() is not None and held == {}
+        assert held == {}
+
+    async def test_lease_is_released_even_when_the_tick_fails(self, rules_on, monkeypatch) -> None:  # noqa: ANN001
+        held = {"rules-evaluator"}
+
+        async def lease(name: str, ttl: int) -> bool:
+            held.add(name)
+            return True
+
+        async def release(name: str) -> None:
+            held.discard(name)
+
+        worker = rules_engine.RulesWorker(
+            rules_on.client._app.state.flags,  # noqa: SLF001
+            lease=lease,
+            release=release,
+        )
+
+        async def boom(now):  # noqa: ANN001, ANN202
+            raise RuntimeError
+
+        monkeypatch.setattr(worker, "_tick", boom)
+        with pytest.raises(RuntimeError):
+            await worker.tick()
+        assert held == set()
+
+
+class TestDebounceKeepsFinalState:
+    async def test_last_history_row_matches_the_sensor_after_a_flap(
+        self, rules_on, seeded: dict, auth, session_factory, monkeypatch
+    ) -> None:  # noqa: ANN001
+        monkeypatch.setattr(rules_engine, "SENSOR_HISTORY_MIN_GAP_SECONDS", 5)
+        env = rules_on
+        owner = await auth(seeded["owner_email"])
+        device, sim = await _sensor_device(env, owner, seeded)
+        await sim.heartbeat(sensors=[_sensor("Door", False)])
+        await sim.heartbeat(sensors=[_sensor("Door", True)])
+        await sim.heartbeat(sensors=[_sensor("Door", False)])  # inside the gap
+        async with session_factory() as session:
+            sensor = (await session.execute(sa.select(SensorInput))).scalar_one()
+            rows = (
+                (await session.execute(sa.select(SensorHistory).order_by(SensorHistory.at.desc())))
+                .scalars()
+                .all()
+            )
+        assert sensor.active is False
+        assert rows[0].active is False
+        assert len(rows) <= 2

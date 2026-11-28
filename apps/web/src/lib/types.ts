@@ -503,6 +503,7 @@ export interface Rule {
   expression: string;
   enabled: boolean;
   triggerId: string | null;
+  actionTriggerId: string | null;
   modes: ArmingMode[];
   schedule: RuleSchedule | null;
   confidenceBoost: number;

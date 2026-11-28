@@ -717,6 +717,8 @@ class RuleCreate(CamelModel):
     expression: Annotated[str, Field(min_length=1, max_length=500)]
     enabled: bool = True
     trigger_id: str | None = None
+    #: Standalone rules only. The trigger whose actions run when the rule fires.
+    action_trigger_id: str | None = None
     modes: Annotated[list[ArmingMode], Field(min_length=1, max_length=3)] = Field(
         default_factory=lambda: list(ArmingMode)
     )
@@ -730,6 +732,7 @@ class RuleUpdate(CamelModel):
     expression: Annotated[str | None, Field(min_length=1, max_length=500)] = None
     enabled: bool | None = None
     trigger_id: str | None = None
+    action_trigger_id: str | None = None
     modes: Annotated[list[ArmingMode] | None, Field(min_length=1, max_length=3)] = None
     schedule: Schedule | None = None
     confidence_boost: Annotated[float | None, Field(ge=0, le=0.3)] = None
@@ -742,6 +745,7 @@ class RuleOut(CamelModel):
     expression: str
     enabled: bool
     trigger_id: str | None = None
+    action_trigger_id: str | None = None
     modes: list[ArmingMode]
     schedule: dict[str, Any] | None = None
     confidence_boost: float

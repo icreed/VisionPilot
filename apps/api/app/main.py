@@ -55,7 +55,7 @@ from .services.mosquitto_export import BrokerSync
 from .services.mqtt import AiomqttTransport, MqttTransport, MqttUnavailable
 from .services.orchestrator import ActionOrchestrator
 from .services.ratelimit import RateLimiter, RedisBackend
-from .services.rules_engine import RulesWorker
+from .services.rules_engine import WORKER_TICK_SECONDS, RulesWorker
 from .services.safefetch import safe_request
 from .services.stepup import build_verifier
 from .services.storage import Storage
@@ -214,10 +214,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async def rules_lease(name: str, ttl: int) -> bool:
             return bool(await bus.client.set(f"vp:lease:{name}", 1, nx=True, ex=ttl))
 
-        rules_worker = RulesWorker(app.state.flags, realtime, lease=rules_lease)
+        async def rules_release(name: str) -> None:
+            await bus.client.delete(f"vp:lease:{name}")
+
+        rules_worker = RulesWorker(
+            app.state.flags,
+            realtime,
+            lease=rules_lease,
+            release=rules_release,
+            orchestrator=orchestrator,
+        )
         scheduler.add_job(
             rules_worker.tick,
-            IntervalTrigger(seconds=15),
+            IntervalTrigger(seconds=WORKER_TICK_SECONDS),
             id="rules-evaluator",
             max_instances=1,
         )

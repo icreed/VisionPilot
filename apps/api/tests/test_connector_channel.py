@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import struct
 from datetime import UTC, datetime, timedelta
 
@@ -443,6 +444,7 @@ def _frame_headers(env: dict, source_id: str, body: bytes, **kw) -> dict[str, st
         proto.FRAME_HEADER_TS: str(ts),
         proto.FRAME_HEADER_SIGNATURE: signature,
         proto.FRAME_HEADER_MOTION: str(motion),
+        proto.FRAME_HEADER_SHA256: hashlib.sha256(body).hexdigest(),
     }
 
 
@@ -521,6 +523,56 @@ class TestFrameUpload:
         stale = _frame_headers(env, source_id, body, ts=protocol.epoch() - 3600)
         assert (await env["client"].post(url, content=body, headers=stale)).status_code == 401
         assert env["bus"].published == []
+
+    async def test_bad_signature_or_digest_is_refused_before_the_body_is_read(
+        self, env, session_factory, monkeypatch
+    ) -> None:  # noqa: ANN001
+        from app.routers import connectors as router
+
+        reads: list[int] = []
+        original = router._read_capped
+
+        async def spy(request, limit):  # noqa: ANN001, ANN202
+            reads.append(limit)
+            return await original(request, limit)
+
+        monkeypatch.setattr(router, "_read_capped", spy)
+        source_id = await _frame_source(env, session_factory)
+        url = f"/api/connectors/frames/{source_id}"
+        body = b"\xff\xd8" + b"0" * 100
+        client = env["client"]
+        # Wrong key.
+        bad = _frame_headers(env, source_id, body, key=b"\x02" * 32)
+        assert (await client.post(url, content=body, headers=bad)).status_code == 401
+        # Missing or malformed digest header.
+        headers = _frame_headers(env, source_id, body)
+        del headers[proto.FRAME_HEADER_SHA256]
+        assert (await client.post(url, content=body, headers=headers)).status_code == 401
+        # Declared size over the cap: refused from the header, nothing read.
+        huge = b"\xff\xd8" + b"0" * (proto.MAX_FRAME_BYTES + 10)
+        response = await client.post(
+            url, content=huge, headers=_frame_headers(env, source_id, huge)
+        )
+        assert response.status_code == 413
+        assert reads == []
+        # Valid signature but the body does not match the signed digest: read, then refused.
+        other = b"\xff\xd8" + b"1" * 100
+        mismatch = _frame_headers(env, source_id, body)
+        assert (await client.post(url, content=other, headers=mismatch)).status_code == 401
+        assert env["bus"].published == []
+
+    async def test_streamed_body_over_the_cap_stops_at_the_cap(self) -> None:
+        from app.routers.connectors import _read_capped
+
+        class Fake:
+            headers: dict[str, str] = {}  # noqa: RUF012
+
+            async def stream(self):  # noqa: ANN202
+                for _ in range(10):
+                    yield b"x" * 300
+
+        assert await _read_capped(Fake(), 1000) is None  # type: ignore[arg-type]
+        assert len(await _read_capped(Fake(), 5000) or b"") == 3000  # type: ignore[arg-type]
 
     async def test_non_jpeg_and_oversize_are_refused(self, env, session_factory) -> None:  # noqa: ANN001
         source_id = await _frame_source(env, session_factory)

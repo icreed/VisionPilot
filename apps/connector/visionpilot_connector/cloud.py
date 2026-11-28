@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
 from datetime import datetime
 from typing import Protocol
@@ -169,6 +170,7 @@ class CloudClient:
             proto.FRAME_HEADER_TS: str(ts),
             proto.FRAME_HEADER_SIGNATURE: signature,
             proto.FRAME_HEADER_MOTION: str(round(motion, 4)),
+            proto.FRAME_HEADER_SHA256: hashlib.sha256(jpeg).hexdigest(),
             "content-type": "image/jpeg",
         }
         try:

@@ -261,10 +261,26 @@ FRAME_HEADER_SOURCE = "x-source-id"
 FRAME_HEADER_TS = "x-timestamp"
 FRAME_HEADER_SIGNATURE = "x-signature"
 FRAME_HEADER_MOTION = "x-motion-score"
+#: Hex SHA-256 of the body. Signed, so the server can check the signature before it reads the
+#: body and then compare the digest of what it actually received.
+FRAME_HEADER_SHA256 = "x-content-sha256"
 
 
 def frame_signature(
     key: bytes, *, connector_id: str, source_id: str, ts: int, body: bytes, motion: float = 0.0
+) -> str:
+    return frame_signature_for_digest(
+        key,
+        connector_id=connector_id,
+        source_id=source_id,
+        ts=ts,
+        sha256=hashlib.sha256(body).hexdigest(),
+        motion=motion,
+    )
+
+
+def frame_signature_for_digest(
+    key: bytes, *, connector_id: str, source_id: str, ts: int, sha256: str, motion: float = 0.0
 ) -> str:
     return sign_bytes(
         key,
@@ -274,10 +290,38 @@ def frame_signature(
                 "source_id": source_id,
                 "ts": ts,
                 "motion": round(motion, 4),
-                "sha256": hashlib.sha256(body).hexdigest(),
+                "sha256": sha256,
             }
         ),
     )
+
+
+def verify_frame_header(
+    key: bytes,
+    *,
+    connector_id: str,
+    source_id: str,
+    ts: int,
+    signature: str,
+    sha256: str,
+    motion: float = 0.0,
+    now: datetime | None = None,
+) -> Rejection | None:
+    """Check the signature over the claimed body digest, before the body is read.
+
+    The caller must then confirm that the SHA-256 of the received body equals ``sha256``.
+    """
+    expected = frame_signature_for_digest(
+        key, connector_id=connector_id, source_id=source_id, ts=ts, sha256=sha256, motion=motion
+    )
+    if not hmac.compare_digest(expected, signature):
+        return Rejection.BAD_SIGNATURE
+    drift = ts - epoch(now)
+    if drift > MAX_SKEW_SECONDS:
+        return Rejection.NOT_YET_VALID
+    if -drift > MAX_SKEW_SECONDS:
+        return Rejection.EXPIRED
+    return None
 
 
 def verify_frame(
@@ -309,6 +353,7 @@ __all__ = [
     "CommandPollReply",
     "FRAME_HEADER_CONNECTOR",
     "FRAME_HEADER_MOTION",
+    "FRAME_HEADER_SHA256",
     "FRAME_HEADER_SIGNATURE",
     "FRAME_HEADER_SOURCE",
     "FRAME_HEADER_TS",
@@ -320,8 +365,10 @@ __all__ = [
     "StateReceipt",
     "StateUpload",
     "frame_signature",
+    "frame_signature_for_digest",
     "sign_request",
     "verify_frame",
+    "verify_frame_header",
     "verify_request",
     "verify_response",
     "AssignedSource",

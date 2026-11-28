@@ -1180,6 +1180,11 @@ class Rule(Base, TimestampMixin):
     schedule: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE)
     #: Added to the event confidence when the rule passes (corroboration), capped at 1.
     confidence_boost: Mapped[float] = mapped_column(default=0.0, nullable=False)
+    #: Standalone rules only: the trigger whose actions run when the rule fires. Each firing
+    #: creates an Event on that trigger and the ActionOrchestrator handles it like a detection.
+    action_trigger_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("triggers.id", ondelete="SET NULL")
+    )
     #: Minimum seconds between firings of a standalone rule.
     cooldown_seconds: Mapped[int] = mapped_column(default=60, nullable=False)
     last_fired_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))

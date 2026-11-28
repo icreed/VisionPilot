@@ -12,6 +12,7 @@ event history is fetched only when a compiled expression says it needs it.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -20,7 +21,13 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from visionpilot_core.devices.protocol import SensorReading
-from visionpilot_core.enums import ArmingMode, ArmingSource, EventStatus, SensorKind
+from visionpilot_core.enums import (
+    ArmingMode,
+    ArmingSource,
+    EventStatus,
+    PipelineStage,
+    SensorKind,
+)
 from visionpilot_core.rules import (
     Compiled,
     EventFact,
@@ -66,8 +73,12 @@ PRUNE_MAX_BATCHES = 20
 #: A sensor that changes again within this many seconds still updates its state, but writes no
 #: extra history row, so a flapping contact cannot grow the history table without bound.
 SENSOR_HISTORY_MIN_GAP_SECONDS = 5
-#: Name and lifetime of the cross-replica lease the evaluator takes each tick.
-WORKER_LEASE_TTL_SECONDS = 20
+#: Seconds between evaluator ticks. main.py schedules the job with this value.
+WORKER_TICK_SECONDS = 15
+#: Lifetime of the cross-replica lease the evaluator takes each tick. It must stay below the tick
+#: interval, so a lease that is not released (a crash) still expires before the next tick.
+WORKER_LEASE_TTL_SECONDS = 10
+assert WORKER_LEASE_TTL_SECONDS < WORKER_TICK_SECONDS
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -86,11 +97,15 @@ async def org_enabled(flags: FlagService, session: AsyncSession, org_id: str) ->
 
 
 def compile_rule(rule: Rule) -> Compiled | None:
-    """Parse a stored rule. A rule that no longer parses is skipped, never run."""
+    """Parse a stored rule. None means it no longer parses.
+
+    A standalone rule that does not parse never fires. For rules attached to a trigger the caller
+    lets the event pass, so a broken rule cannot suppress an alert (see ``gate_event``).
+    """
     try:
         return parse_expression(rule.expression)
     except ExpressionError as exc:
-        log.warning("rule %s has an invalid expression and was skipped: %s", rule.id, exc)
+        log.warning("rule %s has an invalid expression: %s", rule.id, exc)
         return None
 
 
@@ -286,7 +301,22 @@ async def ingest_sensor_readings(
             if reading.active:
                 sensor.last_active_at = now
             await session.flush()
-            if record_history:
+            latest = None
+            if not record_history:
+                latest = (
+                    await session.execute(
+                        sa.select(SensorHistory)
+                        .where(SensorHistory.sensor_id == sensor.id)
+                        .order_by(SensorHistory.at.desc(), SensorHistory.id.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+            if latest is not None:
+                # Inside the debounce gap: fold the change into the newest row, so history always
+                # ends in the state the sensor really has without adding a row per flap.
+                latest.active = reading.active
+                latest.at = now
+            else:
                 session.add(
                     SensorHistory(sensor_id=sensor.id, org_id=org_id, active=reading.active, at=now)
                 )
@@ -424,9 +454,20 @@ async def gate_event(
 class RulesWorker:
     """Periodic evaluator: arming schedules, standalone rules, history pruning."""
 
-    def __init__(self, flags: FlagService, realtime=None, lease=None) -> None:  # noqa: ANN001
+    def __init__(
+        self,
+        flags: FlagService,
+        realtime=None,  # noqa: ANN001
+        lease=None,  # noqa: ANN001
+        release=None,  # noqa: ANN001
+        orchestrator=None,  # noqa: ANN001
+    ) -> None:
         self.flags = flags
         self.realtime = realtime
+        #: Runs the actions of a trigger when a standalone rule that names one fires.
+        self.orchestrator = orchestrator
+        #: Optional ``async (name) -> None`` that frees the lease once the tick is done.
+        self.release = release
         #: Optional ``async (name, ttl_seconds) -> bool``. With several API replicas it makes
         #: exactly one of them evaluate per tick, so firings are not duplicated.
         self.lease = lease
@@ -448,6 +489,12 @@ class RulesWorker:
             return await self._tick(now or datetime.now(UTC))
         finally:
             self._running = False
+            if self.lease is not None and self.release is not None:
+                try:
+                    await self.release("rules-evaluator")
+                except Exception as exc:  # noqa: BLE001
+                    # The TTL expires it on its own, before the next tick.
+                    log.warning("rules evaluator lease release failed: %s", exc)
 
     async def _org_ids(self, after: str | None) -> list[str]:
         async with session_scope() as session:
@@ -472,23 +519,108 @@ class RulesWorker:
                 break
             after = org_ids[-1]
             for org_id in org_ids:
+                dispatch: list[str] = []
                 try:
                     async with session_scope() as session:
                         if not await org_enabled(self.flags, session, org_id):
                             stats["skipped"] += 1
                             continue
                         stats["orgs"] += 1
-                        mode_changed, fired = await self.evaluate_org(session, org_id, now)
+                        mode_changed, fired = await self.evaluate_org(
+                            session, org_id, now, dispatch=dispatch
+                        )
                         stats["mode_changes"] += int(mode_changed)
                         stats["firings"] += fired
                 except Exception as exc:  # noqa: BLE001
                     log.error("rules evaluation failed for org %s: %s", org_id, exc)
+                    continue
+                await self.dispatch_events(dispatch)
             if len(org_ids) < WORKER_BATCH_ORGS:
                 break
         return stats
 
+    async def dispatch_events(self, event_ids: list[str]) -> None:
+        """Plan and send the deliveries of events created by standalone firings.
+
+        Runs after the firing is committed, in the same two phases as the event consumer, so
+        idempotency keys, tiers and human confirmation apply exactly as for a detection.
+        """
+        if not event_ids or self.orchestrator is None:
+            return
+        for event_id in event_ids:
+            try:
+                async with session_scope() as session:
+                    await self.orchestrator.plan_deliveries(session, event_id)
+                async with session_scope() as session:
+                    await self.orchestrator.execute_pending(session, event_id)
+            except Exception as exc:  # noqa: BLE001
+                log.error("rule actions failed for event %s: %s", event_id, exc)
+
+    async def _action_event(
+        self, session: AsyncSession, rule: Rule, now: datetime, arming_mode: str
+    ) -> str | None:
+        """Create the Event whose trigger actions a standalone firing runs.
+
+        The event is real, so the orchestrator treats it like any detection. It is CONFIRMED, or
+        SUPPRESSED (recorded, no actions) when the trigger's own cooldown has not elapsed since
+        its last confirmed event, which shares the window with ordinary detections.
+        """
+        trigger = (
+            await session.execute(
+                sa.select(Trigger).where(
+                    Trigger.id == rule.action_trigger_id, Trigger.org_id == rule.org_id
+                )
+            )
+        ).scalar_one_or_none()
+        if trigger is None or not trigger.enabled:
+            return None
+        dedup_key = hashlib.sha256(
+            f"rule:{rule.id}:{int(now.timestamp() * 1000)}".encode()
+        ).hexdigest()
+        existing = (
+            await session.execute(
+                sa.select(Event.id).where(
+                    Event.trigger_id == trigger.id, Event.dedup_key == dedup_key
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return None
+        claimed = True
+        if trigger.cooldown_seconds > 0:
+            last = (
+                await session.execute(
+                    sa.select(sa.func.max(Event.detected_at)).where(
+                        Event.trigger_id == trigger.id,
+                        Event.status == EventStatus.CONFIRMED,
+                        Event.detected_at > now - timedelta(seconds=trigger.cooldown_seconds),
+                    )
+                )
+            ).scalar_one_or_none()
+            claimed = last is None
+        event = Event(
+            org_id=rule.org_id,
+            source_id=trigger.source_id,
+            trigger_id=trigger.id,
+            status=EventStatus.CONFIRMED if claimed else EventStatus.SUPPRESSED,
+            stage=PipelineStage.STAGE_0_MOTION,
+            confidence=1.0,
+            summary=f"Rule: {rule.name}"[:500],
+            captured_at=now,
+            detected_at=now,
+            dedup_key=dedup_key,
+            detections={"rule": {"id": rule.id, "name": rule.name, "armingMode": arming_mode}},
+        )
+        session.add(event)
+        await session.flush()
+        return event.id if claimed else None
+
     async def evaluate_org(
-        self, session: AsyncSession, org_id: str, now: datetime
+        self,
+        session: AsyncSession,
+        org_id: str,
+        now: datetime,
+        dispatch: list[str] | None = None,
     ) -> tuple[bool, int]:
         tz = (
             await session.execute(sa.select(Organization.timezone).where(Organization.id == org_id))
@@ -531,13 +663,22 @@ class RulesWorker:
                 )
                 rule.last_fired_at = now
                 fired += 1
+                event_id = None
+                if rule.action_trigger_id is not None:
+                    event_id = await self._action_event(session, rule, now, facts.arming_mode)
+                    if event_id is not None and dispatch is not None:
+                        dispatch.append(event_id)
                 await audit.record(
                     session,
                     action="rule.fired",
                     target_type="rule",
                     target_id=rule.id,
                     org_id=org_id,
-                    metadata={"mode": facts.arming_mode},
+                    metadata={
+                        "mode": facts.arming_mode,
+                        "actionTriggerId": rule.action_trigger_id,
+                        "eventId": event_id,
+                    },
                 )
                 if self.realtime is not None:
                     try:

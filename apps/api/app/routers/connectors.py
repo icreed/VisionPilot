@@ -7,6 +7,8 @@ a one-time token, the second by an HMAC signature, and both answer with one unif
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 from datetime import UTC, datetime
 from typing import Annotated
@@ -300,25 +302,36 @@ async def upload_frame(
     if found is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
     connector, source, key = found
-    # The signature covers the body hash, so it can only be verified after the read. Cheap
-    # checks (known connector and source, fresh timestamp, size cap, per-IP budget) come first.
+    # Authenticate before buffering anything: the signature covers the claimed SHA-256 of the
+    # body, so it is checked from headers alone, along with the clock and the declared size.
+    # The body is then read under a streaming cap and its digest must equal the signed one.
     if abs(ts - proto.epoch()) > proto.MAX_SKEW_SECONDS:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
-    body = await _read_capped(request, proto.MAX_FRAME_BYTES)
-    if body is None:
+    digest = headers.get(proto.FRAME_HEADER_SHA256, "").lower()
+    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
+    declared = headers.get("content-length", "")
+    if not declared.isdigit():
+        raise HTTPException(status.HTTP_411_LENGTH_REQUIRED, "Length required")
+    if int(declared) > proto.MAX_FRAME_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Frame too large")
     if (
-        proto.verify_frame(
+        proto.verify_frame_header(
             key,
             connector_id=connector.id,
             source_id=source_id,
             ts=ts,
             signature=signature,
-            body=body,
+            sha256=digest,
             motion=motion,
         )
         is not None
     ):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
+    body = await _read_capped(request, proto.MAX_FRAME_BYTES)
+    if body is None:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Frame too large")
+    if not hmac.compare_digest(hashlib.sha256(body).hexdigest(), digest):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
     # One use per signature inside the skew window. Fails closed if the store is down.
     try:

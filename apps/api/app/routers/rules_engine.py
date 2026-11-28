@@ -399,6 +399,7 @@ def _rule_out(row: Rule) -> RuleOut:
         expression=row.expression,
         enabled=row.enabled,
         trigger_id=row.trigger_id,
+        action_trigger_id=row.action_trigger_id,
         modes=list(row.modes or []),
         schedule=dict(row.schedule) if row.schedule else None,
         confidence_boost=row.confidence_boost,
@@ -432,6 +433,24 @@ async def _check_trigger(session: SessionDep, org_id: str, trigger_id: str | Non
     ).scalar_one()
     if count >= rules_engine.MAX_RULES_PER_TRIGGER:
         raise _bad(f"At most {rules_engine.MAX_RULES_PER_TRIGGER} rules per trigger")
+
+
+async def _check_action_trigger(
+    session: SessionDep, org_id: str, action_trigger_id: str | None, trigger_id: str | None
+) -> None:
+    if action_trigger_id is None:
+        return
+    if trigger_id is not None:
+        raise _bad(
+            "A rule attached to a trigger cannot also run actions; leave actionTriggerId empty"
+        )
+    found = (
+        await session.execute(
+            sa.select(Trigger.id).where(Trigger.id == action_trigger_id, Trigger.org_id == org_id)
+        )
+    ).scalar_one_or_none()
+    if found is None:
+        raise _bad("Action trigger not found")
 
 
 async def _load_rule(session: SessionDep, org_id: str, rule_id: str) -> Rule:
@@ -518,6 +537,7 @@ async def create_rule(
 ) -> RuleOut:
     _check_expression(body.expression)
     await _check_trigger(session, user.org_id, body.trigger_id)
+    await _check_action_trigger(session, user.org_id, body.action_trigger_id, body.trigger_id)
     count = (
         await session.execute(
             sa.select(sa.func.count()).select_from(Rule).where(Rule.org_id == user.org_id)
@@ -528,6 +548,7 @@ async def create_rule(
     row = Rule(
         org_id=user.org_id,
         trigger_id=body.trigger_id,
+        action_trigger_id=body.action_trigger_id,
         name=body.name,
         enabled=body.enabled,
         expression=body.expression,
@@ -545,7 +566,11 @@ async def create_rule(
         target_id=row.id,
         org_id=user.org_id,
         actor_id=user.id,
-        metadata={"name": row.name, "triggerId": row.trigger_id},
+        metadata={
+            "name": row.name,
+            "triggerId": row.trigger_id,
+            "actionTriggerId": row.action_trigger_id,
+        },
         ip=ip,
     )
     await session.commit()
@@ -572,6 +597,11 @@ async def update_rule(
             await _check_trigger(session, user.org_id, body.trigger_id)
         row.trigger_id = body.trigger_id
         row.last_result = False
+        if body.trigger_id is not None and "action_trigger_id" not in fields:
+            row.action_trigger_id = None
+    if "action_trigger_id" in fields:
+        await _check_action_trigger(session, user.org_id, body.action_trigger_id, row.trigger_id)
+        row.action_trigger_id = body.action_trigger_id
     if body.name is not None:
         row.name = body.name
     if body.enabled is not None:
