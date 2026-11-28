@@ -913,6 +913,19 @@ class Device(Base, TimestampMixin):
 
     #: Mosquitto PBKDF2 hash of the broker password. The password itself is shown once.
     mqtt_password_hash: Mapped[str | None] = mapped_column(sa.String(200))
+    #: Client certificate auth. Only the SHA-256 fingerprint, serial and expiry are stored; the
+    #: private key is shown once at issue and never kept.
+    mqtt_cert_fingerprint: Mapped[str | None] = mapped_column(sa.String(64))
+    mqtt_cert_serial: Mapped[str | None] = mapped_column(sa.String(48))
+    mqtt_cert_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Serials of certificates that were replaced or revoked. They feed the broker's CRL.
+    mqtt_revoked_cert_serials: Mapped[list[str]] = mapped_column(
+        JSON_TYPE, default=list, nullable=False
+    )
+    #: Set on revoke and rotate. The broker sync clears it once the live connection is closed.
+    mqtt_disconnect_pending: Mapped[bool] = mapped_column(
+        default=False, server_default=sa.false(), nullable=False
+    )
     #: Per-device HMAC key, AES-GCM encrypted. Needed server-side to sign commands.
     signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
     #: Bumped on every key rotation. Part of what a connector's sealed copy is bound to.

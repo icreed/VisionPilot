@@ -43,6 +43,7 @@ from visionpilot_core.enums import ActionTier, CommandStatus, DeviceKind, Device
 from ..db import rowcount, session_scope
 from ..models import Device, DeviceCommand, DeviceStateLog
 from . import audit, connectors, rules_engine
+from .device_certs import CertIssuer, IssuedCertificate
 from .flags import EvalContext, FlagService
 from .mqtt import MqttTransport, MqttUnavailable
 
@@ -266,12 +267,97 @@ async def rotate_credentials(
     device.provisioning_token_hash = None
     device.provisioning_expires_at = None
     credentials = _issue_credentials(device, broker_url)
+    _retire_certificate(device)
+    device.mqtt_disconnect_pending = True
     # The old credentials are dead, so the device cannot be trusted as online until it
     # reconnects with the new ones.
     if device.status is DeviceStatus.ONLINE:
         device.status = DeviceStatus.OFFLINE
     await session.flush()
     return credentials
+
+
+def _retire_certificate(device: Device) -> None:
+    """Move the current certificate's serial to the revoked list (the CRL source)."""
+    if device.mqtt_cert_serial:
+        device.mqtt_revoked_cert_serials = [
+            *device.mqtt_revoked_cert_serials,
+            device.mqtt_cert_serial,
+        ]
+    device.mqtt_cert_serial = None
+    device.mqtt_cert_fingerprint = None
+    device.mqtt_cert_expires_at = None
+
+
+@dataclass(frozen=True, slots=True)
+class IssuedCertCredentials:
+    """Shown once. The private key is not stored."""
+
+    device_id: str
+    org_id: str
+    certificate: IssuedCertificate
+    signing_key: str | None
+    broker_url: str
+    command_topic: str
+    publish_topics: list[str]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "deviceId": self.device_id,
+            "orgId": self.org_id,
+            "mqttUsername": self.device_id,
+            "certificate": self.certificate.certificate_pem,
+            "privateKey": self.certificate.private_key_pem,
+            "caCertificate": self.certificate.ca_pem,
+            "fingerprint": self.certificate.fingerprint,
+            "serial": self.certificate.serial,
+            "expiresAt": self.certificate.expires_at.isoformat(),
+            "signingKey": self.signing_key,
+            "brokerUrl": self.broker_url,
+            "commandTopic": self.command_topic,
+            "publishTopics": self.publish_topics,
+        }
+
+
+async def issue_certificate(
+    session: AsyncSession, device: Device, issuer: CertIssuer, *, broker_url: str
+) -> IssuedCertCredentials:
+    """Issue a client certificate, replacing any earlier certificate or password.
+
+    Stores the fingerprint, serial and expiry only. The replaced credential is revoked: its
+    serial goes to the CRL and the live connection is closed by the broker sync.
+    """
+    if device.kind is not DeviceKind.RELAY:
+        raise DeviceError("Only own relay devices have broker credentials")
+    if device.status is DeviceStatus.REVOKED:
+        raise DeviceError("Device is revoked")
+    issued = issuer.issue(device.id)
+    _retire_certificate(device)
+    device.provisioning_token_hash = None
+    device.provisioning_expires_at = None
+    device.mqtt_password_hash = None
+    device.mqtt_cert_fingerprint = issued.fingerprint
+    device.mqtt_cert_serial = issued.serial
+    device.mqtt_cert_expires_at = issued.expires_at
+    device.mqtt_disconnect_pending = True
+    signing_key: str | None = None
+    if not device.signing_key_encrypted:
+        signing_key = secrets.token_hex(32)
+        device.signing_key_encrypted = encrypt_secret(signing_key)
+    if device.status is DeviceStatus.ONLINE:
+        device.status = DeviceStatus.OFFLINE
+    await session.flush()
+    return IssuedCertCredentials(
+        device_id=device.id,
+        org_id=device.org_id,
+        certificate=issued,
+        signing_key=signing_key,
+        broker_url=broker_url,
+        command_topic=topics.cmd_topic(device.org_id, device.id),
+        publish_topics=[
+            topics.topic(device.org_id, device.id, leaf) for leaf in topics.DEVICE_PUBLISH_LEAVES
+        ],
+    )
 
 
 async def fail_open_commands(session: AsyncSession, device_id: str, reason: str) -> list[str]:
@@ -299,12 +385,15 @@ async def fail_open_commands(session: AsyncSession, device_id: str, reason: str)
 async def revoke_device(session: AsyncSession, device: Device) -> list[str]:
     """Wipe credentials, stop commands. Returns the command ids that were failed.
 
-    Removing the broker ACL entry is the operator's step (``make mosquitto-config`` then a
-    reload), because Mosquitto reads its password and ACL files, not the API's database.
+    The broker follows through the broker sync: the ACL entry and password disappear, the
+    certificate serial goes into the CRL, and ``mqtt_disconnect_pending`` makes the sync close
+    the live connection once the files are reloaded.
     """
     device.status = DeviceStatus.REVOKED
     device.revoked_at = datetime.now(UTC)
     device.mqtt_password_hash = None
+    _retire_certificate(device)
+    device.mqtt_disconnect_pending = device.kind is DeviceKind.RELAY
     device.signing_key_encrypted = None
     device.previous_signing_key_encrypted = None
     device.previous_key_expires_at = None

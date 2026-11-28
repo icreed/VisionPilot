@@ -48,6 +48,7 @@ from ..services.flags import EvalContext
 from ..services.netguard import UnsafeUrl, resolve_public_url
 
 FLAG = "feature.devices"
+CERT_FLAG = "feature.device_client_certs"
 
 router = APIRouter(
     prefix="/devices",
@@ -167,11 +168,14 @@ async def list_devices(
     return Page[DeviceOut](items=[_device_out(r[0]) for r in rows], next_cursor=next_cursor)
 
 
-def _nudge_broker(request: Request) -> None:
-    """Ask the broker sync to rewrite and reload the broker files. No-op when sync is off."""
+async def _nudge_broker(request: Request) -> None:
+    """Ask the broker sync to rewrite and reload the broker files. No-op when sync is off.
+
+    Also tells the replica that holds the sync lease, which may not be this one.
+    """
     sync = getattr(request.app.state, "broker_sync", None)
     if sync is not None:
-        sync.mark_dirty()
+        await sync.announce()
 
 
 def _check_confirmation_opt_out(requires_confirmation: bool, acknowledged: bool) -> None:
@@ -373,7 +377,7 @@ async def claim_device(
         # One answer for unknown, used, expired and revoked.
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid token")
     await session.commit()
-    _nudge_broker(request)
+    await _nudge_broker(request)
     return credentials.as_dict()
 
 
@@ -396,8 +400,45 @@ async def rotate_credentials(
         ip=ip,
     )
     await session.commit()
-    _nudge_broker(request)
+    await _nudge_broker(request)
     return credentials.as_dict()
+
+
+@router.post("/{device_id}/issue-certificate", dependencies=[Depends(require_flag(CERT_FLAG))])
+async def issue_certificate(
+    device_id: str, request: Request, session: SessionDep, user: AdminDep, ip: ClientIpDep
+) -> dict[str, object]:
+    """Issue a client certificate for the device. The private key is returned once.
+
+    Replaces any password or earlier certificate, which is revoked (CRL and live disconnect).
+    """
+    issuer = getattr(request.app.state, "cert_issuer", None)
+    if issuer is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Device certificate issuing is not configured",
+        )
+    device = await _load_owned(session, user, device_id)
+    try:
+        issued = await devices.issue_certificate(session, device, issuer, broker_url=_broker_url())
+    except devices.DeviceError as exc:
+        raise _bad_request(str(exc)) from exc
+    await audit.record(
+        session,
+        action="device.certificate_issued",
+        target_type="device",
+        target_id=device.id,
+        org_id=user.org_id,
+        actor_id=user.id,
+        metadata={
+            "fingerprint": issued.certificate.fingerprint,
+            "serial": issued.certificate.serial,
+        },
+        ip=ip,
+    )
+    await session.commit()
+    await _nudge_broker(request)
+    return issued.as_dict()
 
 
 @router.post("/{device_id}/revoke", response_model=OkResponse)
@@ -417,7 +458,7 @@ async def revoke_device(
         ip=ip,
     )
     await session.commit()
-    _nudge_broker(request)
+    await _nudge_broker(request)
     return OkResponse()
 
 

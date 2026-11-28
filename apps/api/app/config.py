@@ -95,14 +95,24 @@ class Settings(BaseSettings):
     MQTT_CA_FILE: str = ""
     #: Address handed to devices at provisioning (may differ from the internal one).
     MQTT_PUBLIC_URL: str = ""
-    #: Directory the broker reads ``passwd`` and ``acl`` from. Set on the one API replica that
-    #: can write the broker's config volume. Empty disables automatic broker sync.
+    #: Directory the broker reads ``passwd``, ``acl`` and ``crl.pem`` from. Set on every API
+    #: replica that can write the broker's config volume (a shared lease runs one sync at a
+    #: time). Empty disables automatic broker sync on this replica.
     MQTT_SYNC_DIR: str = ""
     #: Command (argument list, run without a shell) that makes the broker reload its files,
     #: for example ``["docker", "kill", "-s", "HUP", "mosquitto"]``.
     MQTT_RELOAD_COMMAND: list[str] = Field(default_factory=list)
     #: Rewrite and verify the files at least this often even with no claim, rotate or revoke.
     MQTT_SYNC_RECONCILE_SECONDS: int = 60
+    #: Argument list that closes one client's live broker connection, with ``{client_id}``
+    #: substituted, for example ``["mosquitto_ctrl","-u","admin","-P","...","dynsec",
+    #: "disableClient","{client_id}"]``. Empty means revoked devices stay connected until they
+    #: next reconnect (the platform still ignores their signed messages).
+    MQTT_DISCONNECT_COMMAND: list[str] = Field(default_factory=list)
+    #: CA that signs per-device client certificates and the broker's CRL. Keep it separate from
+    #: the CA of the broker's server certificate. Empty disables certificate issuing.
+    DEVICE_CA_CERT_FILE: str = ""
+    DEVICE_CA_KEY_FILE: str = ""
     DEVICE_COMMAND_TTL_SECONDS: int = 30
     #: How long a trigger waits for a device ack before the command counts as failed.
     DEVICE_ACK_TIMEOUT_SECONDS: float = 10.0

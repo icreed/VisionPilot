@@ -4,9 +4,18 @@ Mosquitto reads files, not our database, so credentials become effective when th
 regenerated and the broker is signalled to reload. :class:`BrokerSync` does this automatically:
 claim, rotate and revoke mark it dirty, and a sweep rewrites the files (atomically, only when
 the content changed), runs the configured reload command and checks the files on disk. A
-periodic reconcile covers a missed nudge and other API replicas. ``make mosquitto-config`` runs
-the same code by hand. Revoked devices have no hash and are omitted, which is how revocation
-reaches the broker.
+periodic reconcile covers a missed nudge. ``make mosquitto-config`` runs the same code by hand.
+Revoked devices are omitted, which is how revocation reaches the files, and their certificate
+serials go into the CRL. Closing the live connection is a separate step, see below.
+
+Several API replicas may run this. A lease (:mod:`.leases`, Redis in production) lets one
+replica sync at a time, a shared change counter wakes the holder after a claim, rotate or revoke
+on any replica, and every step is idempotent: the output is a pure function of the registry, files
+are replaced atomically, and the broker is reloaded only when content changed. The sync
+directory must be a volume all participating replicas can write, or only some replicas get
+``MQTT_SYNC_DIR``. After the files are reloaded, devices with ``mqtt_disconnect_pending`` have
+their live connection closed through :class:`.broker_control.BrokerControl`; the flag clears
+only on success, so a failed attempt is retried by whichever replica holds the lease next.
 
 Why files and not an auth hook (mosquitto-go-auth or an EMQX HTTP authenticator): a hook puts
 the API and database on the connect path of every device, so an API deploy or database blip
@@ -30,7 +39,9 @@ import logging
 import os
 import tempfile
 import time
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 import sqlalchemy as sa
@@ -40,7 +51,10 @@ from visionpilot_core.enums import DeviceKind, DeviceStatus
 from ..config import get_settings
 from ..db import session_scope
 from ..models import Device
+from .broker_control import BrokerControl
+from .device_certs import CertIssuer, FileCaIssuer, crl_is_current
 from .devices import mosquitto_password_hash
+from .leases import Lease
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +64,7 @@ def render_passwd(platform_user: str, platform_password: str, rows: list[Device]
     # registry never triggers a rewrite and a broker reload. Device hashes are stored values.
     salt = hashlib.sha256(f"vp-platform:{platform_user}".encode()).digest()[:12]
     lines = [f"{platform_user}:{mosquitto_password_hash(platform_password, salt=salt)}"]
+    # Certificate devices authenticate by certificate on the cert listener and have no password.
     lines += [f"{d.id}:{d.mqtt_password_hash}" for d in rows if d.mqtt_password_hash]
     return "\n".join(lines) + "\n"
 
@@ -65,7 +80,9 @@ def render_acl(platform_user: str, rows: list[Device]) -> str:
         )
     ]
     blocks += [
-        "\n".join(topics.device_acl_lines(d.org_id, d.id)) for d in rows if d.mqtt_password_hash
+        "\n".join(topics.device_acl_lines(d.org_id, d.id))
+        for d in rows
+        if d.mqtt_password_hash or d.mqtt_cert_fingerprint
     ]
     return "\n\n".join(blocks) + "\n"
 
@@ -75,15 +92,59 @@ async def _load_rows() -> list[Device]:
         return list(
             (
                 await session.execute(
-                    sa.select(Device).where(
+                    sa.select(Device)
+                    .where(
                         Device.kind == DeviceKind.RELAY,
                         Device.status != DeviceStatus.REVOKED,
-                        Device.mqtt_password_hash.is_not(None),
+                        sa.or_(
+                            Device.mqtt_password_hash.is_not(None),
+                            Device.mqtt_cert_fingerprint.is_not(None),
+                        ),
+                    )
+                    .order_by(Device.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+async def _load_revoked_serials() -> list[str]:
+    """Every certificate serial that must be on the CRL, sorted for a stable output."""
+    async with session_scope() as session:
+        lists = (
+            (
+                await session.execute(
+                    sa.select(Device.mqtt_revoked_cert_serials).where(
+                        Device.kind == DeviceKind.RELAY
                     )
                 )
             )
             .scalars()
             .all()
+        )
+    return sorted({serial for serials in lists for serial in (serials or [])})
+
+
+async def _load_pending_disconnects() -> list[str]:
+    async with session_scope() as session:
+        return list(
+            (
+                await session.execute(
+                    sa.select(Device.id)
+                    .where(Device.mqtt_disconnect_pending.is_(True))
+                    .order_by(Device.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+async def _clear_pending_disconnect(device_id: str) -> None:
+    async with session_scope() as session:
+        await session.execute(
+            sa.update(Device).where(Device.id == device_id).values(mqtt_disconnect_pending=False)
         )
 
 
@@ -100,8 +161,26 @@ def _atomic_write(path: Path, content: str, mode: int) -> None:
         raise
 
 
-def write_files(out_dir: Path, rows: list[Device]) -> bool:
-    """Write ``passwd`` and ``acl``. Returns True when either file changed."""
+def write_crl(
+    out_dir: Path, serials: list[str], issuer: CertIssuer | None, now: datetime | None = None
+) -> bool:
+    """Write ``crl.pem`` when the revoked set changed or the CRL is near expiry."""
+    if issuer is None:
+        return False
+    path = out_dir / "crl.pem"
+    if crl_is_current(path, serials, now=now):
+        return False
+    _atomic_write(path, issuer.build_crl(serials, now=now).decode(), 0o644)
+    return True
+
+
+def write_files(
+    out_dir: Path,
+    rows: list[Device],
+    serials: list[str] | None = None,
+    issuer: CertIssuer | None = None,
+) -> bool:
+    """Write ``passwd``, ``acl`` and the CRL. Returns True when any file changed."""
     settings = get_settings()
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {
@@ -115,10 +194,17 @@ def write_files(out_dir: Path, rows: list[Device]) -> bool:
             continue
         _atomic_write(path, content, mode)
         changed = True
+    if write_crl(out_dir, serials or [], issuer):
+        changed = True
     return changed
 
 
-def files_match(out_dir: Path, rows: list[Device]) -> bool:
+def files_match(
+    out_dir: Path,
+    rows: list[Device],
+    serials: list[str] | None = None,
+    issuer: CertIssuer | None = None,
+) -> bool:
     """Read the files back and compare digests with what the registry renders now."""
     settings = get_settings()
     expected = {
@@ -132,7 +218,7 @@ def files_match(out_dir: Path, rows: list[Device]) -> bool:
             return False
         if hashlib.sha256(on_disk.encode()).digest() != hashlib.sha256(content.encode()).digest():
             return False
-    return True
+    return issuer is None or crl_is_current(out_dir / "crl.pem", serials or [])
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +227,7 @@ class SyncResult:
     verified: bool
     reloaded: bool
     devices: int
+    disconnected: int = 0
 
 
 async def run_reload(command: list[str]) -> bool:
@@ -157,35 +244,92 @@ async def run_reload(command: list[str]) -> bool:
         return False
 
 
-class BrokerSync:
-    """Keeps the broker's credential and ACL files in step with the device registry."""
+LEASE_NAME = "broker-sync"
+LEASE_TTL_SECONDS = 60
+FlagCheck = Callable[[str], Awaitable[bool]]
 
-    def __init__(
-        self, out_dir: Path, reload_command: list[str], reconcile_seconds: int = 60
-    ) -> None:
-        self.out_dir = out_dir
-        self.reload_command = reload_command
-        self.reconcile_seconds = reconcile_seconds
-        self._dirty = True
-        self._last_run = 0.0
-        self.last_result: SyncResult | None = None
+FLAG_LEASE = "feature.broker_sync_lease"
+FLAG_DISCONNECT = "feature.broker_live_disconnect"
+
+
+async def _always_on(_key: str) -> bool:
+    return True
+
+
+@dataclass(slots=True)
+class BrokerSync:
+    """Keeps the broker's credential, ACL and CRL files in step with the device registry."""
+
+    out_dir: Path
+    reload_command: list[str]
+    reconcile_seconds: int = 60
+    lease: Lease | None = None
+    control: BrokerControl | None = None
+    issuer: CertIssuer | None = None
+    flag: FlagCheck = _always_on
+    last_result: SyncResult | None = None
+    _dirty: bool = field(default=True, init=False)
+    _last_run: float = field(default=0.0, init=False)
+    _seen_generation: int = field(default=-1, init=False)
 
     def mark_dirty(self) -> None:
         """Call after a claim, rotate or revoke commits."""
         self._dirty = True
 
+    async def announce(self) -> None:
+        """Mark dirty here and tell the lease holder, which may be another replica."""
+        self._dirty = True
+        if self.lease is not None:
+            try:
+                await self.lease.bump(LEASE_NAME)
+            except Exception as exc:  # noqa: BLE001 - the reconcile pass is the fallback
+                log.warning("could not announce a broker change: %s", type(exc).__name__)
+
+    async def _generation(self) -> int:
+        if self.lease is None:
+            return self._seen_generation
+        try:
+            return await self.lease.generation(LEASE_NAME)
+        except Exception:  # noqa: BLE001
+            return self._seen_generation
+
     async def run_if_due(self) -> SyncResult | None:
-        if not self._dirty and time.monotonic() - self._last_run < self.reconcile_seconds:
+        due = time.monotonic() - self._last_run >= self.reconcile_seconds
+        if not (self._dirty or due or await self._generation() != self._seen_generation):
             return None
         return await self.sync()
 
-    async def sync(self) -> SyncResult:
+    async def sync(self) -> SyncResult | None:
+        """One sync pass. ``None`` when another replica holds the lease."""
+        token: str | None = None
+        use_lease = self.lease is not None and await self.flag(FLAG_LEASE)
+        if use_lease:
+            assert self.lease is not None  # noqa: S101 - narrowing for the type checker
+            token = await self.lease.acquire(LEASE_NAME, LEASE_TTL_SECONDS)
+            if token is None:
+                return None
+        try:
+            return await self._sync_locked()
+        finally:
+            if use_lease and token is not None:
+                assert self.lease is not None  # noqa: S101
+                try:
+                    await self.lease.release(LEASE_NAME, token)
+                except Exception as exc:  # noqa: BLE001 - the TTL frees it
+                    log.warning("could not release the broker sync lease: %s", type(exc).__name__)
+
+    async def _sync_locked(self) -> SyncResult:
         self._dirty = False
         self._last_run = time.monotonic()
+        # Read the counter before the registry, so a change that lands mid-sync triggers a rerun.
+        self._seen_generation = await self._generation()
         try:
             rows = await _load_rows()
-            changed = await asyncio.to_thread(write_files, self.out_dir, rows)
-            verified = await asyncio.to_thread(files_match, self.out_dir, rows)
+            serials = await _load_revoked_serials()
+            changed = await asyncio.to_thread(write_files, self.out_dir, rows, serials, self.issuer)
+            verified = await asyncio.to_thread(
+                files_match, self.out_dir, rows, serials, self.issuer
+            )
             reloaded = False
             if changed and verified:
                 reloaded = await run_reload(self.reload_command)
@@ -196,11 +340,37 @@ class BrokerSync:
             if not verified:
                 self._dirty = True
                 log.error("broker files on disk do not match the device registry")
+            disconnected = 0
+            # Only after the files are in place and the reload was not left unconfirmed,
+            # otherwise the client reconnects on the old credentials.
+            if verified and not self._dirty:
+                disconnected = await self._disconnect_pending()
         except Exception:
             self._dirty = True
             raise
-        self.last_result = SyncResult(changed, verified, reloaded, len(rows))
+        self.last_result = SyncResult(changed, verified, reloaded, len(rows), disconnected)
         return self.last_result
+
+    async def _disconnect_pending(self) -> int:
+        if self.control is None or not await self.flag(FLAG_DISCONNECT):
+            return 0
+        closed = 0
+        for device_id in await _load_pending_disconnects():
+            if await self.control.disconnect(device_id):
+                await _clear_pending_disconnect(device_id)
+                closed += 1
+            else:
+                self._dirty = True
+                log.warning("broker disconnect for %s not confirmed, will retry", device_id)
+        return closed
+
+
+def build_issuer() -> CertIssuer | None:
+    """The device CA, when configured. Needed to issue certificates and to sign the CRL."""
+    settings = get_settings()
+    if not (settings.DEVICE_CA_CERT_FILE and settings.DEVICE_CA_KEY_FILE):
+        return None
+    return FileCaIssuer(settings.DEVICE_CA_CERT_FILE, settings.DEVICE_CA_KEY_FILE)
 
 
 def main() -> None:
@@ -210,11 +380,14 @@ def main() -> None:
     if not get_settings().MQTT_PASSWORD:
         raise SystemExit("MQTT_PASSWORD must be set for the platform broker user")
     rows = asyncio.run(_load_rows())
-    write_files(args.out, rows)
-    if not files_match(args.out, rows):
+    serials = asyncio.run(_load_revoked_serials())
+    issuer = build_issuer()
+    write_files(args.out, rows, serials, issuer)
+    if not files_match(args.out, rows, serials, issuer):
         raise SystemExit(f"files in {args.out} do not match the registry after writing")
     count = len(rows)
-    print(f"wrote and verified broker credentials and ACL for {count} device(s) to {args.out}")
+    crl = f" and a CRL with {len(serials)} serial(s)" if issuer else ""
+    print(f"wrote and verified broker credentials and ACL{crl} for {count} device(s) to {args.out}")
 
 
 if __name__ == "__main__":

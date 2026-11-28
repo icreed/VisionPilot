@@ -1,6 +1,6 @@
 # Device broker (Mosquitto)
 
-Self-hosted, single node, TLS only on 8883. Anonymous access is off. Each own relay device has
+Self-hosted, one broker node, TLS only on 8883. Anonymous access is off. Each own relay device has
 one credential and an ACL that lets it read its own `cmd` topic and write only its own `state`,
 `ack`, `hb` and `lwt` topics. Only the platform user (`MQTT_USERNAME`) may publish to `cmd`.
 
@@ -33,6 +33,20 @@ failed reload is retried on the next sweep. Without `MQTT_SYNC_DIR`, do it by ha
 `make mosquitto-config` (writes and verifies the files) and then
 `docker compose kill -s HUP mosquitto`. A revoked device has no hash in the database, so it
 disappears from both files.
+
+## Client certificates and live disconnect
+
+Optional, behind `feature.device_client_certs`. Run `gen-dev-certs.sh` (also writes a device CA),
+set `DEVICE_CA_CERT_FILE` and `DEVICE_CA_KEY_FILE`, run `make mosquitto-config` (writes
+`generated/crl.pem`), copy `optional/device-certs.conf` to `conf.d/` and restart the broker.
+Devices then connect on 8884 with a certificate whose CN is their id. Revoked serials are
+in the CRL. Set `MQTT_DISCONNECT_COMMAND` (see `.env.example`) so revoke also closes the live
+connection. None of this was run against a real broker in the sandbox.
+
+## Several API replicas
+
+Set `MQTT_SYNC_DIR` on every replica that can write the same `generated/` volume. A Redis lease
+makes one of them sync at a time; see docs/SECURITY.md.
 
 ## Limits
 

@@ -1478,3 +1478,313 @@ class TestBrokerSync:
         result = await sync.sync()
         assert result.changed and result.verified and not result.reloaded
         assert sync._dirty is True
+
+
+# ------------------------------------------------------------------ certificates, HA, live disconnect
+
+
+def _make_ca(directory):  # noqa: ANN001, ANN202
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test Device CA")])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    cert_file = directory / "device-ca.crt"
+    key_file = directory / "device-ca.key"
+    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return cert, str(cert_file), str(key_file)
+
+
+class TestClientCertificatesAndLiveDisconnect:
+    async def _setup(self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory):  # noqa: ANN001, ANN202
+        from app.config import get_settings
+        from app.services.broker_control import FakeBrokerControl
+        from app.services.device_certs import FileCaIssuer
+        from app.services.leases import InMemoryLease
+        from app.services.mosquitto_export import BrokerSync
+
+        monkeypatch.setattr(get_settings(), "MQTT_PASSWORD", "platform-pw")
+        ca, cert_file, key_file = _make_ca(tmp_path)
+        issuer = FileCaIssuer(cert_file, key_file)
+        out = tmp_path / "broker"
+        control = FakeBrokerControl()
+        sync = BrokerSync(out, [], lease=InMemoryLease(), control=control, issuer=issuer)
+        app = env.client._app  # type: ignore[attr-defined]
+        app.state.broker_sync = sync
+        app.state.cert_issuer = issuer
+        async with session_factory() as session:
+            await session.execute(
+                sa.text(
+                    "UPDATE feature_flags SET enabled = 1 WHERE key IN "
+                    "('feature.device_client_certs', 'feature.broker_live_disconnect')"
+                )
+            )
+            await session.commit()
+        app.state.flags.invalidate()
+        return await auth(seeded["owner_email"]), sync, control, ca, out
+
+    async def test_issue_stores_fingerprint_only_and_writes_acl(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+
+        owner, sync, _control, ca, out = await self._setup(
+            env, seeded, auth, tmp_path, monkeypatch, session_factory
+        )
+        device = await _create(env, owner)
+        response = await env.client.post(
+            f"/api/devices/{device['id']}/issue-certificate", headers=owner
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        cert = x509.load_pem_x509_certificate(body["certificate"].encode())
+        assert cert.subject.rfc4514_string() == f"CN={device['id']}"
+        assert cert.verify_directly_issued_by(ca) is None
+        assert "PRIVATE KEY" in body["privateKey"]
+        assert body["signingKey"]
+
+        async with session_factory() as session:
+            row = (
+                await session.execute(sa.select(Device).where(Device.id == device["id"]))
+            ).scalar_one()
+            assert row.mqtt_cert_fingerprint == body["fingerprint"]
+            assert (
+                row.mqtt_cert_fingerprint
+                == __import__("hashlib")
+                .sha256(cert.public_bytes(serialization.Encoding.DER))
+                .hexdigest()
+            )
+            stored = " ".join(str(getattr(row, c.name)) for c in Device.__table__.columns)
+            assert "PRIVATE KEY" not in stored
+            audit_rows = (
+                (
+                    await session.execute(
+                        sa.select(AuditLog).where(AuditLog.action == "device.certificate_issued")
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert audit_rows and body["fingerprint"] in str(audit_rows[0].metadata_json)
+
+        result = await sync.sync()
+        assert result is not None and result.changed and result.verified
+        assert f"user {device['id']}" in (out / "acl").read_text()
+        assert device["id"] not in (out / "passwd").read_text()  # no password for cert devices
+
+    async def test_issue_is_off_or_unconfigured_by_default(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+        owner, _sync, _control, _ca, _out = await self._setup(
+            env, seeded, auth, tmp_path, monkeypatch, session_factory
+        )
+        device = await _create(env, owner)
+        app = env.client._app  # type: ignore[attr-defined]
+        app.state.cert_issuer = None
+        missing = await env.client.post(
+            f"/api/devices/{device['id']}/issue-certificate", headers=owner
+        )
+        assert missing.status_code == 503
+        async with session_factory() as session:
+            await session.execute(
+                sa.text(
+                    "UPDATE feature_flags SET enabled = 0 WHERE key = 'feature.device_client_certs'"
+                )
+            )
+            await session.commit()
+        app.state.flags.invalidate()
+        off = await env.client.post(f"/api/devices/{device['id']}/issue-certificate", headers=owner)
+        assert off.status_code == 404
+
+    async def test_revoke_puts_the_serial_on_the_crl_and_disconnects(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+        from cryptography import x509
+
+        owner, sync, control, ca, out = await self._setup(
+            env, seeded, auth, tmp_path, monkeypatch, session_factory
+        )
+        device = await _create(env, owner)
+        first = (
+            await env.client.post(f"/api/devices/{device['id']}/issue-certificate", headers=owner)
+        ).json()
+        await sync.sync()
+        # Reissue: the first certificate is replaced and must be revoked.
+        second = (
+            await env.client.post(f"/api/devices/{device['id']}/issue-certificate", headers=owner)
+        ).json()
+        assert second["serial"] != first["serial"]
+        result = await sync.sync()
+        assert result is not None and result.disconnected == 1
+        assert control.disconnected == [device["id"]] * 2  # issue, then reissue
+        crl = x509.load_pem_x509_crl((out / "crl.pem").read_bytes())
+        assert crl.is_signature_valid(ca.public_key())
+        assert {format(e.serial_number, "x") for e in crl} == {first["serial"]}
+
+        await env.client.post(f"/api/devices/{device['id']}/revoke", headers=owner)
+        result = await sync.sync()
+        assert result is not None and result.disconnected == 1
+        assert control.disconnected == [device["id"]] * 3
+        crl = x509.load_pem_x509_crl((out / "crl.pem").read_bytes())
+        assert {format(e.serial_number, "x") for e in crl} == {first["serial"], second["serial"]}
+        assert device["id"] not in (out / "acl").read_text()
+        async with session_factory() as session:
+            row = (
+                await session.execute(sa.select(Device).where(Device.id == device["id"]))
+            ).scalar_one()
+            assert row.mqtt_disconnect_pending is False
+            assert row.mqtt_cert_fingerprint is None
+        # Nothing pending now: a further pass does not call the broker again.
+        again = await sync.sync()
+        assert again is not None and again.disconnected == 0
+        assert len(control.disconnected) == 3
+
+    async def test_failed_disconnect_stays_pending_and_is_retried(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+        owner, sync, control, _ca, _out = await self._setup(
+            env, seeded, auth, tmp_path, monkeypatch, session_factory
+        )
+        sim = await _online_device(env, owner, seeded)
+        await sync.sync()
+        control.succeed = False
+        await env.client.post(f"/api/devices/{sim.device_id}/revoke", headers=owner)
+        result = await sync.sync()
+        assert result is not None and result.disconnected == 0
+        assert sync._dirty is True  # retried by the next sweep
+        control.succeed = True
+        result = await sync.sync()
+        assert result is not None and result.disconnected == 1
+
+    async def test_disconnect_waits_for_a_confirmed_reload(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+        owner, sync, control, _ca, _out = await self._setup(
+            env, seeded, auth, tmp_path, monkeypatch, session_factory
+        )
+        sim = await _online_device(env, owner, seeded)
+        await sync.sync()
+        sync.reload_command = ["false"]
+        await env.client.post(f"/api/devices/{sim.device_id}/revoke", headers=owner)
+        result = await sync.sync()
+        assert result is not None and not result.reloaded
+        assert control.disconnected == []  # it would just reconnect on the old files
+
+    async def test_disconnect_is_gated_by_its_flag(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+        owner, sync, control, _ca, _out = await self._setup(
+            env, seeded, auth, tmp_path, monkeypatch, session_factory
+        )
+
+        async def off(key: str) -> bool:
+            return key != "feature.broker_live_disconnect"
+
+        sync.flag = off
+        sim = await _online_device(env, owner, seeded)
+        await env.client.post(f"/api/devices/{sim.device_id}/revoke", headers=owner)
+        await sync.sync()
+        assert control.disconnected == []
+
+    async def test_two_replicas_syncing_at_once_run_one_sync(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+        from app.services import mosquitto_export
+        from app.services.leases import InMemoryLease
+        from app.services.mosquitto_export import BrokerSync
+
+        owner, _sync, _control, _ca, _out = await self._setup(
+            env, seeded, auth, tmp_path, monkeypatch, session_factory
+        )
+        await _online_device(env, owner, seeded)
+        shared = tmp_path / "shared"
+        lease = InMemoryLease()
+        a = BrokerSync(shared, [], lease=lease)
+        b = BrokerSync(shared, [], lease=lease)
+
+        loads = 0
+        gate = asyncio.Event()
+        real = mosquitto_export._load_rows
+
+        async def slow_load():  # noqa: ANN202
+            nonlocal loads
+            loads += 1
+            await gate.wait()
+            return await real()
+
+        monkeypatch.setattr(mosquitto_export, "_load_rows", slow_load)
+        first = asyncio.create_task(a.sync())
+        await asyncio.sleep(0.05)
+        second = await b.sync()  # a holds the lease while it is loading
+        assert second is None
+        gate.set()
+        result = await first
+        assert result is not None and result.verified
+        assert loads == 1
+        passwd, acl = (shared / "passwd").read_text(), (shared / "acl").read_text()
+
+        # Once the lease is free the other replica syncs and produces identical, unchanged files.
+        third = await b.sync()
+        assert third is not None and third.changed is False and third.verified
+        assert (shared / "passwd").read_text() == passwd
+        assert (shared / "acl").read_text() == acl
+
+    async def test_change_announced_on_one_replica_wakes_the_lease_holder(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+        from app.services.leases import InMemoryLease
+        from app.services.mosquitto_export import BrokerSync
+
+        await self._setup(env, seeded, auth, tmp_path, monkeypatch, session_factory)
+        lease = InMemoryLease()
+        holder = BrokerSync(tmp_path / "s", [], 3600, lease=lease)
+        other = BrokerSync(tmp_path / "s", [], 3600, lease=lease)
+        assert await holder.run_if_due() is not None
+        assert await holder.run_if_due() is None  # nothing changed, reconcile not due
+        await other.announce()  # a claim handled by the other replica
+        other._dirty = False
+        assert await holder.run_if_due() is not None
+
+    async def test_expired_lease_does_not_block_and_stale_release_is_ignored(self) -> None:
+        from app.services.leases import InMemoryLease
+
+        lease = InMemoryLease()
+        old = await lease.acquire("x", 0)
+        assert old is not None
+        new = await lease.acquire("x", 30)  # ttl 0 expired, so the next replica takes over
+        assert new is not None
+        await lease.release("x", old)  # the old owner cannot free the new owner's lease
+        assert await lease.acquire("x", 30) is None
+        await lease.release("x", new)
+        assert await lease.acquire("x", 30) is not None
+
+    async def test_command_control_substitutes_and_validates(self) -> None:
+        from app.services.broker_control import CommandBrokerControl
+
+        assert await CommandBrokerControl(["true", "{client_id}"]).disconnect("dev_abc123")
+        assert not await CommandBrokerControl(["false", "{client_id}"]).disconnect("dev_abc123")
+        assert not await CommandBrokerControl(["true", "{client_id}"]).disconnect("a b; rm -rf /")
+        with pytest.raises(ValueError, match="client_id"):
+            CommandBrokerControl(["true"])

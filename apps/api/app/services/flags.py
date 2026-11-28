@@ -67,6 +67,21 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
     ),
     _feature("feature.connector", "On-site connector", enabled=False),
     _feature(
+        "feature.device_client_certs",
+        "Issue per-device broker client certificates (fingerprint stored, CRL on revoke)",
+        enabled=False,
+    ),
+    _feature(
+        "feature.broker_live_disconnect",
+        "Close a device's live broker connection after revoke or credential rotation",
+        enabled=False,
+    ),
+    _feature(
+        "feature.broker_sync_lease",
+        "Coordinate the broker file sync between API replicas with a shared lease",
+        enabled=True,
+    ),
+    _feature(
         "feature.connector_device_keys",
         "Distribute device signing keys to a connector, with rotation overlap",
         enabled=False,

@@ -20,7 +20,7 @@ from visionpilot_core.actions.runtime import set_action_runtime
 
 from .clientip import parse_networks
 from .config import get_settings
-from .db import dispose_engine
+from .db import dispose_engine, session_scope
 from .logging_filters import install_redaction
 from .middleware import (
     BodySizeLimitMiddleware,
@@ -48,10 +48,13 @@ from .routers import (
     voice,
 )
 from .services.action_runtime import ActionRuntimeService
+from .services.broker_control import CommandBrokerControl
 from .services.consumers import ClipConsumer, EventConsumer, SourceControlConsumer
+from .services.device_certs import CertError
 from .services.devices import DeviceService
-from .services.flags import FlagService
-from .services.mosquitto_export import BrokerSync
+from .services.flags import EvalContext, FlagService
+from .services.leases import RedisLease
+from .services.mosquitto_export import BrokerSync, build_issuer
 from .services.mqtt import AiomqttTransport, MqttTransport, MqttUnavailable
 from .services.orchestrator import ActionOrchestrator
 from .services.ratelimit import RateLimiter, RedisBackend
@@ -120,11 +123,30 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         missed_heartbeats=settings.DEVICE_MISSED_HEARTBEATS,
     )
     app.state.devices = device_service
+    app.state.cert_issuer = None
+    try:
+        app.state.cert_issuer = build_issuer()
+    except CertError as exc:
+        log.error("device certificates disabled: %s", exc)
+
+    async def broker_flag(key: str) -> bool:
+        async with session_scope() as flag_session:
+            return await app.state.flags.is_enabled(flag_session, key, EvalContext())
+
+    broker_lease = RedisLease(bus.client)
     app.state.broker_sync = (
         BrokerSync(
             Path(settings.MQTT_SYNC_DIR),
             settings.MQTT_RELOAD_COMMAND,
             settings.MQTT_SYNC_RECONCILE_SECONDS,
+            lease=broker_lease,
+            control=(
+                CommandBrokerControl(settings.MQTT_DISCONNECT_COMMAND)
+                if settings.MQTT_DISCONNECT_COMMAND
+                else None
+            ),
+            issuer=app.state.cert_issuer,
+            flag=broker_flag,
         )
         if settings.MQTT_SYNC_DIR and settings.MQTT_PASSWORD
         else None
