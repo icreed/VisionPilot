@@ -12,23 +12,27 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
   - Accept: envelope fields `device_id`, `command_id`, `nonce`, `issued_at`, `expires_at`, `action`, `params`, `signature`. Ed25519 with HMAC-SHA256 fallback, key set with ids.
   - Accept: repeated `command_id` returns the earlier ack. Expired, replayed or badly signed commands are rejected (tests in `packages/core` and cross-tested with firmware logic).
   - Accept: action succeeds only when reported state matches. Timeout is a failure and alerts. Offline devices fail commands instead of queueing.
-  - Status: partial. HMAC-SHA256 envelope with expiry, nonce window, idempotent `command_id`, ack with matching state, no queueing for offline devices (`packages/core/visionpilot_core/devices/protocol.py`). Not done: Ed25519, key ids, firmware cross-test (no firmware yet), alert on timeout.
+  - Status: partial. HMAC-SHA256 envelope with expiry, nonce window, idempotent `command_id`, ack with matching state, no queueing for offline devices (`packages/core/visionpilot_core/devices/protocol.py`). Firmware cross-test done: shared vectors (`apps/firmware/test/vectors.json`, `packages/core/tests/firmware_vectors.json`) pass in the C++ host tests and in Python. Not done: Ed25519, key ids, alert on timeout.
 - [x] **P1-04** RELAY action handler. Source: HARDWARE.md, Relay architecture; ROADMAP.md.
   - Accept: handler in `HANDLER_LIST`, removed from planned actions, idempotent, tier gated, `ActionResult.retryable` set correctly, duration required and capped.
   - Accept: `kill.relay_commands` flag stops all relay commands.
-- [ ] **P1-05** On-device safety rules. Source: HARDWARE.md, On-device safety.
+- [x] **P1-05** On-device safety rules. Source: HARDWARE.md, On-device safety.
   - Accept: max on-time, auto-revert on connectivity loss and reset, manual override with lockout reported in state, per-minute and per-hour actuation limits with rejection reasons, per-device safe state.
   - Accept: logic written host-testable with unit tests.
+  - Status: done in `apps/firmware/src/safety/` with unit tests in `apps/firmware/test/test_main.cpp` (`make firmware-test`). Not yet run on hardware.
 - [ ] **P1-06** ESP32 firmware in `apps/firmware`. Source: HARDWARE.md, ESP32 and MQTT over TLS.
   - Accept: own README, build and host tests. MQTT over TLS 1.2+ on 8883 with embedded CA, topics `cmd`, `ack`, `state` (retained), `hb`.
   - Accept: 60 second heartbeat with version, uptime, RSSI, relay state, safety timers. Last will `offline`.
   - Note: cannot be compiled in the sandbox, so protocol logic is cross-tested against `packages/core`.
+  - Status: partial. Pure modules (protocol, safety, relay polarity, topics, provisioning window, OTA policy) are host tested and cross-tested with shared vectors. Wi-Fi, SNTP, MQTT over TLS with pinned CA, last will, 60 second heartbeat and retained state are written in `src/net/` and `src/main.cpp` but not compiled or run on hardware. Heartbeat does not yet carry safety timers.
 - [ ] **P1-07** Signed OTA. Source: HARDWARE.md, Signed OTA; SECURITY.md, Firmware signing.
   - Accept: Ed25519 signed images and manifests, dual partition with rollback, anti-rollback counter, staged rollout, halt by `kill.ota` flag, update only when idle and safe.
   - Accept: secure boot v2 and flash encryption documented for production units.
+  - Status: partial. Acceptance policy (kill flag, idle and safe, anti-rollback counter, size, signature gate, hash match) is host tested in `src/ota/ota_policy.*`. Not done: Ed25519 verifier (default refuses every image), download, dual partition rollback, staged rollout, secure boot docs.
 - [ ] **P1-08** BLE and temporary AP provisioning, factory reset. Source: HARDWARE.md, Provisioning, Factory reset.
   - Accept: setup code per unit, Wi-Fi credentials never over an unauthenticated channel, AP closes after 10 minutes or on success.
   - Accept: 10 second button hold wipes Wi-Fi, credential and org, restores safe state, re-enters provisioning.
+  - Status: partial. Provisioning window (10 minutes, 5 attempts, closes on success) and the 10 second reset hold are host tested. The temporary AP flow and factory reset are written in `src/provisioning/provisioning_ap.cpp` and `main.cpp`, not compiled or run on hardware. Not done: BLE.
 - [ ] **P1-09** Self-hosted Mosquitto with TLS and per-device ACLs. Source: HARDWARE.md, MQTT broker choice.
   - Accept: compose service, TLS only, per-device ACL (`cmd` subscribe, `state`/`ack`/`hb` publish, no wildcards), only platform services publish to `cmd`.
   - Accept: documented EMQX migration steps and connection limits.
@@ -41,7 +45,7 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
   - Status: partial. Offline on last will or three missed heartbeats, pending commands fail, `device.offline` audit entry written. Not done: notification to the owner.
 - [ ] **P1-12** Shelly integration. Source: HARDWARE.md, Third-party devices.
   - Accept: Gen1 and Gen2+ local HTTP and MQTT through connector or cloud MQTT.
-  - Status: partial. Gen2 HTTP adapter behind the SSRF guard (public https addresses only). Not done: Gen1, MQTT.
+  - Status: partial. Device pages in the web app register third-party devices. Gen2 HTTP adapter behind the SSRF guard (public https addresses only). Not done: Gen1, MQTT.
 - [ ] **P1-13** Tasmota integration. Source: HARDWARE.md, Third-party devices.
   - Accept: `cmnd/`, `stat/`, `tele/` topics through broker or connector bridge.
   - Status: partial. HTTP `/cm` adapter with device-side `PulseTime`. Not done: `cmnd/stat/tele` MQTT.
@@ -53,6 +57,7 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
 - [ ] **P1-16** Third-party trust tier and adapter safety. Source: HARDWARE.md, Third-party devices.
   - Accept: platform-side max on-time and rate limits, explicit target confirmation at setup, lower trust tier shown in UI, tier gates actions and triggers.
   - Accept: mains loads use only certified plugs from the supported list.
-  - Status: partial. Platform-side auto-off, explicit target confirmation at registration, `third_party` trust tier and notice in the API. Not done: per-minute and per-hour rate limits, UI.
+  - Status: partial. Platform-side auto-off, explicit target confirmation at registration, `third_party` trust tier and notice in the API. Third-party badge and notice are shown in the web app (typecheck and build only, no UI tests). Not done: per-minute and per-hour rate limits.
 - [ ] **P1-17** Installer warnings and docs. Source: HARDWARE.md, Relay architecture; COMPLIANCE.md.
   - Accept: app and docs show contact rating (for example 30 V DC, 1 A), fail-open or fail-secure choice for locks, and "not for life-safety" notice.
+  - Status: partial. Docs (`apps/firmware/docs/wiring.md`) and web warnings in `device-parts.tsx` show the rating, fail-safe choice and notice. Web side is typechecked and built only, no UI tests, so left unticked.

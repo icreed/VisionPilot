@@ -108,3 +108,23 @@ The web app is a Progressive Web App and is the mobile extension of the main pla
 - Web Bluetooth provisioning where the browser supports it. Elsewhere use the temporary AP flow or the connector.
 - The service worker does not cache authenticated API data.
 - A native wrapper can come later if iOS push or BLE limits make it necessary.
+
+## Implementation status
+
+Updated with the firmware and PWA work. "Host tested" means the pure C++ logic in `apps/firmware` is compiled with `g++` and run by `make firmware-test`, together with a Python cross-check against `packages/core` using shared vectors. Nothing in the sandbox compiles for or runs on an ESP32.
+
+| Area | Status |
+| --- | --- |
+| Signed command, ack and state protocol (HMAC-SHA256, canonical JSON, expiry, nonce window, idempotent command id) | Implemented in `packages/core` and firmware. Host tested and cross-tested. |
+| On-device safety (max on-time, link-loss fail-safe, rate limits, manual override lockout, boot in safe state) | Implemented, host tested. Not run on hardware. |
+| Relay output | Dry contact GPIO driver written, not compiled. Polarity logic host tested. Wiring notes in `apps/firmware/docs/wiring.md`. |
+| MQTT over TLS, CA pinning, last will, 60 second heartbeat, retained state | Written (`apps/firmware/src/net`, `main.cpp`), not compiled or run. Embedded CA must be supplied. |
+| Provisioning, temporary AP | Window and reset logic host tested. AP and claim flow written, not compiled or run. |
+| Provisioning, BLE and Web Bluetooth | Planned. |
+| Factory reset (10 second hold) | Hold logic host tested. Wipe and restart written, not run. |
+| Signed OTA | Acceptance policy host tested. Ed25519 verifier, download, rollback, staged rollout and secure boot are planned. The default verifier refuses every image. |
+| Third-party devices | Shelly Gen2, Tasmota HTTP, Home Assistant REST and generic webhook through the API. Gen1, MQTT variants and Matter or Zigbee are planned. |
+| Web devices pages | List with cursor pagination, add wizard with one-time claim token, detail with state and command history, test command with confirmation, third-party registration. Behind `feature.devices`. Typecheck and build only, no UI tests. |
+| Relay action in trigger builder | Device picker, behind `feature.relay_actions`. |
+| PWA | Manifest, icons, service worker (shell and offline page only, no API caching) and registration are in. Push is a stub with no subscription. Not verified in a browser. |
+| On-site connector and BLE gateway | Planned, later phase. |

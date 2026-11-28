@@ -114,6 +114,8 @@ Applies to every phase. The flag service, keyset pagination and security baselin
 - [ ] **X-21** PWA shell. Source: HARDWARE.md, PWA; ROADMAP.md phase 2.
   - Accept: manifest, installable, service worker that caches no authenticated API responses.
   - Accept: same API and flags as desktop.
+  - Status: partial. `manifest.webmanifest`, SVG icons, `sw.js` (shell and offline page only, never caches API or cross-origin responses, push handler stub) and registration from the root layout are in `apps/web`. Typecheck and build pass. Not verified in a browser, no raster icons, no push subscription, so left unticked.
 - [ ] **X-22** Mobile layouts and flows. Source: HARDWARE.md, PWA.
   - Accept: small-screen layouts for live view, event review, alert acknowledge, arming mode switch and device control with confirmation.
+  - Status: partial. Header and nav scroll on small screens, dashboard and device pages wrap, device control has a confirmation dialog. Not done: alert acknowledge, arming mode switch, live view layout review. Not verified on a device.
   - Accept: Web Bluetooth provisioning where supported, with fallback to temporary AP or connector.
