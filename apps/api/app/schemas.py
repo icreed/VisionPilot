@@ -18,6 +18,8 @@ from visionpilot_core.contracts import Schedule
 from visionpilot_core.enums import (
     ActionTier,
     ActionType,
+    ArmingMode,
+    ArmingSource,
     Capability,
     CommandStatus,
     ConnectorStatus,
@@ -31,6 +33,7 @@ from visionpilot_core.enums import (
     ModelProvider,
     PipelineStage,
     PlatformRole,
+    SensorKind,
     SourceKind,
     SourceStatus,
     UserRole,
@@ -647,3 +650,118 @@ class ConnectorCreatedOut(CamelModel):
 
 class ConnectorClaimRequest(CamelModel):
     token: Annotated[str, Field(min_length=20, max_length=200)]
+
+
+# ---------------------------------------------------------------- rules engine
+
+
+class ArmingOut(CamelModel):
+    mode: ArmingMode
+    changed_at: datetime
+    changed_by_source: ArmingSource
+    changed_by_id: str | None = None
+
+
+class ArmingSet(CamelModel):
+    mode: ArmingMode
+
+
+class ArmingScheduleCreate(CamelModel):
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    mode: ArmingMode
+    schedule: Schedule
+    enabled: bool = True
+
+
+class ArmingScheduleUpdate(CamelModel):
+    name: Annotated[str | None, Field(min_length=1, max_length=120)] = None
+    mode: ArmingMode | None = None
+    schedule: Schedule | None = None
+    enabled: bool | None = None
+
+
+class ArmingScheduleOut(CamelModel):
+    id: str
+    name: str
+    mode: ArmingMode
+    schedule: dict[str, Any]
+    enabled: bool
+    created_at: datetime
+
+
+class SensorOut(CamelModel):
+    id: str
+    device_id: str
+    name: str
+    kind: SensorKind
+    active: bool
+    last_changed_at: datetime | None = None
+    last_active_at: datetime | None = None
+    last_seen_at: datetime | None = None
+    arming_mode_on_active: ArmingMode | None = None
+
+
+class SensorUpdate(CamelModel):
+    #: Null clears it. Presence in the payload decides, so clearing is possible.
+    arming_mode_on_active: ArmingMode | None = None
+
+
+class SensorHistoryOut(CamelModel):
+    id: str
+    active: bool
+    at: datetime
+
+
+class RuleCreate(CamelModel):
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    expression: Annotated[str, Field(min_length=1, max_length=500)]
+    enabled: bool = True
+    trigger_id: str | None = None
+    modes: Annotated[list[ArmingMode], Field(min_length=1, max_length=3)] = Field(
+        default_factory=lambda: list(ArmingMode)
+    )
+    schedule: Schedule | None = None
+    confidence_boost: Annotated[float, Field(ge=0, le=0.3)] = 0.0
+    cooldown_seconds: Annotated[int, Field(ge=0, le=86400)] = 60
+
+
+class RuleUpdate(CamelModel):
+    name: Annotated[str | None, Field(min_length=1, max_length=120)] = None
+    expression: Annotated[str | None, Field(min_length=1, max_length=500)] = None
+    enabled: bool | None = None
+    trigger_id: str | None = None
+    modes: Annotated[list[ArmingMode] | None, Field(min_length=1, max_length=3)] = None
+    schedule: Schedule | None = None
+    confidence_boost: Annotated[float | None, Field(ge=0, le=0.3)] = None
+    cooldown_seconds: Annotated[int | None, Field(ge=0, le=86400)] = None
+
+
+class RuleOut(CamelModel):
+    id: str
+    name: str
+    expression: str
+    enabled: bool
+    trigger_id: str | None = None
+    modes: list[ArmingMode]
+    schedule: dict[str, Any] | None = None
+    confidence_boost: float
+    cooldown_seconds: int
+    last_fired_at: datetime | None = None
+    created_at: datetime
+
+
+class RuleValidateRequest(CamelModel):
+    expression: Annotated[str, Field(max_length=2000)]
+
+
+class RuleValidateOut(CamelModel):
+    valid: bool
+    error: str | None = None
+    window_seconds: int = 0
+
+
+class RuleFiringOut(CamelModel):
+    id: str
+    rule_id: str
+    fired_at: datetime
+    arming_mode: str

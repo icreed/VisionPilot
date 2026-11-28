@@ -42,6 +42,7 @@ from .routers import (
     flags,
     health,
     push,
+    rules_engine,
     sources,
     triggers,
     voice,
@@ -54,6 +55,7 @@ from .services.mosquitto_export import BrokerSync
 from .services.mqtt import AiomqttTransport, MqttTransport, MqttUnavailable
 from .services.orchestrator import ActionOrchestrator
 from .services.ratelimit import RateLimiter, RedisBackend
+from .services.rules_engine import RulesWorker
 from .services.safefetch import safe_request
 from .services.stepup import build_verifier
 from .services.storage import Storage
@@ -154,7 +156,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             log.error("initial config publish failed: %s", exc)
 
         consumers = [
-            EventConsumer(bus, orchestrator, realtime),
+            EventConsumer(bus, orchestrator, realtime, app.state.flags),
             ClipConsumer(bus, orchestrator, realtime),
             SourceControlConsumer(bus, trigger_cache),
         ]
@@ -208,6 +210,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             id="device-auto-off",
             max_instances=1,
         )
+        rules_worker = RulesWorker(app.state.flags, realtime)
+        scheduler.add_job(
+            rules_worker.tick,
+            IntervalTrigger(seconds=15),
+            id="rules-evaluator",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            rules_worker.prune,
+            IntervalTrigger(hours=1),
+            id="rules-prune",
+            max_instances=1,
+        )
         scheduler.add_job(
             sweeps.sync_broker,
             IntervalTrigger(seconds=10),
@@ -215,7 +230,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_instances=1,
         )
         scheduler.start()
-        log.info("background workers running (consumers + %d sweeps)", 8)
+        log.info("background workers running (consumers + %d sweeps)", 10)
     else:
         log.info("RUN_BACKGROUND_WORKERS=false — serving HTTP only")
 
@@ -299,6 +314,7 @@ def create_app() -> FastAPI:
         connectors.agent_router,
         push.router,
         voice.router,
+        rules_engine.router,
         flags.router,
         admin.router,
         admin_console.router,

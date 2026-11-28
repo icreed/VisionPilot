@@ -31,6 +31,8 @@ from sqlalchemy.orm import (
 from visionpilot_core.enums import (
     ActionTier,
     ActionType,
+    ArmingMode,
+    ArmingSource,
     Capability,
     CommandStatus,
     ConnectorStatus,
@@ -45,6 +47,7 @@ from visionpilot_core.enums import (
     ModelProvider,
     PipelineStage,
     PlatformRole,
+    SensorKind,
     SourceKind,
     SourceStatus,
     UserRole,
@@ -1051,3 +1054,157 @@ class VoiceQuotaCounter(Base):
     )
     bucket: Mapped[str] = mapped_column(sa.String(16), primary_key=True)
     count: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+
+
+# ============================================================ phase 4 rules engine
+
+
+class SensorInput(Base, TimestampMixin):
+    """Latest state of one door contact, motion sensor or smoke detector on a device."""
+
+    __tablename__ = "sensor_inputs"
+    __table_args__ = (
+        sa.UniqueConstraint("device_id", "name", name="uq_sensor_inputs_device_name"),
+        sa.Index("ix_sensor_inputs_org_created_id", "org_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("sin")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    device_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(40), nullable=False)
+    kind: Mapped[SensorKind] = mapped_column(_enum(SensorKind, "sensor_kind"), nullable=False)
+    active: Mapped[bool] = mapped_column(default=False, nullable=False)
+    #: When ``active`` last flipped, either way.
+    last_changed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: When the input last went active. Sequence conditions ("door then person") read this.
+    last_active_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: When set, this input going active changes the arming mode (a keypad or panic switch).
+    arming_mode_on_active: Mapped[ArmingMode | None] = mapped_column(
+        _enum(ArmingMode, "sensor_arming_mode")
+    )
+
+
+class SensorHistory(Base):
+    """One row per state change of a sensor input. Pruned by the rules worker."""
+
+    __tablename__ = "sensor_history"
+    __table_args__ = (
+        sa.Index("ix_sensor_history_sensor_at_id", "sensor_id", "at", "id"),
+        sa.Index("ix_sensor_history_org_at_id", "org_id", "at", "id"),
+        sa.Index("ix_sensor_history_at", "at"),
+    )
+
+    id: Mapped[str] = _id_column("sih")
+    sensor_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("sensor_inputs.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    active: Mapped[bool] = mapped_column(nullable=False)
+    at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=_now, nullable=False)
+
+
+class ArmingState(Base):
+    """Current arming mode of an organisation. One row per org, created on first read."""
+
+    __tablename__ = "arming_states"
+
+    id: Mapped[str] = _id_column("arm")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    mode: Mapped[ArmingMode] = mapped_column(
+        _enum(ArmingMode, "arming_mode"), default=ArmingMode.HOME, nullable=False
+    )
+    changed_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+    changed_by_source: Mapped[ArmingSource] = mapped_column(
+        _enum(ArmingSource, "arming_source"), default=ArmingSource.APP, nullable=False
+    )
+    changed_by_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: Schedule whose window was last applied, so a manual change is not undone on every tick.
+    last_schedule_id: Mapped[str | None] = mapped_column(sa.String(32))
+
+
+class ArmingSchedule(Base, TimestampMixin):
+    """Switch to ``mode`` when the weekly window opens."""
+
+    __tablename__ = "arming_schedules"
+    __table_args__ = (sa.Index("ix_arming_schedules_org_created_id", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("asc")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    mode: Mapped[ArmingMode] = mapped_column(
+        _enum(ArmingMode, "arming_schedule_mode"), nullable=False
+    )
+    schedule: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, nullable=False)
+    enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+
+
+class Rule(Base, TimestampMixin):
+    """A condition over detections, zones, time, arming mode, sensors and recent events.
+
+    With ``trigger_id`` set the rule gates that trigger: its events are kept only while the rule
+    passes, and a pass adds ``confidence_boost``. Without it the rule is standalone and the
+    worker records a firing whenever the condition becomes true.
+    """
+
+    __tablename__ = "rules"
+    __table_args__ = (
+        sa.Index("ix_rules_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_rules_trigger_enabled", "trigger_id", "enabled"),
+        sa.Index("ix_rules_enabled_org", "enabled", "org_id"),
+    )
+
+    id: Mapped[str] = _id_column("rul")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    trigger_id: Mapped[str | None] = mapped_column(sa.ForeignKey("triggers.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+    expression: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    #: Arming modes the rule is active in. Never empty: the API stores all three by default.
+    modes: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    #: Weekly window, same shape as a trigger schedule. Null means always.
+    schedule: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE)
+    #: Added to the event confidence when the rule passes (corroboration), capped at 1.
+    confidence_boost: Mapped[float] = mapped_column(default=0.0, nullable=False)
+    #: Minimum seconds between firings of a standalone rule.
+    cooldown_seconds: Mapped[int] = mapped_column(default=60, nullable=False)
+    last_fired_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Whether a standalone rule's condition held on the last evaluation. A firing is recorded on
+    #: the false to true edge only.
+    last_result: Mapped[bool] = mapped_column(default=False, nullable=False)
+
+
+class RuleFiring(Base):
+    """A standalone rule's condition became true."""
+
+    __tablename__ = "rule_firings"
+    __table_args__ = (
+        sa.Index("ix_rule_firings_org_fired_id", "org_id", "fired_at", "id"),
+        sa.Index("ix_rule_firings_rule_fired_id", "rule_id", "fired_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("rfi")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    rule_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("rules.id", ondelete="CASCADE"), nullable=False
+    )
+    fired_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+    arming_mode: Mapped[str] = mapped_column(sa.String(16), nullable=False)

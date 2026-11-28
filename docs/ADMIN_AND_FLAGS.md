@@ -114,6 +114,10 @@ The flag service is built in Phase 1 so every later feature ships behind a flag 
 - Admin routes are `/api/admin/flags`, `/api/admin/users`, `/api/admin/activity` and `/api/admin/usage`. They require the platform admin role. 2FA and the `support` and `billing` roles are not built.
 - Client map: `GET /api/flags` (alias `/api/flags/evaluate`). Socket.IO `flags.changed` is not built; the web app polls every 60 seconds.
 
+## Rules engine flag
+
+`feature.rules_engine` (default off) gates `/api/arming`, `/api/sensors` and `/api/rules`, the sensor intake in the device gateway, the rule check in the event consumer and the evaluator worker. The worker looks up the organisation's flag before doing any work and skips it when off. Enable it per org or user with a flag rule in the admin console. `feature.rules` is an older placeholder and gates nothing.
+
 ## Camera source flags
 
 All default off and are editable in the admin flags page like any other flag.

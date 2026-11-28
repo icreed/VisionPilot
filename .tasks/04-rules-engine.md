@@ -2,14 +2,19 @@
 
 Phase 4. Needs sensor inputs from phases 1 and 3. Sources: ROADMAP.md phase 4, FEATURES.md (Rules engine, Cross-camera and sensor fusion).
 
-- [ ] **P4-01** Conditions. Source: FEATURES.md, Rules engine.
+- [x] **P4-01** Conditions. Source: FEATURES.md, Rules engine. Built (backend, `feature.rules_engine`): bounded parser in `packages/core/visionpilot_core/rules.py`, no code execution, size, token and depth limits, tested with hostile input. Rules API under `/api/rules`. No web UI.
   - Accept: boolean expressions over detections, zones, time, arming mode, sensor state and recent events. Parser validates and bounds expression size and depth, no code execution.
-- [ ] **P4-02** Schedules. Source: FEATURES.md, Rules engine.
+- [x] **P4-02** Schedules. Source: FEATURES.md, Rules engine. Built (backend): weekly windows per rule and per arming schedule, in their own time zone, tested across New York and London DST changes and a Sydney weekday boundary.
   - Accept: weekly time windows per rule, time zone aware, tested across DST changes.
-- [ ] **P4-03** Arming modes. Source: FEATURES.md, Rules engine.
+- [x] **P4-03** Arming modes. Source: FEATURES.md, Rules engine. Built (backend): HOME, AWAY, NIGHT, rules declare modes, changes from app, schedule and device input are audited as `arming.changed`.
   - Accept: home, away, night. Each rule declares active modes. Changes from app, schedule or device input, all audited.
-- [ ] **P4-04** Sensor inputs. Source: FEATURES.md, Sensor fusion.
+- [x] **P4-04** Sensor inputs. Source: FEATURES.md, Sensor fusion. Built (backend): signed device reports carry `sensors`, stored in `sensor_inputs` with keyset paginated `sensor_history`. The firmware does not send sensor readings yet, so this was only exercised with simulated signed reports.
   - Accept: door contacts, motion sensors and smoke detectors report through the device gateway into `sensor_input` state with keyset paginated history.
-- [ ] **P4-05** Cross-camera and sensor fusion. Source: FEATURES.md, Sensor fusion.
+- [x] **P4-05** Cross-camera and sensor fusion. Source: FEATURES.md, Sensor fusion. Built (backend): `sensor_then_event` and `recent_event` windows, trigger attached rules gate events and add a confidence boost, standalone rules fire from the worker. Workers skip orgs with the flag off. Standalone firings do not run actions. Tested on SQLite only.
   - Accept: rules combine inputs, for example door opened while away AND person on the hallway camera within 30 seconds. Corroboration raises confidence and lowers false alerts.
   - Accept: workers skip orgs with `feature.rules_engine` off.
+
+## Phase 4 close-out
+
+- [ ] Not verified here: Postgres, Redis, a broker, firmware that reports sensors, load behaviour of the 15 second evaluator, the web UI (not built).
+- [ ] Follow-ups: web pages for rules, arming and sensors, run trigger actions for standalone rule firings, firmware sensor inputs, arming control from the keypad hardware.

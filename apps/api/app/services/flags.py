@@ -60,6 +60,11 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
     _feature("feature.push", "Mobile and web push notifications", enabled=False),
     _feature("feature.voice", "Voice call alerts", enabled=False),
     _feature("feature.rules", "Rules engine", enabled=False),
+    _feature(
+        "feature.rules_engine",
+        "Rule conditions, arming modes, sensor inputs and cross-camera fusion",
+        enabled=False,
+    ),
     _feature("feature.connector", "On-site connector", enabled=False),
     _feature(
         "feature.browser_camera",

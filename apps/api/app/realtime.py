@@ -67,6 +67,9 @@ class Realtime:
     async def emit_event(self, org_id: str, payload: dict[str, Any]) -> None:
         await self.server.emit("event.created", payload, room=_room(org_id), namespace="/live")
 
+    async def emit_rule_fired(self, org_id: str, payload: dict[str, Any]) -> None:
+        await self.server.emit("rule.fired", payload, room=_room(org_id), namespace="/live")
+
     async def emit_clip_ready(self, org_id: str, event_id: str) -> None:
         await self.server.emit(
             "event.clip_ready", {"eventId": event_id}, room=_room(org_id), namespace="/live"

@@ -54,10 +54,10 @@ Cross-cutting requirements that apply to every phase:
 
 | Item | Status |
 |---|---|
-| Conditions | planned |
-| Schedules | planned |
-| Arming modes: home, away, night | planned |
-| Cross-camera and sensor fusion (door contacts, motion, smoke inputs) | planned |
+| Conditions | built backend behind `feature.rules_engine`, tested on SQLite, no UI |
+| Schedules | built backend, DST tested |
+| Arming modes: home, away, night | built backend, audited |
+| Cross-camera and sensor fusion (door contacts, motion, smoke inputs) | built backend; firmware does not report sensors yet |
 
 ## Phase 5: Production basics
 

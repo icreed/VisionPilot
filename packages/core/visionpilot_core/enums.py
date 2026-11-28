@@ -219,3 +219,27 @@ class ZoneRequirement(str, Enum):
     REQUIRED = "REQUIRED"
     OPTIONAL = "OPTIONAL"
     UNUSED = "UNUSED"
+
+
+class ArmingMode(str, Enum):
+    """Site arming mode. Each rule declares the modes it is active in."""
+
+    HOME = "HOME"
+    AWAY = "AWAY"
+    NIGHT = "NIGHT"
+
+
+class ArmingSource(str, Enum):
+    """What changed the arming mode. Recorded on every change."""
+
+    APP = "APP"
+    SCHEDULE = "SCHEDULE"
+    DEVICE = "DEVICE"
+
+
+class SensorKind(str, Enum):
+    """Kind of sensor input reported through the device gateway."""
+
+    CONTACT = "CONTACT"
+    MOTION = "MOTION"
+    SMOKE = "SMOKE"

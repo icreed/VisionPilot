@@ -66,9 +66,20 @@ Every feature below is gated by a feature flag (see [ADMIN_AND_FLAGS.md](ADMIN_A
 - **Schedules.** Weekly time windows per rule.
 - **Arming modes.** Home, away, night. Each rule declares which modes it is active in. Mode changes come from the app, a schedule, or a device input, and are audited.
 
+Built (backend only, behind `feature.rules_engine`, default off; no web UI yet):
+
+- **Expressions.** `visionpilot_core/rules.py` parses a small language (`and`, `or`, `not`, comparisons, parentheses) into a tuple tree and evaluates it. There is no `eval` or `exec`. Variables and functions come from fixed lists, function arguments must be literals, and every operand is type checked when the rule is saved. Limits: 500 characters, 120 tokens, nesting depth 8, strings of 60 characters, look-back windows of 1 to 3600 seconds. Variables: `arming.mode`, `time.hour`, `time.minute`, `time.weekday`, `camera.name`, `trigger.preset`, `detections.count`, `detections.max_confidence`. Functions: `detected`, `in_zone`, `sensor_active`, `sensor_active_within`, `any_sensor_active`, `recent_event`, `sensor_then_event`.
+- **Rules.** `/api/rules` (CRUD, `POST /api/rules/validate`, `GET /api/rules/firings`). Each rule has modes, an optional weekly schedule (same shape as a trigger schedule, evaluated in its own time zone, tested across DST changes), a `confidenceBoost` up to 0.3 and a cooldown. Limits: 100 rules per organisation, 20 per trigger.
+- **Attached to a trigger** (`triggerId`): the event consumer keeps an event only if one attached rule passes, and the strongest passing boost raises its confidence (corroboration). With the flag off, or no attached rules, nothing changes. A stored rule that no longer parses is skipped, so a bad rule cannot silence a trigger.
+- **Standalone** (no `triggerId`): the evaluator worker runs every 15 seconds and records a firing (audit `rule.fired`, `GET /api/rules/firings`, a `rule.fired` Socket.IO message) when the condition turns from false to true, at most once per cooldown. Standalone firings do not run trigger actions yet.
+- **Arming.** `GET` and `PUT /api/arming`, schedules under `/api/arming/schedules` (max 20). A schedule applies once when its window opens, so a manual change inside the window stays. Every change writes an `arming.changed` audit row with the previous mode and the source (`APP`, `SCHEDULE`, `DEVICE`). Members can change the mode, everything else needs ADMIN.
+- **Sensor inputs.** A signed device report may carry up to 8 `sensors` (`CONTACT`, `MOTION`, `SMOKE`, each `name` and `active`). Both the cloud broker path and the connector state path end in the same handler, so both feed `sensor_inputs`. History is written on change only and read from `/api/sensors/{id}/history` with cursor pagination. An input can be set to switch the arming mode when it goes active (`armingModeOnActive`). Limit: 100 inputs per organisation, history pruned after 90 days.
+
 ## Cross-camera and sensor fusion
 
 Door contacts, motion sensors and smoke detectors report through the device gateway. Rules can require combinations, for example door opened while away AND person on the hallway camera within 30 seconds. Corroboration across inputs raises confidence and lowers false alerts.
+
+Example, as a rule: `arming.mode == "away" and sensor_then_event("Front door", "Hallway", 30)`. See Rules engine above for what is built. Not verified: the firmware does not send `sensors` yet, there is no web UI, no run against Postgres, Redis or a real broker, and there is no load measurement of the 15 second evaluator at scale.
 
 ## Feedback learning
 

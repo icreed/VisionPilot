@@ -42,7 +42,7 @@ from visionpilot_core.enums import ActionTier, CommandStatus, DeviceKind, Device
 
 from ..db import rowcount, session_scope
 from ..models import Device, DeviceCommand, DeviceStateLog
-from . import audit, connectors
+from . import audit, connectors, rules_engine
 from .flags import EvalContext, FlagService
 from .mqtt import MqttTransport, MqttUnavailable
 
@@ -865,6 +865,20 @@ class DeviceService:
                     at=now,
                 )
             )
+        if report.sensors:
+            # Same path for the cloud broker and the connector relay: both end in this method.
+            try:
+                async with session.begin_nested():
+                    await rules_engine.ingest_sensor_readings(
+                        session,
+                        self.flags,
+                        org_id=device.org_id,
+                        device_id=device.id,
+                        readings=report.sensors,
+                        now=now,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                log.error("sensor readings from %s were not stored: %s", device.id, exc)
         if previous_status is DeviceStatus.UNPROVISIONED:
             await audit.record(
                 session,

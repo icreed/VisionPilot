@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 #: Default command lifetime. Short on purpose: a stale actuation command is dangerous.
 DEFAULT_COMMAND_TTL_SECONDS = 30
@@ -90,6 +90,16 @@ class AckMessage(BaseModel):
     signature: str = ""
 
 
+class SensorReading(BaseModel):
+    """One sensor input on a device. ``active`` means open (contact), triggered (motion, smoke)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9 _.\-]+$")
+    kind: Literal["CONTACT", "MOTION", "SMOKE"]
+    active: bool
+
+
 class StateReport(BaseModel):
     """State or heartbeat. The first valid one activates a pending device."""
 
@@ -104,8 +114,18 @@ class StateReport(BaseModel):
     rssi: int | None = Field(default=None, ge=-150, le=0)
     #: Manual override lockout active on the device.
     override: bool = False
+    #: Sensor inputs wired to the device. Left out of the signed bytes while absent, so reports
+    #: from existing firmware keep their signature.
+    sensors: list[SensorReading] | None = Field(default=None, max_length=8)
     ts: int
     signature: str = ""
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_sensors(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if data.get("sensors") is None:
+            data.pop("sensors", None)
+        return data
 
 
 # ------------------------------------------------------------------ canonical form
@@ -321,6 +341,7 @@ __all__ = [
     "DEFAULT_COMMAND_TTL_SECONDS",
     "NonceWindow",
     "Rejection",
+    "SensorReading",
     "StateReport",
     "build_ack",
     "build_command",
