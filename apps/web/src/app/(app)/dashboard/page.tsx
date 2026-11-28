@@ -71,7 +71,7 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-semibold text-slate-900">Dashboard</h1>
         <span className="flex items-center gap-2 text-xs text-slate-500">
           <span
@@ -167,7 +167,7 @@ export default function DashboardPage() {
                 <li key={event.id}>
                   <Link
                     href={`/events/${event.id}`}
-                    className="flex items-center justify-between gap-4 px-5 py-3 hover:bg-slate-50"
+                    className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:flex-nowrap sm:gap-4 sm:px-5 hover:bg-slate-50"
                   >
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-slate-900">
