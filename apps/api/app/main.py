@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from visionpilot_core import Bus
 from visionpilot_core.actions.relay import set_relay_dispatcher
 
+from .clientip import parse_networks
 from .config import get_settings
 from .db import dispose_engine
 from .logging_filters import install_redaction
@@ -44,7 +45,7 @@ from .services.devices import DeviceService
 from .services.flags import FlagService
 from .services.mqtt import AiomqttTransport, MqttTransport, MqttUnavailable
 from .services.orchestrator import ActionOrchestrator
-from .services.ratelimit import RateLimiter
+from .services.ratelimit import RateLimiter, RedisBackend
 from .services.safefetch import safe_request
 from .services.storage import Storage
 from .services.sweeps import Sweeps
@@ -77,6 +78,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     trigger_cache = TriggerCache(bus)
 
     app.state.bus = bus
+    if settings.RATE_LIMIT_BACKEND == "redis":
+        # Shared limits across replicas. Redis errors then follow the documented policy: auth
+        # routes fail closed, everything else fails open.
+        app.state.rate_limiter.backend = RedisBackend(bus.client)
     app.state.storage = storage
     app.state.orchestrator = orchestrator
     app.state.trigger_cache = trigger_cache
@@ -230,6 +235,7 @@ def create_app() -> FastAPI:
         enabled=settings.RATE_LIMIT_ENABLED,
         auth_limit=settings.RATE_LIMIT_AUTH_PER_MINUTE,
         write_limit=settings.RATE_LIMIT_WRITE_PER_MINUTE,
+        trusted_proxies=parse_networks(settings.TRUSTED_PROXIES),
     )
     app.state.rate_limit_config = rate_config
 

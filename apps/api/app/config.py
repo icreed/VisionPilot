@@ -96,6 +96,12 @@ class Settings(BaseSettings):
     RATE_LIMIT_ENABLED: bool = True
     RATE_LIMIT_AUTH_PER_MINUTE: int = 20
     RATE_LIMIT_WRITE_PER_MINUTE: int = 300
+    #: ``redis`` shares limits across replicas and makes auth routes fail closed when Redis is
+    #: down. ``memory`` is per process and only suits single-replica development.
+    RATE_LIMIT_BACKEND: Literal["redis", "memory"] = "redis"
+    #: Proxy addresses or CIDRs whose X-Forwarded-For is believed. Empty means the header is
+    #: ignored and the socket peer is the client IP.
+    TRUSTED_PROXIES: list[str] = Field(default_factory=list)
     #: Consecutive failed logins before an account locks, then backoff doubles up to the cap.
     LOGIN_LOCKOUT_THRESHOLD: int = 5
     LOGIN_LOCKOUT_BASE_SECONDS: int = 60

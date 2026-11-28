@@ -38,6 +38,14 @@ Actors: anonymous internet attackers, authenticated users attacking other tenant
 - Reverse proxy or CDN in front for volumetric DoS. Connection limits on the MQTT broker.
 - Webhook and push delivery have per-target backoff and a circuit breaker.
 
+Implementation notes:
+
+- The client IP is the socket peer. `X-Forwarded-For` is read only when the peer is inside `TRUSTED_PROXIES` (a JSON list of IPs or CIDRs), and then the rightmost address that is not a trusted proxy is used. Leave it empty when no proxy is in front.
+- `RATE_LIMIT_BACKEND=redis` (default) shares limits across replicas through one atomic Lua script. Use `memory` only for single-replica development. A Redis outage denies auth routes and allows other routes.
+- Write limits bucket by access token only when it verifies; any other credential is bucketed by IP.
+- Account lockout is per account and can be triggered by anyone who knows the email, for up to `LOGIN_LOCKOUT_MAX_SECONDS`. This trades availability of one account for resistance to guessing. The per-IP login limit bounds how many accounts one source can lock. A challenge or per-IP failure counter is not built.
+- Device state reports and acks are protected against replay by signature plus a 120 second timestamp window only. A captured report can be replayed inside that window. A per-device sequence number needs a firmware change and a migration and is not built.
+
 ## Input validation
 
 - All request bodies are Pydantic models with explicit bounds. Unknown fields are rejected on write endpoints.

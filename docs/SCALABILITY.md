@@ -59,6 +59,7 @@ Offset pagination is banned for lists that can grow. All list endpoints use keys
 
 ## Redis and caching
 
+- Known planning risks, unmeasured: relay dispatch holds a database session during a third-party HTTP call (up to 5 seconds), which can exhaust the pool under bursts, and the presence sweep (500 devices per 30 seconds) is too slow for a mass outage at 150k devices. Run a load test before raising the device target.
 - Redis for rate-limit buckets, Socket.IO adapter, session tickets, trigger cache, feature-flag cache and job queues.
 - Feature flags are cached per process for 30 seconds with Redis pub/sub invalidation.
 - Cache keys include org id. Every cache entry has a TTL.

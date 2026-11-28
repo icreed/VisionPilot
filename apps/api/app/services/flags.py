@@ -11,7 +11,8 @@ the percentage only ever adds users.
 
 The definitions and rules are read as one snapshot and cached per process for 30 seconds. Admin
 writes invalidate the local cache immediately. Cross-process invalidation over Redis pub/sub is
-not wired yet, so other replicas converge within the TTL (see docs/ADMIN_AND_FLAGS.md).
+not wired yet, so other replicas converge within the TTL (see docs/ADMIN_AND_FLAGS.md). Kill
+switches are the exception: ``is_enabled_uncached`` reads them straight from the database.
 """
 
 from __future__ import annotations
@@ -182,6 +183,26 @@ class FlagService:
     async def is_enabled(self, session: AsyncSession, key: str, ctx: EvalContext) -> bool:
         snap = await self._load(session)
         return _decide(key, snap.flags.get(key), snap.rules.get(key, []), ctx)
+
+    async def is_enabled_uncached(self, session: AsyncSession, key: str, ctx: EvalContext) -> bool:
+        """Evaluate one flag from the database, bypassing the snapshot.
+
+        For emergency switches where waiting out the cache TTL on other replicas is not
+        acceptable. Costs two small indexed queries per call.
+        """
+        row = (
+            await session.execute(sa.select(FeatureFlag).where(FeatureFlag.key == key))
+        ).scalar_one_or_none()
+        rules = (
+            (
+                await session.execute(
+                    sa.select(FeatureFlagRule).where(FeatureFlagRule.flag_key == key)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return _decide(key, row, list(rules), ctx)
 
     async def evaluate_all(self, session: AsyncSession, ctx: EvalContext) -> dict[str, bool]:
         """Resolved key to boolean map. Never exposes rules."""

@@ -10,12 +10,13 @@ from fastapi import Depends
 from httpx import AsyncClient
 from visionpilot_core.enums import UserRole
 
+from app.clientip import parse_networks, resolve_client_ip
 from app.deps import require_flag
 from app.models import AuditLog, User
 from app.pagination import clamp_limit, decode_cursor, encode_cursor
 from app.services.flags import bucket
 from app.services.netguard import UnsafeUrl, is_blocked_ip, resolve_public_url
-from app.services.ratelimit import RateLimiter
+from app.services.ratelimit import RateLimiter, RedisBackend
 
 # ------------------------------------------------------------------ helpers
 
@@ -534,6 +535,86 @@ class TestHardening:
             "/api/auth/logout", json={"refreshToken": "y" * 20}, headers=member
         )
         assert other.status_code != 429
+
+    async def test_spoofed_forwarded_for_does_not_bypass_the_login_limit(
+        self, client: AsyncClient, seeded
+    ) -> None:  # noqa: ANN001
+        client._app.state.rate_limit_config.auth_limit = 3  # type: ignore[attr-defined]
+        body = {"email": "nobody@nowhere.test", "password": "x"}
+        codes = [
+            (
+                await client.post(
+                    "/api/auth/login", json=body, headers={"X-Forwarded-For": f"203.0.113.{i}"}
+                )
+            ).status_code
+            for i in range(5)
+        ]
+        assert codes == [401, 401, 401, 429, 429]
+
+    async def test_forwarded_for_is_honoured_from_a_trusted_proxy(
+        self, client: AsyncClient, seeded
+    ) -> None:  # noqa: ANN001
+        config = client._app.state.rate_limit_config  # type: ignore[attr-defined]
+        config.auth_limit = 2
+        config.trusted_proxies = parse_networks(["127.0.0.1/32"])
+        body = {"email": "nobody@nowhere.test", "password": "x"}
+        codes = [
+            (
+                await client.post(
+                    "/api/auth/login", json=body, headers={"X-Forwarded-For": f"203.0.113.{i}"}
+                )
+            ).status_code
+            for i in range(4)
+        ]
+        assert codes == [401, 401, 401, 401]
+
+    def test_client_ip_resolution(self) -> None:
+        trusted = parse_networks(["10.0.0.0/8"])
+        assert resolve_client_ip("198.51.100.9", "1.2.3.4", trusted) == "198.51.100.9"
+        assert resolve_client_ip("10.0.0.5", "1.2.3.4", ()) == "10.0.0.5"
+        assert resolve_client_ip("10.0.0.5", "1.2.3.4", trusted) == "1.2.3.4"
+        # A client-supplied leading entry is ignored: the rightmost untrusted hop wins.
+        assert resolve_client_ip("10.0.0.5", "9.9.9.9, 1.2.3.4, 10.0.0.7", trusted) == "1.2.3.4"
+        assert resolve_client_ip("10.0.0.5", "not-an-ip", trusted) == "10.0.0.5"
+        assert resolve_client_ip("10.0.0.5", None, trusted) == "10.0.0.5"
+
+    async def test_junk_bearer_tokens_share_the_ip_bucket(
+        self, client: AsyncClient, seeded
+    ) -> None:  # noqa: ANN001
+        client._app.state.rate_limit_config.write_limit = 2  # type: ignore[attr-defined]
+        codes = [
+            (
+                await client.post(
+                    "/api/auth/logout",
+                    json={"refreshToken": "x" * 20},
+                    headers={"Authorization": f"Bearer junk-{i}"},
+                )
+            ).status_code
+            for i in range(3)
+        ]
+        assert codes[-1] == 429
+
+    async def test_redis_backend_uses_one_atomic_script(self) -> None:
+        calls: list[tuple] = []
+
+        class FakeRedis:
+            def __init__(self) -> None:
+                self.hits: list[float] = []
+
+            async def eval(self, _script, _numkeys, key, now, window, limit, _member):  # noqa: ANN001, ANN201
+                calls.append((key, limit))
+                self.hits = [h for h in self.hits if h > now - window]
+                if len(self.hits) >= limit:
+                    return [0, str(self.hits[0])]
+                self.hits.append(now)
+                return [1, "0"]
+
+        backend = RedisBackend(FakeRedis())
+        assert (await backend.hit("k", 2, 60)).allowed
+        assert (await backend.hit("k", 2, 60)).allowed
+        denied = await backend.hit("k", 2, 60)
+        assert not denied.allowed and 1 <= denied.retry_after <= 61
+        assert calls[0][0] == "rl:k"
 
     async def test_limiter_window_and_failure_policy(self) -> None:
         limiter = RateLimiter()

@@ -10,10 +10,13 @@ import hashlib
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+import jwt
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .clientip import Network, resolve_client_ip
+from .security import decode_access_token
 from .services.ratelimit import RateLimiter
 
 log = logging.getLogger(__name__)
@@ -132,21 +135,37 @@ class RateLimitConfig:
     #: All other state-changing requests, per client.
     write_limit: int = 300
     write_window: float = 60.0
+    #: Parsed TRUSTED_PROXIES. Empty means X-Forwarded-For is ignored.
+    trusted_proxies: tuple[Network, ...] = field(default_factory=tuple)
 
 
 _AUTH_PATH = re.compile(r"^/api/(auth/(login|refresh)|devices/claim)$")
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
-def _client_ip(scope: Scope) -> str:
+def _client_ip(scope: Scope, trusted: tuple[Network, ...]) -> str:
     headers = dict(scope.get("headers", []))
     forwarded = headers.get(b"x-forwarded-for")
-    if forwarded:
-        first = forwarded.decode("latin-1").split(",")[0].strip()
-        if first:
-            return first
     client = scope.get("client")
-    return client[0] if client else "unknown"
+    peer = client[0] if client else None
+    resolved = resolve_client_ip(peer, forwarded.decode("latin-1") if forwarded else None, trusted)
+    return resolved or "unknown"
+
+
+def _write_bucket_owner(authorization: bytes, ip: str) -> str:
+    """Bucket by credential only when it is a valid access token.
+
+    An unverified header would let a caller rotate junk bearer values to mint a fresh bucket per
+    request, so anything that fails verification is bucketed by IP instead.
+    """
+    scheme, _, token = authorization.decode("latin-1").partition(" ")
+    if scheme.lower() == "bearer" and token:
+        try:
+            decode_access_token(token.strip())
+        except (jwt.PyJWTError, KeyError, ValueError):
+            return ip
+        return hashlib.sha256(authorization).hexdigest()[:16]
+    return ip
 
 
 class RateLimitMiddleware:
@@ -165,7 +184,7 @@ class RateLimitMiddleware:
         method = scope.get("method", "GET")
         path = scope.get("path", "")
         cfg = self.config
-        ip = _client_ip(scope)
+        ip = _client_ip(scope, cfg.trusted_proxies)
 
         decision = None
         if _AUTH_PATH.match(path):
@@ -176,7 +195,7 @@ class RateLimitMiddleware:
             # Bucket by credential when present so one noisy user behind a shared NAT does not
             # starve colleagues; the token is hashed so it never sits in limiter storage.
             auth = dict(scope.get("headers", [])).get(b"authorization", b"")
-            who = hashlib.sha256(auth).hexdigest()[:16] if auth else ip
+            who = _write_bucket_owner(auth, ip)
             decision = await self.limiter.check(
                 f"write:{who}", cfg.write_limit, cfg.write_window, fail_closed=False
             )

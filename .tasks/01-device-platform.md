@@ -7,7 +7,7 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
 - [ ] **P1-02** Provisioning claim and per-device credentials. Source: SECURITY.md, MQTT security.
   - Accept: cloud issues one broker credential per device (client cert preferred), registers device `pending`, activates on first signed heartbeat.
   - Accept: revoking a device removes credential and ACL and disconnects it.
-  - Status: partial. Per-device password and signing key issued once through a one-time claim token, device activates on first signed heartbeat, revoke wipes credentials and fails commands, and `make mosquitto-config` drops revoked devices from the broker files. Not done: client certificates, live disconnect on revoke.
+  - Status: partial. Per-device password and signing key issued once through a one-time claim token, device activates on first signed heartbeat, revoke wipes credentials and fails commands, and `make mosquitto-config` drops revoked devices from the broker files. Not done: client certificates, live disconnect on revoke. Known gap: claim, rotate and revoke change only the database. Mosquitto reads generated files, so a new device cannot connect, and a revoked or rotated credential keeps broker access, until `make mosquitto-config` runs and the broker reloads. Automating that (reload signal or broker auth plugin) is required before anything beyond a pilot.
 - [ ] **P1-03** Signed commands with idempotency and ack. Source: SECURITY.md, Signed device commands.
   - Accept: envelope fields `device_id`, `command_id`, `nonce`, `issued_at`, `expires_at`, `action`, `params`, `signature`. Ed25519 with HMAC-SHA256 fallback, key set with ids.
   - Accept: repeated `command_id` returns the earlier ack. Expired, replayed or badly signed commands are rejected (tests in `packages/core` and cross-tested with firmware logic).
@@ -57,7 +57,7 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
 - [ ] **P1-16** Third-party trust tier and adapter safety. Source: HARDWARE.md, Third-party devices.
   - Accept: platform-side max on-time and rate limits, explicit target confirmation at setup, lower trust tier shown in UI, tier gates actions and triggers.
   - Accept: mains loads use only certified plugs from the supported list.
-  - Status: partial. Platform-side auto-off, explicit target confirmation at registration, `third_party` trust tier and notice in the API. Third-party badge and notice are shown in the web app (typecheck and build only, no UI tests). Not done: per-minute and per-hour rate limits.
+  - Status: partial. Platform-side auto-off (retried up to 5 times with backoff while `revert_at` is held as a lease, then an `device.auto_off_failed` audit entry),  explicit target confirmation at registration, `third_party` trust tier and notice in the API. Third-party badge and notice are shown in the web app (typecheck and build only, no UI tests). Not done: per-minute and per-hour rate limits.
 - [ ] **P1-17** Installer warnings and docs. Source: HARDWARE.md, Relay architecture; COMPLIANCE.md.
   - Accept: app and docs show contact rating (for example 30 V DC, 1 A), fail-open or fail-secure choice for locks, and "not for life-safety" notice.
   - Status: partial. Docs (`apps/firmware/docs/wiring.md`) and web warnings in `device-parts.tsx` show the rating, fail-safe choice and notice. Web side is typechecked and built only, no UI tests, so left unticked.

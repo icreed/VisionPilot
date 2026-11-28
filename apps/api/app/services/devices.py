@@ -50,6 +50,9 @@ log = logging.getLogger(__name__)
 
 FLAG_RELAY_ACTIONS = "feature.relay_actions"
 FLAG_RELAY_KILL = "kill.relay_commands"
+#: Retries of a failed third-party auto-off, spaced by REVERT_RETRY_SECONDS times the attempt.
+MAX_REVERT_ATTEMPTS = 5
+REVERT_RETRY_SECONDS = 30
 
 MOSQUITTO_PBKDF2_ITERATIONS = 101
 
@@ -369,7 +372,8 @@ class DeviceService:
 
     async def relay_commands_allowed(self, session: AsyncSession, org_id: str) -> bool:
         ctx = EvalContext(org_id=org_id)
-        return await self.flags.is_enabled(
+        # The kill switch is read uncached so an emergency stop applies on every replica at once.
+        return await self.flags.is_enabled_uncached(
             session, FLAG_RELAY_KILL, ctx
         ) and await self.flags.is_enabled(session, FLAG_RELAY_ACTIONS, ctx)
 
@@ -812,44 +816,66 @@ class DeviceService:
         return count
 
     async def revert_third_party(self) -> int:
-        """Turn off third-party devices whose platform-side on-time has elapsed."""
+        """Turn off third-party devices whose platform-side on-time has elapsed.
+
+        ``revert_at`` is a lease, not a flag: it moves forward before the off command is sent
+        and is cleared only when the off succeeds (``_drive_third_party``). A crash or a failed
+        command therefore leaves the row due again. After ``MAX_REVERT_ATTEMPTS`` failures the
+        row is released and an ``device.auto_off_failed`` audit entry is written as the alert.
+        """
         now = datetime.now(UTC)
         async with session_scope() as session:
             due = (
-                await session.execute(
-                    sa.select(
-                        DeviceCommand.id,
-                        DeviceCommand.org_id,
-                        DeviceCommand.device_id,
-                        DeviceCommand.command_id,
+                (
+                    await session.execute(
+                        sa.select(DeviceCommand)
+                        .where(
+                            DeviceCommand.revert_at.is_not(None),
+                            DeviceCommand.revert_at <= now,
+                            DeviceCommand.status == CommandStatus.ACKED,
+                        )
+                        .limit(200)
                     )
-                    .where(
-                        DeviceCommand.revert_at.is_not(None),
-                        DeviceCommand.revert_at <= now,
-                        DeviceCommand.status == CommandStatus.ACKED,
-                    )
-                    .limit(200)
                 )
-            ).all()
-            if due:
-                # Clear first: a failed off command is alerted, not retried forever.
-                await session.execute(
-                    sa.update(DeviceCommand)
-                    .where(DeviceCommand.id.in_([row[0] for row in due]))
-                    .values(revert_at=None)
+                .scalars()
+                .all()
+            )
+            work: list[tuple[str, str, str, int, bool]] = []
+            for command in due:
+                command.attempts += 1
+                tries = command.attempts - 1
+                exhausted = tries > MAX_REVERT_ATTEMPTS
+                if exhausted:
+                    command.revert_at = None
+                    command.error = "Auto-off failed after retries"
+                    await audit.record(
+                        session,
+                        action="device.auto_off_failed",
+                        target_type="device",
+                        target_id=command.device_id,
+                        org_id=command.org_id,
+                        metadata={"command_id": command.command_id, "attempts": tries - 1},
+                    )
+                else:
+                    command.revert_at = now + timedelta(seconds=REVERT_RETRY_SECONDS * tries)
+                work.append(
+                    (command.org_id, command.device_id, command.command_id, tries, exhausted)
                 )
         reverted = 0
-        for _id, org_id, device_id, command_id in due:
+        for org_id, device_id, command_id, tries, exhausted in work:
+            if exhausted:
+                log.error("auto-off gave up for %s", device_id)
+                continue
             outcome = await self.dispatch(
                 org_id=org_id,
                 device_id=device_id,
                 state=False,
                 duration_s=None,
-                command_id=f"rev_{command_id}"[:64],
+                command_id=f"rev{tries}_{command_id}"[:64],
                 event_id=None,
             )
             if outcome.ok:
                 reverted += 1
             else:
-                log.error("auto-off failed for %s: %s", device_id, outcome.error)
+                log.error("auto-off attempt %d failed for %s: %s", tries, device_id, outcome.error)
         return reverted

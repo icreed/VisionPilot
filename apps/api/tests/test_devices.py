@@ -619,6 +619,28 @@ class TestCommandFlow:
         off = await env.service.dispatch(state=False, command_id="cmd_killed_off_1", **base)
         assert off.ok
 
+    async def test_kill_switch_applies_without_waiting_for_the_cache(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        # Warm the per-process snapshot, then flip the switch from "another replica".
+        async with session_factory() as session:
+            assert await env.service.relay_commands_allowed(session, seeded["org_id"])
+            await session.execute(
+                sa.text("UPDATE feature_flags SET enabled = 0 WHERE key = 'kill.relay_commands'")
+            )
+            await session.commit()
+        outcome = await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=sim.device_id,
+            state=True,
+            duration_s=10,
+            command_id="cmd_killed_fresh_1",
+            event_id=None,
+        )
+        assert not outcome.ok and env.commands == []
+
     async def test_feature_flag_off_blocks_relay_commands(
         self, env: Env, seeded: dict, auth, session_factory
     ) -> None:
@@ -1038,6 +1060,90 @@ class TestThirdPartyDevices:
         async with session_factory() as session:
             commands = (await session.execute(sa.select(DeviceCommand))).scalars().all()
         assert all(c.revert_at is None for c in commands)
+
+    async def _due_third_party_command(self, env: Env, owner: dict, session_factory) -> None:  # noqa: ANN001
+        device = (await self._register(env, owner)).json()
+        await env.client.post(
+            f"/api/devices/{device['id']}/test",
+            headers=owner,
+            json={"state": True, "durationSeconds": 120},
+        )
+        async with session_factory() as session:
+            await session.execute(
+                sa.update(DeviceCommand).values(revert_at=datetime.now(UTC) - timedelta(seconds=1))
+            )
+            await session.commit()
+
+    async def test_failed_auto_off_is_retried_until_it_succeeds(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        await self._due_third_party_command(env, owner, session_factory)
+        env.http.response = HttpResponse(500, b"{}")  # type: ignore[attr-defined]
+        assert await env.service.revert_third_party() == 0
+        async with session_factory() as session:
+            on_cmd = (
+                await session.execute(
+                    sa.select(DeviceCommand).where(DeviceCommand.desired_state.is_(True))
+                )
+            ).scalar_one()
+            # Still scheduled, pushed into the future as a lease.
+            assert on_cmd.revert_at is not None
+            await session.execute(
+                sa.update(DeviceCommand).values(
+                    revert_at=sa.case(
+                        (
+                            DeviceCommand.desired_state.is_(True),
+                            datetime.now(UTC) - timedelta(seconds=1),
+                        ),
+                        else_=None,
+                    )
+                )
+            )
+            await session.commit()
+        env.http.response = HttpResponse(200, b"{}")  # type: ignore[attr-defined]
+        assert await env.service.revert_third_party() == 1
+        async with session_factory() as session:
+            rows = (await session.execute(sa.select(DeviceCommand))).scalars().all()
+        assert all(c.revert_at is None for c in rows)
+
+    async def test_auto_off_gives_up_after_bounded_retries_and_alerts(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        from app.models import AuditLog
+        from app.services.devices import MAX_REVERT_ATTEMPTS
+
+        owner = await auth(seeded["owner_email"])
+        await self._due_third_party_command(env, owner, session_factory)
+        env.http.response = HttpResponse(500, b"{}")  # type: ignore[attr-defined]
+        for _ in range(MAX_REVERT_ATTEMPTS + 1):
+            await env.service.revert_third_party()
+            async with session_factory() as session:
+                await session.execute(
+                    sa.update(DeviceCommand)
+                    .where(
+                        DeviceCommand.desired_state.is_(True), DeviceCommand.revert_at.is_not(None)
+                    )
+                    .values(revert_at=datetime.now(UTC) - timedelta(seconds=1))
+                )
+                await session.commit()
+        async with session_factory() as session:
+            on_cmd = (
+                await session.execute(
+                    sa.select(DeviceCommand).where(DeviceCommand.desired_state.is_(True))
+                )
+            ).scalar_one()
+            alerts = (
+                (
+                    await session.execute(
+                        sa.select(AuditLog).where(AuditLog.action == "device.auto_off_failed")
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert on_cmd.revert_at is None
+        assert len(alerts) == 1
 
     async def test_guard_refusal_at_send_time_is_permanent(
         self, env: Env, seeded: dict, auth

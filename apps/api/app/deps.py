@@ -21,6 +21,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 from visionpilot_core.enums import PlatformRole, UserRole
 
+from .clientip import parse_networks, resolve_client_ip
+from .config import get_settings
 from .db import get_session
 from .models import User
 from .security import decode_access_token
@@ -149,15 +151,13 @@ PlatformAdminDep = Annotated[CurrentUser, Depends(require_platform_admin)]
 
 
 def client_ip(request: Request) -> str | None:
-    """Caller IP, honouring one hop of X-Forwarded-For.
+    """Caller IP. X-Forwarded-For counts only when the peer is a configured trusted proxy.
 
-    Only the first entry is read and only when the app is behind a proxy it trusts; the header
-    is client-controlled otherwise. Used for audit records, never for authorisation.
+    Used for audit records, never for authorisation.
     """
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip() or None
-    return request.client.host if request.client else None
+    peer = request.client.host if request.client else None
+    trusted = parse_networks(get_settings().TRUSTED_PROXIES)
+    return resolve_client_ip(peer, request.headers.get("x-forwarded-for"), trusted)
 
 
 ClientIpDep = Annotated[str | None, Depends(client_ip)]

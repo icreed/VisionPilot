@@ -10,7 +10,7 @@ Applies to every phase. The flag service, keyset pagination and security baselin
 - [ ] **X-02** SSRF guard shared module. Source: SECURITY.md, SSRF protection.
   - Accept: rejects loopback, link-local (169.254.169.254), private, multicast and reserved ranges for IPv4 and IPv6, and non-https for webhooks.
   - Accept: pins the resolved IP, refuses or re-validates redirects, enforces timeouts and size caps, rejects userinfo in URLs.
-  - Status: Partial (FEAT-004): `services/netguard.py` blocks ranges, non-https, userinfo and pins the resolved IP, with tests. Redirect handling, timeouts and size caps are caller duties and no fetch helper exists yet.
+  - Status: Partial (FEAT-004): `services/netguard.py` blocks ranges, non-https, userinfo and pins the resolved IP, with tests. `services/safefetch.py` is the fetch helper: it pins the resolved IP and enforces timeouts, size caps and redirect re-validation. Not done: explicit NAT64 and Teredo range blocks.
 - [ ] **X-03** Input validation and request limits. Source: SECURITY.md, Input validation.
   - Accept: write endpoints reject unknown fields and enforce explicit bounds. Body size limit returns 413.
   - Accept: uploaded images are decoded and re-encoded, served with a server-chosen content type.
@@ -18,6 +18,7 @@ Applies to every phase. The flag service, keyset pagination and security baselin
   - Accept: no update or delete in application code, database role has no UPDATE or DELETE grant.
   - Accept: rows hold actor, org, IP, request id. Covers auth, role, flag, device command, impersonation, export, deletion and admin events.
 - [ ] **X-18** Redis rate limiting. Source: SECURITY.md, Rate limiting.
+  - Status: Partial (review fixes): sliding window per client IP on auth routes and per verified token (IP for unverified) on writes, as one atomic Lua script on Redis, wired when `RATE_LIMIT_BACKEND=redis` (default). X-Forwarded-For is trusted only from `TRUSTED_PROXIES`. Not done: per user, API key and org buckets, SMS and voice buckets, the outage alert, and a test against a real Redis.
   - Accept: token buckets per IP, user, API key and org. Stricter buckets on auth, SMS and voice. `429` with `Retry-After`.
   - Accept: fails closed on auth routes and open on reads when Redis is down, with an alert.
 - [ ] **X-19** Secrets handling. Source: SECURITY.md, Secrets handling.
@@ -49,7 +50,7 @@ Applies to every phase. The flag service, keyset pagination and security baselin
   - Accept: `flag` and `flag_rule` tables (kinds feature, ui_component, kill_switch, experiment). Evaluation order user, org, plan, global, default. Missing flag is off.
   - Accept: kill switches off at global ignore lower scopes. Percentage rollout is stable by hashed user id. Defaults live in code, existing features default on.
   - Accept: per-process cache of 30 seconds with Redis pub/sub invalidation.
-  - Status: Partial (FEAT-004): `feature_flags` and `feature_flag_rules`, evaluation order, kill switch, stable rollout, 30 s per-process cache with local invalidation. Redis pub/sub invalidation is not built.
+  - Status: Partial (FEAT-004): `feature_flags` and `feature_flag_rules`, evaluation order, kill switch, stable rollout, 30 s per-process cache with local invalidation. Redis pub/sub invalidation is not built. `kill.relay_commands` is read uncached on every relay "on" command, so it takes effect on all replicas immediately.
 - [ ] **X-06** `require_flag` dependency and worker checks. Source: ADMIN_AND_FLAGS.md, Evaluation API.
   - Accept: gated routers return 404 when off. Workers check flags before feature work.
 - [ ] **X-07** Client flag endpoint. Source: ADMIN_AND_FLAGS.md, Evaluation API.

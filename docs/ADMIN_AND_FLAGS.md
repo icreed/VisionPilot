@@ -110,6 +110,6 @@ The flag service is built in Phase 1 so every later feature ships behind a flag 
 
 - Tables are `feature_flags` (global value, kind, critical, rollout) and `feature_flag_rules` (scope user, org or plan). Defaults live in `app/services/flags.py` and are written to the database the first time an admin lists or edits flags.
 - Kill-switch flags (`kill.*`) with a global value of off ignore every scoped rule. Their value means "feature allowed", so on is normal operation.
-- The 30 second cache is per process and cleared on local admin writes. Redis pub/sub invalidation across replicas is not built yet, so other replicas converge within the TTL.
+- The 30 second cache is per process and cleared on local admin writes. Redis pub/sub invalidation across replicas is not built yet, so other replicas converge within the TTL. The one exception is `kill.relay_commands`, which relay dispatch reads uncached.
 - Admin routes are `/api/admin/flags`, `/api/admin/users`, `/api/admin/activity` and `/api/admin/usage`. They require the platform admin role. 2FA and the `support` and `billing` roles are not built.
 - Client map: `GET /api/flags` (alias `/api/flags/evaluate`). Socket.IO `flags.changed` is not built; the web app polls every 60 seconds.

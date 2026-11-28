@@ -47,3 +47,7 @@ Spec and task breakdown for the device platform roadmap. The source documents ar
 | `[-]` | deferred on purpose (marked "later" in the docs) |
 
 A box is ticked only when the behavior exists in the repository and its acceptance criteria are tested. Items already in the repository before this roadmap are ticked and noted "built".
+
+## Scope note
+
+This branch builds the cross-cutting foundations and phase 1 only. Phases 2 to 6 are specified and tracked here, with every item unchecked, and are deliberately not built in this change. They are large independent products (outbound webhooks, push and voice, an on-site connector, a rules engine, production basics, differentiators) that depend on the phase 1 platform and flag service being reviewed and hardened first. Building them in the same branch would make the security-sensitive phase 1 diff unreviewable. Their flags default off (`feature.webhooks`, `feature.push`, `feature.voice`, `feature.rules`, `feature.connector`), so nothing half built is reachable.

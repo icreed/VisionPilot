@@ -57,28 +57,46 @@ class MemoryBackend:
             del self._hits[key]
 
 
+_SLIDING_WINDOW_LUA = """
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+if redis.call('ZCARD', key) >= limit then
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  return {0, oldest[2]}
+end
+redis.call('ZADD', key, now, ARGV[4])
+redis.call('EXPIRE', key, math.ceil(window) + 1)
+return {1, '0'}
+"""
+
+
 class RedisBackend:
-    """Sorted-set sliding window. ``client`` is a ``redis.asyncio.Redis``."""
+    """Sorted-set sliding window. ``client`` is a ``redis.asyncio.Redis``.
+
+    Trim, count and add run as one Lua script so concurrent requests cannot overshoot the limit.
+    """
 
     def __init__(self, client) -> None:  # noqa: ANN001
         self._client = client
 
     async def hit(self, key: str, limit: int, window: float) -> Decision:
         now = time.time()
-        rkey = f"rl:{key}"
-        pipe = self._client.pipeline()
-        pipe.zremrangebyscore(rkey, 0, now - window)
-        pipe.zcard(rkey)
-        _, count = await pipe.execute()
-        if count >= limit:
-            oldest = await self._client.zrange(rkey, 0, 0, withscores=True)
-            retry = int(window - (now - oldest[0][1])) + 1 if oldest else int(window)
-            return Decision(False, max(retry, 1))
-        pipe = self._client.pipeline()
-        pipe.zadd(rkey, {f"{now}:{uuid.uuid4().hex[:8]}": now})
-        pipe.expire(rkey, int(window) + 1)
-        await pipe.execute()
-        return Decision(True)
+        allowed, oldest = await self._client.eval(
+            _SLIDING_WINDOW_LUA,
+            1,
+            f"rl:{key}",
+            now,
+            window,
+            limit,
+            f"{now}:{uuid.uuid4().hex[:8]}",
+        )
+        if int(allowed) == 1:
+            return Decision(True)
+        retry = int(window - (now - float(oldest))) + 1
+        return Decision(False, max(retry, 1))
 
 
 class RateLimiter:
