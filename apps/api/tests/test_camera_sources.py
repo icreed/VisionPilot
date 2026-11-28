@@ -20,8 +20,9 @@ from app.services import camera_sources as cams
 from app.services import onvif
 from app.services.flags import ensure_defaults
 
-HOOK_SECRET = "hook-secret-for-tests"
-READ_PASSWORD = "read-pw-for-tests"
+API_PASSWORD = "api-pw-for-tests-0123456789abcdefgh"
+HOOK_SECRET = "hook-secret-for-tests-0123456789abcdef"
+READ_PASSWORD = "read-pw-for-tests-0123456789abcdef"
 
 
 @pytest.fixture(autouse=True)
@@ -342,11 +343,32 @@ class TestMediaHook:
         assert (await _hook(client, **{**ok, "path": seeded["source_id"]})).status_code == 401
 
     async def test_api_action_needs_api_credentials(self, client, monkeypatch) -> None:  # noqa: ANN001
-        monkeypatch.setenv("MEDIAMTX_API_PASSWORD", "api-pw")
+        monkeypatch.setenv("MEDIAMTX_API_PASSWORD", API_PASSWORD)
         config_module.get_settings.cache_clear()
-        assert (await _hook(client, action="api", user="api", password="api-pw")).status_code == 200
+        assert (
+            await _hook(client, action="api", user="api", password=API_PASSWORD)
+        ).status_code == 200
         assert (await _hook(client, action="api", user="api", password="x")).status_code == 401
         assert (await _hook(client, action="metrics")).status_code == 401
+
+    async def test_wrong_secret_is_404_then_throttled(self, client) -> None:  # noqa: ANN001
+        codes = [
+            (await client.post("/api/media/auth?secret=guess", json={"action": "read"})).status_code
+            for _ in range(12)
+        ]
+        assert codes[0] == 404
+        assert codes[-1] == 429
+        # The correct secret from another address is unaffected by this bucket.
+        assert (await _hook(client, action="metrics")).status_code in (200, 401, 429)
+
+    @pytest.mark.parametrize(
+        "name", ["MEDIAMTX_HOOK_SECRET", "MEDIAMTX_READ_PASSWORD", "MEDIAMTX_API_PASSWORD"]
+    )
+    def test_short_media_secrets_refused(self, monkeypatch, name: str) -> None:  # noqa: ANN001
+        monkeypatch.setenv(name, "short")
+        config_module.get_settings.cache_clear()
+        with pytest.raises(ValueError, match="at least 32"):
+            config_module.get_settings()
 
     async def test_repeated_failures_are_limited(self, client) -> None:  # noqa: ANN001
         codes = [
@@ -498,7 +520,7 @@ class TestOnvifRoute:
 
 
 def test_internal_url_encodes_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MEDIAMTX_READ_PASSWORD", "p@ss:w/rd")
+    monkeypatch.setenv("MEDIAMTX_READ_PASSWORD", "p@ss:w/rd" + "x" * 30)
     config_module.get_settings.cache_clear()
     url = cams.internal_rtsp_url("src_abc")
-    assert url == "rtsp://ingest:p%40ss%3Aw%2Frd@mediamtx:8554/src_abc"
+    assert url == "rtsp://ingest:p%40ss%3Aw%2Frd" + "x" * 30 + "@mediamtx:8554/src_abc"

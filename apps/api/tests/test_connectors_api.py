@@ -226,6 +226,26 @@ class TestHeartbeat:
         assert response.status_code == 401
 
 
+class TestHeartbeatLimiter:
+    async def test_junk_for_a_known_id_does_not_lock_out_the_real_connector(
+        self,
+        client,
+        seeded,
+        auth,
+        flag_on,  # noqa: ANN001
+    ) -> None:
+        headers = await auth(seeded["owner_email"])
+        created = await _register(client, headers)
+        claimed = await _claim(client, created["token"])
+        junk = {**_beat(claimed), "signature": "00" * 32}
+        # More than the old per-id budget of 20: the bucket is per address now.
+        for _ in range(25):
+            assert (await client.post("/api/connectors/heartbeat", json=junk)).status_code == 401
+        assert (
+            await client.post("/api/connectors/heartbeat", json=_beat(claimed))
+        ).status_code == 200
+
+
 class TestRevoke:
     async def test_revoked_connector_cannot_heartbeat_and_cross_org_is_404(
         self,

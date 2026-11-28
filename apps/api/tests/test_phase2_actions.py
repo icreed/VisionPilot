@@ -53,6 +53,7 @@ class FakeSender:
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
     monkeypatch.setenv("VAPID_PRIVATE_KEY", VAPID.private_b64)
+    monkeypatch.setenv("PUSH_ENDPOINT_HOST_SUFFIXES", "example.net,push.test")
     monkeypatch.setenv("VOICE_MAX_CALLS_PER_HOUR", "2")
     monkeypatch.setenv("VOICE_MONTHLY_CAP", "3")
     config_module.get_settings.cache_clear()
@@ -159,6 +160,35 @@ class TestPushRoutes:
             "/api/push/subscriptions", headers=member, json=_subscription(endpoint)
         )
         assert response.status_code == 400
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        ["https://evil.example.com/x", "https://example.net.evil.io/x", "https://notexample.net/x"],
+    )
+    async def test_endpoint_host_must_match_allow_list(
+        self, client: AsyncClient, seeded: dict, auth, flags_on, endpoint: str
+    ) -> None:
+        member = await auth(seeded["member_email"])
+        response = await client.post(
+            "/api/push/subscriptions", headers=member, json=_subscription(endpoint)
+        )
+        assert response.status_code == 400
+
+    async def test_default_allow_list_accepts_real_push_services(
+        self, client: AsyncClient, seeded: dict, auth, flags_on, monkeypatch
+    ) -> None:
+        monkeypatch.delenv("PUSH_ENDPOINT_HOST_SUFFIXES")
+        config_module.get_settings.cache_clear()
+        member = await auth(seeded["member_email"])
+        for endpoint, code in (
+            ("https://fcm.googleapis.com/fcm/send/abc", 201),
+            ("https://updates.push.services.mozilla.com/wpush/v2/abc", 201),
+            ("https://push.example.net/x", 400),
+        ):
+            response = await client.post(
+                "/api/push/subscriptions", headers=member, json=_subscription(endpoint)
+            )
+            assert response.status_code == code, endpoint
 
     async def test_bad_keys_refused(
         self, client: AsyncClient, seeded: dict, auth, flags_on

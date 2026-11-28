@@ -40,7 +40,7 @@ router = APIRouter(
 agent_router = APIRouter(prefix="/connectors", tags=["connectors"])
 
 CLAIM_LIMIT = (10, 60.0)
-HEARTBEAT_LIMIT = (20, 60.0)
+HEARTBEAT_LIMIT = (60, 60.0)
 
 
 def _out(connector: Connector) -> ConnectorOut:
@@ -175,9 +175,11 @@ async def claim_connector(
 
 @agent_router.post("/heartbeat", response_model=proto.HeartbeatReply)
 async def heartbeat(
-    body: proto.ConnectorHeartbeat, request: Request, session: SessionDep
+    body: proto.ConnectorHeartbeat, request: Request, session: SessionDep, ip: ClientIpDep
 ) -> proto.HeartbeatReply:
-    await _limit(request, f"connector-heartbeat:{body.connector_id}", HEARTBEAT_LIMIT)
+    # Keyed on the caller's address, never on the unauthenticated connector id, so a third party
+    # cannot use up a real connector's budget.
+    await _limit(request, f"connector-heartbeat:{ip or 'unknown'}", HEARTBEAT_LIMIT)
     row = (
         await session.execute(sa.select(Connector.org_id).where(Connector.id == body.connector_id))
     ).scalar_one_or_none()

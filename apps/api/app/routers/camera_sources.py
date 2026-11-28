@@ -36,6 +36,8 @@ media_router = APIRouter(prefix="/media", tags=["media"])
 TOKEN_LIMIT = (10, 60.0)
 DISCOVER_LIMIT = (6, 60.0)
 HOOK_FAILURE_LIMIT = (30, 60.0)
+#: Wrong ?secret= values per source address. MediaMTX always sends the right one.
+HOOK_SECRET_LIMIT = (10, 60.0)
 
 
 def _not_found(detail: str = "Not found") -> HTTPException:
@@ -200,12 +202,18 @@ async def media_auth(
     body: MediaAuthRequest,
     request: Request,
     session: SessionDep,
+    ip: ClientIpDep,
     secret: Annotated[str, Query(max_length=200)] = "",
 ) -> Response:
     """200 allows the request, 401 refuses it. The reason is never given to the caller."""
     settings = get_settings()
     if not cams.secrets_equal(secret, settings.MEDIAMTX_HOOK_SECRET):
-        # Not MediaMTX. Do not reveal the route exists.
+        # Not MediaMTX. Throttle guessing per source address, and do not reveal the route.
+        decision = await request.app.state.rate_limiter.check(
+            f"mediaauth-secret:{ip or 'unknown'}", *HOOK_SECRET_LIMIT, fail_closed=False
+        )
+        if not decision.allowed:
+            return Response(status_code=status.HTTP_429_TOO_MANY_REQUESTS)
         raise _not_found()
 
     allowed = await _decide(session, request, body, settings)

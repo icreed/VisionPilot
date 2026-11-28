@@ -29,7 +29,6 @@ from ..pagination import Page, paginate
 from ..schemas import OkResponse
 from ..services import audit
 from ..services.action_runtime import load_vapid_keys
-from ..services.netguard import is_blocked_ip
 
 FLAG = "feature.push"
 
@@ -91,8 +90,16 @@ def _check_endpoint(endpoint: str) -> None:
     try:
         ipaddress.ip_address(parts.hostname)
     except ValueError:
-        return
-    if is_blocked_ip(parts.hostname):
+        pass
+    else:
+        raise bad
+    host = parts.hostname.lower().rstrip(".")
+    suffixes = [
+        s.strip().lower().strip(".")
+        for s in get_settings().PUSH_ENDPOINT_HOST_SUFFIXES.split(",")
+        if s.strip()
+    ]
+    if not any(host == s or host.endswith("." + s) for s in suffixes):
         raise bad
 
 

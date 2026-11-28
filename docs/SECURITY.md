@@ -67,6 +67,11 @@ Applies to outbound webhooks, camera URLs entered by users, and connector-reacha
 
 - `HTTP_MJPEG` and `HLS` URLs pass `resolve_public_url` (http and https only, no userinfo, every resolved address public) on create and on URL change. ffmpeg runs with `-protocol_whitelist http,https,tcp,tls,crypto`, so a playlist cannot pull `file:` entries.
 - Known gap: ffmpeg resolves the host again when it connects (DNS rebinding), and redirects or HLS segment hosts are not individually checked. Egress filtering on the ingest workers is the compensating control.
+  Not fixed in code: ffmpeg's behaviour on redirects and segments cannot be verified without the pinned build, and a host-level check cannot see them. Before enabling `feature.http_cameras`, deny private, loopback and link-local ranges for the ingest workers at the network or firewall layer.
+- The MediaMTX hook URL carries its secret in the query string, so MediaMTX and any proxy may log it. Keep `/api/media/auth` on the internal network only (deny it at the public reverse proxy) and rotate `MEDIAMTX_HOOK_SECRET` if logs leak. `MEDIAMTX_HOOK_SECRET`, `MEDIAMTX_READ_PASSWORD` and `MEDIAMTX_API_PASSWORD` must be empty or at least 32 characters, and wrong hook secrets are rate limited per source address.
+- Behind a TLS proxy, set `TRUSTED_PROXIES` so the hook and heartbeat limiters see real client addresses. Unverified against a real MediaMTX.
+- Voice call caps count delivered calls, so concurrent deliveries can overshoot by the worker concurrency. Accepted: the caps are a cost control, not a safety limit.
+- Web Push endpoints must match `PUSH_ENDPOINT_HOST_SUFFIXES` (FCM, Mozilla, Apple, Windows by default).
 - Browser camera publish tokens are random, stored as SHA-256, expire after 60 s and are consumed by one conditional UPDATE. The MediaMTX hook is authenticated by a shared secret in its URL (404 otherwise), exempt from the shared write bucket, and limits failures per client address. Reads are allowed only for the ingest user over RTSP. Keep RTSP (8554) and the control API (9997) off the public network.
 - ONVIF discovery returns only addresses whose host equals the datagram's sender, rejects DOCTYPE and ENTITY, and fetches nothing.
 

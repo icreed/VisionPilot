@@ -13,6 +13,7 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+MEDIAMTX_SECRET_MIN_LENGTH = 32
 HEX_64 = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
@@ -121,6 +122,12 @@ class Settings(BaseSettings):
     #: same address for this long.
     PUBLISH_TOKEN_GRACE_SECONDS: int = 30
 
+    #: Host suffixes accepted for Web Push endpoints (comma separated). A host matches when it
+    #: equals a suffix or ends with ".<suffix>".
+    PUSH_ENDPOINT_HOST_SUFFIXES: str = (
+        "fcm.googleapis.com,updates.push.services.mozilla.com,web.push.apple.com,notify.windows.com"
+    )
+
     # ---------------- hardening ----------------
     #: Largest accepted request body. Larger requests get 413.
     MAX_REQUEST_BYTES: int = 1_000_000
@@ -144,6 +151,13 @@ class Settings(BaseSettings):
         """Credentialed CORS with ``*`` would let any site call the API as the user."""
         if any(origin.strip() == "*" for origin in value):
             raise ValueError("CORS_ORIGINS must list explicit origins, not '*'")
+        return value
+
+    @field_validator("MEDIAMTX_READ_PASSWORD", "MEDIAMTX_API_PASSWORD", "MEDIAMTX_HOOK_SECRET")
+    @classmethod
+    def _media_secret_strength(cls, value: str) -> str:
+        if value and len(value) < MEDIAMTX_SECRET_MIN_LENGTH:
+            raise ValueError(f"must be empty or at least {MEDIAMTX_SECRET_MIN_LENGTH} characters")
         return value
 
     @field_validator("CREDENTIAL_ENCRYPTION_KEY")
