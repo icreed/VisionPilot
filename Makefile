@@ -17,7 +17,7 @@ WEB       := apps/web
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-web install-models infra infra-down db-upgrade db-downgrade \
-        db-revision seed dev-api dev-web dev-ingest dev-inference test test-py test-web \
+        db-revision seed mosquitto-config dev-api dev-web dev-ingest dev-inference test test-py test-web \
         lint fmt typecheck verify clean
 
 help: ## Show this help
@@ -49,6 +49,10 @@ infra: ## Start Postgres, Redis, MinIO and the synthetic RTSP camera
 
 infra-down: ## Stop infrastructure
 	docker compose down
+
+mosquitto-config: ## Write the broker password and ACL files from the device registry
+	cd $(API) && ../../$(PY) -m app.services.mosquitto_export --out ../../infra/mosquitto/generated
+	@echo "Reload the broker: docker compose kill -s HUP mosquitto"
 
 # ---------------------------------------------------------------- database
 

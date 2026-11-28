@@ -84,6 +84,20 @@ services:
     ports:
       - "8554:8554"
 
+  # Device broker. TLS on 8883 only, anonymous access off, per-device ACL. Credentials are
+  # generated from the device registry: run `make mosquitto-config` (and gen-dev-certs.sh once
+  # for development) before starting it, then `docker compose kill -s HUP mosquitto` to reload
+  # after devices are added, rotated or revoked.
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports:
+      - "8883:8883"
+    volumes:
+      - ./infra/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./infra/mosquitto/certs:/mosquitto/certs:ro
+      - ./infra/mosquitto/generated:/mosquitto/generated:ro
+
 volumes:
   pgdata:
   redisdata:

@@ -45,3 +45,7 @@ ringbuffer/
 # Logs / OS
 *.log
 .DS_Store
+
+# Mosquitto: generated credentials and certificates never go in git
+infra/mosquitto/generated/
+infra/mosquitto/certs/

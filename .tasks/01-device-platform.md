@@ -2,16 +2,18 @@
 
 Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 to X-07). Sources: ROADMAP.md phase 1, HARDWARE.md, SECURITY.md (signed commands, MQTT, OTA, provisioning).
 
-- [ ] **P1-01** Device registry. Source: HARDWARE.md, Provisioning.
+- [x] **P1-01** Device registry. Source: HARDWARE.md, Provisioning.
   - Accept: device model extended with org, kind, tier, transport, safe state, firmware version and status (`pending`, `active`, `offline`, `revoked`). CRUD routes with keyset pagination, org scoped, flag gated.
 - [ ] **P1-02** Provisioning claim and per-device credentials. Source: SECURITY.md, MQTT security.
   - Accept: cloud issues one broker credential per device (client cert preferred), registers device `pending`, activates on first signed heartbeat.
   - Accept: revoking a device removes credential and ACL and disconnects it.
+  - Status: partial. Per-device password and signing key issued once through a one-time claim token, device activates on first signed heartbeat, revoke wipes credentials and fails commands, and `make mosquitto-config` drops revoked devices from the broker files. Not done: client certificates, live disconnect on revoke.
 - [ ] **P1-03** Signed commands with idempotency and ack. Source: SECURITY.md, Signed device commands.
   - Accept: envelope fields `device_id`, `command_id`, `nonce`, `issued_at`, `expires_at`, `action`, `params`, `signature`. Ed25519 with HMAC-SHA256 fallback, key set with ids.
   - Accept: repeated `command_id` returns the earlier ack. Expired, replayed or badly signed commands are rejected (tests in `packages/core` and cross-tested with firmware logic).
   - Accept: action succeeds only when reported state matches. Timeout is a failure and alerts. Offline devices fail commands instead of queueing.
-- [ ] **P1-04** RELAY action handler. Source: HARDWARE.md, Relay architecture; ROADMAP.md.
+  - Status: partial. HMAC-SHA256 envelope with expiry, nonce window, idempotent `command_id`, ack with matching state, no queueing for offline devices (`packages/core/visionpilot_core/devices/protocol.py`). Not done: Ed25519, key ids, firmware cross-test (no firmware yet), alert on timeout.
+- [x] **P1-04** RELAY action handler. Source: HARDWARE.md, Relay architecture; ROADMAP.md.
   - Accept: handler in `HANDLER_LIST`, removed from planned actions, idempotent, tier gated, `ActionResult.retryable` set correctly, duration required and capped.
   - Accept: `kill.relay_commands` flag stops all relay commands.
 - [ ] **P1-05** On-device safety rules. Source: HARDWARE.md, On-device safety.
@@ -30,20 +32,27 @@ Phase 1. Depends on the flag service and pagination from 00-cross-cutting (X-04 
 - [ ] **P1-09** Self-hosted Mosquitto with TLS and per-device ACLs. Source: HARDWARE.md, MQTT broker choice.
   - Accept: compose service, TLS only, per-device ACL (`cmd` subscribe, `state`/`ack`/`hb` publish, no wildcards), only platform services publish to `cmd`.
   - Accept: documented EMQX migration steps and connection limits.
+  - Status: partial. Compose service, TLS-only listener, anonymous off, per-device ACL generated from the registry, connection limits (`infra/mosquitto`). Not exercised against a real broker in the sandbox. EMQX migration steps still to write.
 - [ ] **P1-10** MQTT bridge service. Source: SCALABILITY.md, Realtime and MQTT sizing.
   - Accept: consumes `state`, `ack`, `hb` and writes batched updates. State rows updated in place, history only on change.
+  - Status: partial. `app/services/mqtt.py` bridge handles `state`, `ack`, `hb`, `lwt`; state updates in place and history is written only on change. Not done: batched writes. Tested with an in-memory transport only.
 - [ ] **P1-11** Presence and offline alerts. Source: HARDWARE.md, Heartbeats and last will.
   - Accept: offline after last will or three missed heartbeats, alert raised, pending commands fail.
+  - Status: partial. Offline on last will or three missed heartbeats, pending commands fail, `device.offline` audit entry written. Not done: notification to the owner.
 - [ ] **P1-12** Shelly integration. Source: HARDWARE.md, Third-party devices.
   - Accept: Gen1 and Gen2+ local HTTP and MQTT through connector or cloud MQTT.
+  - Status: partial. Gen2 HTTP adapter behind the SSRF guard (public https addresses only). Not done: Gen1, MQTT.
 - [ ] **P1-13** Tasmota integration. Source: HARDWARE.md, Third-party devices.
   - Accept: `cmnd/`, `stat/`, `tele/` topics through broker or connector bridge.
+  - Status: partial. HTTP `/cm` adapter with device-side `PulseTime`. Not done: `cmnd/stat/tele` MQTT.
 - [ ] **P1-14** Home Assistant and generic webhook devices. Source: HARDWARE.md, Third-party devices.
   - Accept: REST with long-lived token and MQTT discovery. Generic HTTP with templated URL, headers and body behind the SSRF guard.
+  - Status: partial. Home Assistant REST with token and generic webhook with templated URL and body, both behind the SSRF guard. Not done: MQTT discovery.
 - [-] **P1-15** Matter and Zigbee. Source: ROADMAP.md, HARDWARE.md. Deferred ("later").
   - Accept: tracked, built through the connector or a bridge after phase 3.
 - [ ] **P1-16** Third-party trust tier and adapter safety. Source: HARDWARE.md, Third-party devices.
   - Accept: platform-side max on-time and rate limits, explicit target confirmation at setup, lower trust tier shown in UI, tier gates actions and triggers.
   - Accept: mains loads use only certified plugs from the supported list.
+  - Status: partial. Platform-side auto-off, explicit target confirmation at registration, `third_party` trust tier and notice in the API. Not done: per-minute and per-hour rate limits, UI.
 - [ ] **P1-17** Installer warnings and docs. Source: HARDWARE.md, Relay architecture; COMPLIANCE.md.
   - Accept: app and docs show contact rating (for example 30 V DC, 1 A), fail-open or fail-secure choice for locks, and "not for life-safety" notice.
