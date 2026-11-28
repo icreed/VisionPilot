@@ -327,3 +327,80 @@ export interface FeatureUsage {
   feature: string;
   count: number;
 }
+
+// ---------------- devices ----------------
+
+export type DeviceKind = 'RELAY' | 'SHELLY' | 'TASMOTA' | 'HOME_ASSISTANT' | 'WEBHOOK';
+export type DeviceStatus = 'UNPROVISIONED' | 'ONLINE' | 'OFFLINE' | 'ERROR' | 'REVOKED';
+export type CommandStatus = 'PENDING' | 'SENT' | 'ACKED' | 'FAILED' | 'EXPIRED';
+
+export interface Page<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export interface Device {
+  id: string;
+  name: string;
+  kind: DeviceKind;
+  status: DeviceStatus;
+  trustTier: 'own' | 'third_party';
+  address: string;
+  failSafeState: boolean;
+  failSafeConfigured: boolean;
+  maxOnSeconds: number;
+  requiresConfirmation: boolean;
+  firmwareVersion: string | null;
+  hasCredentials: boolean;
+  lastSeenAt: string | null;
+  lastStateOn: boolean | null;
+  lastPowerW: number | null;
+  lastStateAt: string | null;
+  createdAt: string;
+  notice: string;
+}
+
+export interface DeviceCommand {
+  id: string;
+  commandId: string;
+  deviceId: string;
+  desiredState: boolean;
+  durationS: number | null;
+  status: CommandStatus;
+  attempts: number;
+  expiresAt: string;
+  eventId: string | null;
+  ackedAt: string | null;
+  error: string | null;
+  createdAt: string;
+}
+
+export interface DeviceStateEntry {
+  id: string;
+  reportedState: boolean | null;
+  online: boolean;
+  powerW: number | null;
+  at: string;
+}
+
+export interface DeviceTestResult {
+  ok: boolean;
+  error: string | null;
+  command: DeviceCommand | null;
+}
+
+export interface DeviceProvision {
+  token: string;
+  expiresAt: string;
+}
+
+export interface DeviceCredentials {
+  deviceId: string;
+  orgId: string;
+  mqttUsername: string;
+  mqttPassword: string;
+  signingKey: string;
+  brokerUrl: string;
+  commandTopic: string;
+  publishTopics: string[];
+}

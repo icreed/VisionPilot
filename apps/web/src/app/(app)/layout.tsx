@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
-import { FlagsProvider } from '@/lib/flags';
+import { FlagsProvider, useFlags } from '@/lib/flags';
 import { Button, Spinner } from '@/components/ui';
 
 const NAV = [
@@ -13,6 +13,7 @@ const NAV = [
   { href: '/cameras', label: 'Cameras' },
   { href: '/triggers', label: 'Triggers' },
 ];
+const DEVICES_NAV = { href: '/devices', label: 'Devices' };
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -26,6 +27,9 @@ function AppShell({ children }: { children: React.ReactNode }) {
   const { user, loading, logout, isPlatformAdmin } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
+  const { flags } = useFlags();
+  // Both must be on: the feature flag for the module, the UI flag for its nav entry.
+  const showDevices = flags['feature.devices'] === true && flags['ui.nav.devices'] !== false;
 
   // Client-side gate for UX only. The API rejects unauthenticated requests regardless,
   // so this cannot be the security boundary — it just avoids rendering a shell that would
@@ -42,27 +46,28 @@ function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  const base = showDevices ? [...NAV, DEVICES_NAV] : NAV;
   const nav = isPlatformAdmin
     ? [
-        ...NAV,
+        ...base,
         { href: '/admin/models', label: 'AI models' },
         { href: '/admin/flags', label: 'Flags' },
         { href: '/admin/users', label: 'Users' },
       ]
-    : NAV;
+    : base;
 
   return (
     <div className="min-h-screen">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-6 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-7">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 flex-1 items-center gap-4 sm:gap-7">
             <Link
               href="/dashboard"
               className="text-base font-semibold tracking-tight text-slate-900"
             >
               VisionPilot
             </Link>
-            <nav className="flex items-center gap-1">
+            <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Main">
               {nav.map((item) => {
                 const active =
                   pathname === item.href || pathname.startsWith(`${item.href}/`);
@@ -70,7 +75,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
                   <Link
                     key={item.href}
                     href={item.href}
-                    className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                    className={`shrink-0 rounded-md px-3 py-2 text-sm font-medium transition-colors sm:py-1.5 ${
                       active
                         ? 'bg-slate-100 text-slate-900'
                         : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -98,7 +103,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-7 sm:px-6">{children}</main>
+      <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-7">{children}</main>
     </div>
   );
 }

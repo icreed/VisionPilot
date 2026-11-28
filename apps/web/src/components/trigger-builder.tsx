@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -15,11 +15,16 @@ import {
   Toggle,
 } from './ui';
 import { SchemaForm } from './schema-form';
+import { api } from '@/lib/api';
+import { useFlag } from '@/lib/flags';
 import { formatDuration } from '@/lib/format';
 import type {
   ActionDescriptor,
   ActionTypeId,
   CameraSource,
+  Device,
+  JsonSchema,
+  Page,
   PresetDescriptor,
   Schedule,
   Trigger,
@@ -620,7 +625,11 @@ function ActionEditor({
   onChange: (actions: DraftAction[]) => void;
 }) {
   const [adding, setAdding] = useState(false);
-  const available = catalog.filter((a) => a.available);
+  // Relay actions ship dark: an admin turns them on with the feature flag.
+  const relayFlag = useFlag('feature.relay_actions').enabled;
+  const available = catalog.filter(
+    (a) => a.available && (a.type !== 'RELAY' || relayFlag),
+  );
   const planned = catalog.filter((a) => !a.available);
 
   const add = (descriptor: ActionDescriptor) => {
@@ -697,8 +706,23 @@ function ActionEditor({
                 </Alert>
               )}
 
+              {action.type === 'RELAY' && (
+                <RelayDevicePicker
+                  value={String(action.config.deviceId ?? '')}
+                  onChange={(deviceId) => {
+                    const next = [...actions];
+                    next[index] = { ...action, config: { ...action.config, deviceId } };
+                    onChange(next);
+                  }}
+                />
+              )}
+
               <SchemaForm
-                schema={descriptor.configJsonSchema}
+                schema={
+                  action.type === 'RELAY'
+                    ? withoutProperty(descriptor.configJsonSchema, 'deviceId')
+                    : descriptor.configJsonSchema
+                }
                 values={action.config}
                 onChange={(config) => {
                   const next = [...actions];
@@ -820,6 +844,71 @@ function ActionEditor({
         <Button variant="secondary" onClick={() => setAdding(true)}>
           + Add trigger action
         </Button>
+      )}
+    </div>
+  );
+}
+
+function withoutProperty(schema: JsonSchema, key: string): JsonSchema {
+  const { [key]: _removed, ...rest } = schema.properties ?? {};
+  void _removed;
+  return { ...schema, properties: rest, required: schema.required?.filter((k) => k !== key) };
+}
+
+/**
+ * Device chooser for the RELAY action. The schema form would show a free-text id, which is
+ * easy to get wrong. The API still validates that the device belongs to the organisation.
+ */
+function RelayDevicePicker({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (deviceId: string) => void;
+}) {
+  const [devices, setDevices] = useState<Device[] | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .get<Page<Device>>('/devices?limit=100')
+      .then((page) => {
+        if (!cancelled) setDevices(page.items.filter((d) => d.status !== 'REVOKED'));
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (failed) {
+    return <Alert tone="warning">Could not load devices. Is the device platform enabled?</Alert>;
+  }
+  const chosen = devices?.find((d) => d.id === value);
+  return (
+    <div className="space-y-2">
+      <Field label="Device" required>
+        <Select value={value} onChange={(event) => onChange(event.target.value)}>
+          <option value="">{devices ? 'Choose a device' : 'Loading...'}</option>
+          {devices?.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.name} ({d.kind.toLowerCase().replace(/_/g, ' ')})
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {chosen && !chosen.failSafeConfigured && (
+        <Alert tone="warning">
+          This device has no fail-safe state yet, so the action will be refused.
+        </Alert>
+      )}
+      {chosen?.trustTier === 'third_party' && (
+        <Alert tone="warning">
+          Third-party device: lower trust and no signed acknowledgement.
+        </Alert>
       )}
     </div>
   );
