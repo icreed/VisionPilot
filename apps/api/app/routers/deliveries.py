@@ -6,12 +6,13 @@ import logging
 from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import selectinload
 from visionpilot_core.enums import DeliveryStatus
 
 from ..deps import CurrentUserDep, SessionDep, require_member
 from ..models import ActionDelivery, Event
+from ..pagination import paginate, set_next_cursor
 from ..schemas import (
     DeliveryOut,
     OkResponse,
@@ -51,12 +52,18 @@ def _delivery_out(delivery: ActionDelivery) -> DeliveryOut:
 
 @router.get("", response_model=list[DeliveryOut], dependencies=[Depends(require_member)])
 async def list_deliveries(
+    response: Response,
     session: SessionDep,
     user: CurrentUserDep,
     event_id: Annotated[str | None, Query(alias="eventId")] = None,
     status_filter: Annotated[DeliveryStatus | None, Query(alias="status")] = None,
+    limit: Annotated[int | None, Query()] = None,
+    cursor: Annotated[str | None, Query()] = None,
 ) -> list[DeliveryOut]:
-    """The delivery log — the answer to "was I actually notified?"."""
+    """The delivery log, answering "was I actually notified?".
+
+    Keyset paginated (default 50, max 200); next cursor in the ``X-Next-Cursor`` header.
+    """
     query = (
         sa.select(ActionDelivery)
         .join(Event, Event.id == ActionDelivery.event_id)
@@ -65,16 +72,28 @@ async def list_deliveries(
             selectinload(ActionDelivery.trigger_action),
             selectinload(ActionDelivery.confirmed_by),
         )
-        .order_by(ActionDelivery.created_at.desc())
-        .limit(200)
     )
     if event_id:
         query = query.where(ActionDelivery.event_id == event_id)
     if status_filter:
         query = query.where(ActionDelivery.status == status_filter)
 
-    rows = (await session.execute(query)).scalars().all()
-    return [_delivery_out(d) for d in rows]
+    rows, next_cursor = await paginate(
+        session,
+        query,
+        sort_col=ActionDelivery.created_at,
+        id_col=ActionDelivery.id,
+        limit=limit,
+        cursor=cursor,
+        key_of=lambda r: (r[0].created_at, r[0].id),
+        filters={
+            "org": user.org_id,
+            "e": event_id,
+            "s": status_filter.value if status_filter else None,
+        },
+    )
+    set_next_cursor(response, next_cursor)
+    return [_delivery_out(row[0]) for row in rows]
 
 
 @router.get(

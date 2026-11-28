@@ -8,10 +8,10 @@ Validating here rather than in the schema layer means an error can name the offe
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Annotated, Any
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import ValidationError
 from sqlalchemy.orm import selectinload
 from visionpilot_core.actions import (
@@ -25,6 +25,7 @@ from visionpilot_core.presets import UnknownPresetError, require_preset
 
 from ..deps import AdminDep, ClientIpDep, CurrentUserDep, SessionDep, require_member
 from ..models import CameraSource, Event, Trigger, TriggerAction, Zone
+from ..pagination import paginate, set_next_cursor
 from ..schemas import (
     OkResponse,
     SourceRefOut,
@@ -235,22 +236,35 @@ async def _clear_cooldown(request: Request, trigger_id: str) -> None:
 
 @router.get("", response_model=list[TriggerOut])
 async def list_triggers(
+    response: Response,
     session: SessionDep,
     user: CurrentUserDep,
     source_id: str | None = None,
+    limit: Annotated[int | None, Query()] = None,
+    cursor: Annotated[str | None, Query()] = None,
 ) -> list[TriggerOut]:
+    """Keyset paginated (default 50, max 200); next cursor in the ``X-Next-Cursor`` header."""
     query = (
         sa.select(Trigger, sa.func.count(Event.id))
         .outerjoin(Event, Event.trigger_id == Trigger.id)
         .where(Trigger.org_id == user.org_id)
         .options(*_TRIGGER_LOADS)
         .group_by(Trigger.id)
-        .order_by(Trigger.created_at.desc())
     )
     if source_id:
         query = query.where(Trigger.source_id == source_id)
 
-    rows = (await session.execute(query)).all()
+    rows, next_cursor = await paginate(
+        session,
+        query,
+        sort_col=Trigger.created_at,
+        id_col=Trigger.id,
+        limit=limit,
+        cursor=cursor,
+        key_of=lambda r: (r[0].created_at, r[0].id),
+        filters={"org": user.org_id, "src": source_id},
+    )
+    set_next_cursor(response, next_cursor)
     return [_trigger_out(trigger, count) for trigger, count in rows]
 
 

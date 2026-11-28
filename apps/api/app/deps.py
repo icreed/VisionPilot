@@ -88,6 +88,10 @@ async def get_current_user(
 
     if user is None or not user.is_active:
         raise _unauthorised("Account is inactive or no longer exists")
+    if user.is_suspended:
+        # Checked on every request, so a suspension takes effect immediately even for an
+        # unexpired access token.
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is suspended")
 
     return CurrentUser(
         id=user.id,
@@ -165,6 +169,33 @@ def user_agent(request: Request) -> str | None:
 
 
 UserAgentDep = Annotated[str | None, Depends(user_agent)]
+
+
+# ---------------------------------------------------------------- feature flags
+
+
+def get_flags(request: Request):
+    return request.app.state.flags
+
+
+def require_flag(key: str):
+    """Dependency that answers 404 while ``key`` is off, so a disabled feature does not reveal
+    that it exists. Use as ``dependencies=[Depends(require_flag("feature.devices"))]``."""
+
+    async def _guard(request: Request, session: SessionDep, user: CurrentUserDep) -> None:
+        from .models import Organization
+        from .services.flags import EvalContext
+
+        plan = (
+            await session.execute(
+                sa.select(Organization.plan).where(Organization.id == user.org_id)
+            )
+        ).scalar_one_or_none()
+        ctx = EvalContext(user_id=user.id, org_id=user.org_id, plan=plan)
+        if not await request.app.state.flags.is_enabled(session, key, ctx):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    return _guard
 
 
 # ---------------------------------------------------------------- shared services

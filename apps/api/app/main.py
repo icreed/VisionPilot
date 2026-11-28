@@ -17,10 +17,30 @@ from visionpilot_core import Bus
 
 from .config import get_settings
 from .db import dispose_engine
+from .logging_filters import install_redaction
+from .middleware import (
+    BodySizeLimitMiddleware,
+    RateLimitConfig,
+    RateLimitMiddleware,
+    SecurityHeadersMiddleware,
+)
 from .realtime import Realtime
-from .routers import admin, auth, catalog, deliveries, events, health, sources, triggers
+from .routers import (
+    admin,
+    admin_console,
+    auth,
+    catalog,
+    deliveries,
+    events,
+    flags,
+    health,
+    sources,
+    triggers,
+)
 from .services.consumers import ClipConsumer, EventConsumer, SourceControlConsumer
+from .services.flags import FlagService
 from .services.orchestrator import ActionOrchestrator
+from .services.ratelimit import RateLimiter
 from .services.storage import Storage
 from .services.sweeps import Sweeps
 from .services.trigger_cache import TriggerCache
@@ -153,12 +173,29 @@ def create_app() -> FastAPI:
         openapi_url="/api/openapi.json",
     )
 
+    install_redaction()
+    app.state.flags = FlagService()
+    app.state.rate_limiter = RateLimiter()
+    rate_config = RateLimitConfig(
+        enabled=settings.RATE_LIMIT_ENABLED,
+        auth_limit=settings.RATE_LIMIT_AUTH_PER_MINUTE,
+        write_limit=settings.RATE_LIMIT_WRITE_PER_MINUTE,
+    )
+    app.state.rate_limit_config = rate_config
+
+    # add_middleware wraps outward: the last one added runs first. CORS is outermost so 413 and
+    # 429 responses still carry CORS headers and the browser shows the real error.
+    app.add_middleware(RateLimitMiddleware, limiter=app.state.rate_limiter, config=rate_config)
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.MAX_REQUEST_BYTES)
+    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.CORS_ORIGINS,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+        expose_headers=["X-Next-Cursor", "Retry-After"],
+        max_age=600,
     )
 
     for router in (
@@ -169,7 +206,9 @@ def create_app() -> FastAPI:
         triggers.router,
         events.router,
         deliveries.router,
+        flags.router,
         admin.router,
+        admin_console.router,
     ):
         app.include_router(router, prefix="/api")
 
@@ -206,6 +245,8 @@ def run() -> None:
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
         stream=sys.stdout,
     )
+    # Handlers exist only now, and the filter must sit on handlers to see child loggers.
+    install_redaction()
     uvicorn.run(
         "app.main:asgi_app",
         host="0.0.0.0",  # noqa: S104 - containerised; the platform controls exposure

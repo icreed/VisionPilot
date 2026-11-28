@@ -119,6 +119,8 @@ class Organization(Base, TimestampMixin):
     #: Soft cap so one runaway tenant cannot consume the whole GPU fleet.
     max_cameras: Mapped[int] = mapped_column(default=10, nullable=False)
     timezone: Mapped[str] = mapped_column(sa.String(64), default="UTC", nullable=False)
+    #: Commercial plan id. Only used as a feature-flag scope until billing exists.
+    plan: Mapped[str] = mapped_column(sa.String(32), default="free", nullable=False)
 
     users: Mapped[list[User]] = relationship(back_populates="org", cascade="all, delete-orphan")
     sources: Mapped[list[CameraSource]] = relationship(
@@ -136,7 +138,10 @@ class Organization(Base, TimestampMixin):
 
 class User(Base, TimestampMixin):
     __tablename__ = "users"
-    __table_args__ = (sa.Index("ix_users_org", "org_id"),)
+    __table_args__ = (
+        sa.Index("ix_users_org", "org_id"),
+        sa.Index("ix_users_created_id", "created_at", "id"),
+    )
 
     id: Mapped[str] = _id_column("usr")
     org_id: Mapped[str] = mapped_column(
@@ -160,6 +165,18 @@ class User(Base, TimestampMixin):
     phone_e164: Mapped[str | None] = mapped_column(sa.String(20))
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    #: Admin suspension. Distinct from ``is_active`` (account closed): reversible, carries a
+    #: reason, blocks login and API use and revokes sessions, but keeps all data.
+    is_suspended: Mapped[bool] = mapped_column(
+        default=False, server_default=sa.false(), nullable=False
+    )
+    suspended_reason: Mapped[str | None] = mapped_column(sa.String(500))
+    suspended_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    #: Login lockout state. Consecutive failures extend ``locked_until`` with exponential backoff.
+    failed_login_count: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
+    locked_until: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
     org: Mapped[Organization] = relationship(back_populates="users")
     refresh_tokens: Mapped[list[RefreshToken]] = relationship(
@@ -241,6 +258,7 @@ class CameraSource(Base, TimestampMixin):
     __table_args__ = (
         sa.Index("ix_camera_sources_org", "org_id"),
         sa.Index("ix_camera_sources_status", "status"),
+        sa.Index("ix_camera_sources_org_created_id", "org_id", "created_at", "id"),
     )
 
     id: Mapped[str] = _id_column("src")
@@ -322,6 +340,7 @@ class Trigger(Base, TimestampMixin):
     __tablename__ = "triggers"
     __table_args__ = (
         sa.Index("ix_triggers_org", "org_id"),
+        sa.Index("ix_triggers_org_created_id", "org_id", "created_at", "id"),
         sa.Index("ix_triggers_source_enabled", "source_id", "enabled"),
     )
 
@@ -411,6 +430,7 @@ class Event(Base, TimestampMixin):
         # constraint is what makes the event consumer safe to run at-least-once.
         sa.UniqueConstraint("trigger_id", "dedup_key", name="uq_events_trigger_dedup"),
         sa.Index("ix_events_org_detected", "org_id", "detected_at"),
+        sa.Index("ix_events_org_detected_id", "org_id", "detected_at", "id"),
         sa.Index("ix_events_source_detected", "source_id", "detected_at"),
         sa.Index("ix_events_status", "status"),
     )
@@ -521,6 +541,7 @@ class ActionDelivery(Base, TimestampMixin):
         sa.Index("ix_action_deliveries_event", "event_id"),
         # The retry sweep runs every 30 seconds against exactly this predicate.
         sa.Index("ix_action_deliveries_due", "status", "next_attempt_at"),
+        sa.Index("ix_action_deliveries_created_id", "created_at", "id"),
     )
 
     id: Mapped[str] = _id_column("dlv")
@@ -652,6 +673,9 @@ class AuditLog(Base):
     __table_args__ = (
         sa.Index("ix_audit_logs_org_created", "org_id", "created_at"),
         sa.Index("ix_audit_logs_target", "target_type", "target_id"),
+        sa.Index("ix_audit_logs_created_id", "created_at", "id"),
+        sa.Index("ix_audit_logs_action_created", "action", "created_at"),
+        sa.Index("ix_audit_logs_actor_created", "actor_id", "created_at"),
     )
 
     id: Mapped[str] = _id_column("aud")
@@ -673,6 +697,58 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), default=_now, nullable=False
     )
+
+
+# ============================================================ feature flags
+
+
+class FeatureFlag(Base, TimestampMixin):
+    """A named switch for a feature or UI component.
+
+    ``enabled`` is the global value. Scoped overrides live in ``FeatureFlagRule``. Defaults for
+    every known key live in code (``services.flags.DEFAULT_FLAGS``) so a fresh environment works
+    before any admin input.
+    """
+
+    __tablename__ = "feature_flags"
+
+    key: Mapped[str] = mapped_column(sa.String(120), primary_key=True)
+    #: feature | ui_component | kill_switch | experiment
+    kind: Mapped[str] = mapped_column(sa.String(24), default="feature", nullable=False)
+    description: Mapped[str] = mapped_column(sa.String(500), default="", nullable=False)
+    enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+    #: Changing a critical flag needs an explicit confirmation from the admin.
+    critical: Mapped[bool] = mapped_column(default=False, nullable=False)
+    rollout_percent: Mapped[int] = mapped_column(default=100, server_default="100", nullable=False)
+    updated_by: Mapped[str | None] = mapped_column(sa.String(32))
+
+    rules: Mapped[list[FeatureFlagRule]] = relationship(
+        back_populates="flag", cascade="all, delete-orphan"
+    )
+
+
+class FeatureFlagRule(Base, TimestampMixin):
+    """A scoped override: user, org or plan."""
+
+    __tablename__ = "feature_flag_rules"
+    __table_args__ = (
+        sa.UniqueConstraint("flag_key", "scope", "scope_ref", name="uq_flag_rule_scope"),
+        sa.Index("ix_flag_rules_flag", "flag_key"),
+    )
+
+    id: Mapped[str] = _id_column("flr")
+    flag_key: Mapped[str] = mapped_column(
+        sa.ForeignKey("feature_flags.key", ondelete="CASCADE"), nullable=False
+    )
+    #: user | org | plan
+    scope: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    scope_ref: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    enabled: Mapped[bool] = mapped_column(nullable=False)
+    rollout_percent: Mapped[int] = mapped_column(default=100, server_default="100", nullable=False)
+    reason: Mapped[str | None] = mapped_column(sa.String(500))
+    updated_by: Mapped[str | None] = mapped_column(sa.String(32))
+
+    flag: Mapped[FeatureFlag] = relationship(back_populates="rules")
 
 
 # ============================================================ hardware (phase 2)

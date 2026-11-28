@@ -72,6 +72,25 @@ class Settings(BaseSettings):
     WEB_BASE_URL: str = "http://localhost:3000"
     CORS_ORIGINS: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
+    # ---------------- hardening ----------------
+    #: Largest accepted request body. Larger requests get 413.
+    MAX_REQUEST_BYTES: int = 1_000_000
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_AUTH_PER_MINUTE: int = 20
+    RATE_LIMIT_WRITE_PER_MINUTE: int = 300
+    #: Consecutive failed logins before an account locks, then backoff doubles up to the cap.
+    LOGIN_LOCKOUT_THRESHOLD: int = 5
+    LOGIN_LOCKOUT_BASE_SECONDS: int = 60
+    LOGIN_LOCKOUT_MAX_SECONDS: int = 1800
+
+    @field_validator("CORS_ORIGINS")
+    @classmethod
+    def _no_wildcard_origin(cls, value: list[str]) -> list[str]:
+        """Credentialed CORS with ``*`` would let any site call the API as the user."""
+        if any(origin.strip() == "*" for origin in value):
+            raise ValueError("CORS_ORIGINS must list explicit origins, not '*'")
+        return value
+
     @field_validator("CREDENTIAL_ENCRYPTION_KEY")
     @classmethod
     def _validate_encryption_key(cls, value: str) -> str:

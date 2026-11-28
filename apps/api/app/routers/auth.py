@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException, status
 
+from ..config import get_settings
 from ..deps import ClientIpDep, CurrentUserDep, SessionDep, UserAgentDep
 from ..models import User
 from ..schemas import (
@@ -47,14 +48,44 @@ async def login(
     # emails are registered via response timing.
     password_ok = verify_password(body.password, user.password_hash if user else None)
 
-    if user is None or not password_ok or not user.is_active:
-        # Deliberately indistinguishable between the three cases.
+    now = datetime.now(UTC)
+    locked_until = user.locked_until if user else None
+    if locked_until is not None and locked_until.tzinfo is None:
+        locked_until = locked_until.replace(tzinfo=UTC)
+    locked = locked_until is not None and locked_until > now
+
+    if user is None or not password_ok or not user.is_active or user.is_suspended or locked:
+        # Deliberately indistinguishable across every cause, including lockout and suspension,
+        # so the response never confirms that an account exists.
+        if user is not None and not locked:
+            settings = get_settings()
+            user.failed_login_count += 1
+            if user.failed_login_count >= settings.LOGIN_LOCKOUT_THRESHOLD:
+                over = user.failed_login_count - settings.LOGIN_LOCKOUT_THRESHOLD
+                delay = min(
+                    settings.LOGIN_LOCKOUT_BASE_SECONDS * (2 ** min(over, 16)),
+                    settings.LOGIN_LOCKOUT_MAX_SECONDS,
+                )
+                user.locked_until = now + timedelta(seconds=delay)
+                await audit.record(
+                    session,
+                    action="auth.locked",
+                    target_type="user",
+                    target_id=user.id,
+                    org_id=user.org_id,
+                    ip=ip,
+                    user_agent=agent,
+                    metadata={"failures": user.failed_login_count, "seconds": delay},
+                )
+            await session.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
 
-    user.last_login_at = datetime.now(UTC)
+    user.failed_login_count = 0
+    user.locked_until = None
+    user.last_login_at = now
     pair = await issue_token_pair(session, user, ip=ip, user_agent=agent)
 
     await audit.record(
