@@ -66,7 +66,7 @@ Every feature below is gated by a feature flag (see [ADMIN_AND_FLAGS.md](ADMIN_A
 - **Schedules.** Weekly time windows per rule.
 - **Arming modes.** Home, away, night. Each rule declares which modes it is active in. Mode changes come from the app, a schedule, or a device input, and are audited.
 
-Built (backend only, behind `feature.rules_engine`, default off; no web UI yet):
+Built (behind `feature.rules_engine`, default off; web pages at `/rules` and `/sensors` type checked and built but not tried in a browser):
 
 - **Expressions.** `visionpilot_core/rules.py` parses a small language (`and`, `or`, `not`, comparisons, parentheses) into a tuple tree and evaluates it. There is no `eval` or `exec`. Variables and functions come from fixed lists, function arguments must be literals, and every operand is type checked when the rule is saved. Limits: 500 characters, 120 tokens, nesting depth 8, strings of 60 characters, look-back windows of 1 to 3600 seconds. Variables: `arming.mode`, `time.hour`, `time.minute`, `time.weekday`, `camera.name`, `trigger.preset`, `detections.count`, `detections.max_confidence`. Functions: `detected`, `in_zone`, `sensor_active`, `sensor_active_within`, `any_sensor_active`, `recent_event`, `sensor_then_event`.
 - **Rules.** `/api/rules` (CRUD, `POST /api/rules/validate`, `GET /api/rules/firings`). Each rule has modes, an optional weekly schedule (same shape as a trigger schedule, evaluated in its own time zone, tested across DST changes), a `confidenceBoost` up to 0.3 and a cooldown. Limits: 100 rules per organisation, 20 per trigger.
@@ -79,7 +79,7 @@ Built (backend only, behind `feature.rules_engine`, default off; no web UI yet):
 
 Door contacts, motion sensors and smoke detectors report through the device gateway. Rules can require combinations, for example door opened while away AND person on the hallway camera within 30 seconds. Corroboration across inputs raises confidence and lowers false alerts.
 
-Example, as a rule: `arming.mode == "away" and sensor_then_event("Front door", "Hallway", 30)`. See Rules engine above for what is built. Not verified: the firmware does not send `sensors` yet, there is no web UI, no run against Postgres, Redis or a real broker, and there is no load measurement of the 15 second evaluator at scale.
+Example, as a rule: `arming.mode == "away" and sensor_then_event("Front door", "Hallway", 30)`. See Rules engine above for what is built. Not verified: the firmware does not send `sensors` yet, the web UI has not been tried in a browser, no run against Postgres, Redis or a real broker, and there is no load measurement of the 15 second evaluator at scale.
 
 ## Feedback learning
 

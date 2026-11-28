@@ -116,7 +116,7 @@ The flag service is built in Phase 1 so every later feature ships behind a flag 
 
 ## Rules engine flag
 
-`feature.rules_engine` (default off) gates `/api/arming`, `/api/sensors` and `/api/rules`, the sensor intake in the device gateway, the rule check in the event consumer and the evaluator worker. The worker looks up the organisation's flag before doing any work and skips it when off. Enable it per org or user with a flag rule in the admin console. `feature.rules` is an older placeholder and gates nothing.
+`feature.rules_engine` (default off) gates `/api/arming`, `/api/sensors` and `/api/rules`, the sensor intake in the device gateway, the rule check in the event consumer and the evaluator worker. The worker looks up the organisation's flag before doing any work and skips it when off. Enable it per org or user with a flag rule in the admin console. The web app shows Rules and Sensors pages (arming control, rule editor, sensor list and history) only when the flag resolves to on; `feature.rules_engine` is listed in the generic admin flags page like every other default flag, so per-org and per-user overrides need no extra UI. The UI has not been exercised in a browser. `feature.rules` is an older placeholder and gates nothing.
 
 ## Camera source flags
 

@@ -2,7 +2,7 @@
 
 Phase 4. Needs sensor inputs from phases 1 and 3. Sources: ROADMAP.md phase 4, FEATURES.md (Rules engine, Cross-camera and sensor fusion).
 
-- [x] **P4-01** Conditions. Source: FEATURES.md, Rules engine. Built (backend, `feature.rules_engine`): bounded parser in `packages/core/visionpilot_core/rules.py`, no code execution, size, token and depth limits, tested with hostile input. Rules API under `/api/rules`. No web UI.
+- [x] **P4-01** Conditions. Source: FEATURES.md, Rules engine. Built (backend, `feature.rules_engine`): bounded parser in `packages/core/visionpilot_core/rules.py`, no code execution, size, token and depth limits, tested with hostile input. Rules API under `/api/rules`. Web pages `/rules` (list, editor with validation errors, schedule, modes, trigger attachment, arming control) and `/sensors` (list, history, arming mode on active) built; type checked and built, not tried in a browser.
   - Accept: boolean expressions over detections, zones, time, arming mode, sensor state and recent events. Parser validates and bounds expression size and depth, no code execution.
 - [x] **P4-02** Schedules. Source: FEATURES.md, Rules engine. Built (backend): weekly windows per rule and per arming schedule, in their own time zone, tested across New York and London DST changes and a Sydney weekday boundary.
   - Accept: weekly time windows per rule, time zone aware, tested across DST changes.
@@ -17,4 +17,4 @@ Phase 4. Needs sensor inputs from phases 1 and 3. Sources: ROADMAP.md phase 4, F
 ## Phase 4 close-out
 
 - [ ] Not verified here: Postgres, Redis, a broker, firmware that reports sensors, load behaviour of the 15 second evaluator, the web UI (not built).
-- [ ] Follow-ups: web pages for rules, arming and sensors, run trigger actions for standalone rule firings, firmware sensor inputs, arming control from the keypad hardware.
+- [ ] Follow-ups: browser test of the rules and sensors pages, run trigger actions for standalone rule firings, firmware sensor inputs, arming control from the keypad hardware.

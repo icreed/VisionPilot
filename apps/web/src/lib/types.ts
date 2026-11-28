@@ -477,3 +477,60 @@ export interface ConnectorCreated {
   token: string;
   expiresAt: string;
 }
+
+// ---------------- Rules engine ----------------
+
+export type ArmingMode = 'HOME' | 'AWAY' | 'NIGHT';
+export const ARMING_MODES: ArmingMode[] = ['HOME', 'AWAY', 'NIGHT'];
+
+export interface ArmingState {
+  mode: ArmingMode;
+  changedAt: string;
+  changedBySource: 'APP' | 'SCHEDULE' | 'DEVICE';
+  changedById: string | null;
+}
+
+export interface RuleSchedule {
+  tz?: string | null;
+  /** ISO weekdays, 1 = Monday .. 7 = Sunday. Empty or missing = every day. */
+  days?: number[] | null;
+  ranges?: { from: string; to: string }[] | null;
+}
+
+export interface Rule {
+  id: string;
+  name: string;
+  expression: string;
+  enabled: boolean;
+  triggerId: string | null;
+  modes: ArmingMode[];
+  schedule: RuleSchedule | null;
+  confidenceBoost: number;
+  cooldownSeconds: number;
+  lastFiredAt: string | null;
+  createdAt: string;
+}
+
+export interface RuleValidation {
+  valid: boolean;
+  error: string | null;
+  windowSeconds: number;
+}
+
+export interface Sensor {
+  id: string;
+  deviceId: string;
+  name: string;
+  kind: 'CONTACT' | 'MOTION' | 'SMOKE';
+  active: boolean;
+  lastChangedAt: string | null;
+  lastActiveAt: string | null;
+  lastSeenAt: string | null;
+  armingModeOnActive: ArmingMode | null;
+}
+
+export interface SensorHistoryItem {
+  id: string;
+  active: boolean;
+  at: string;
+}
