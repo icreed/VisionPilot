@@ -52,6 +52,13 @@ class SourceKind(str, Enum):
     CONNECTOR = "CONNECTOR"
     #: Relay plus local Stage 0/1 (phase 2).
     EDGE_AGENT = "EDGE_AGENT"
+    #: Phone or laptop camera published over WebRTC (WHIP) to MediaMTX, which republishes it as
+    #: an internal RTSP stream so the ingest path is unchanged.
+    BROWSER_CAMERA = "BROWSER_CAMERA"
+    #: IP camera serving multipart MJPEG over http(s).
+    HTTP_MJPEG = "HTTP_MJPEG"
+    #: IP camera or gateway serving an HLS playlist over http(s).
+    HLS = "HLS"
 
 
 class SourceStatus(str, Enum):
@@ -159,11 +166,46 @@ class DeviceTransport(str, Enum):
     BLUETOOTH = "BLUETOOTH"
 
 
+class ConnectorStatus(str, Enum):
+    """Lifecycle of an on-site connector. Online or offline is derived from the last heartbeat."""
+
+    #: Registered by an admin, one-time token not yet exchanged.
+    PENDING = "PENDING"
+    ACTIVE = "ACTIVE"
+    #: Credential wiped. Terminal: register a new connector instead of reviving this one.
+    REVOKED = "REVOKED"
+
+
 class DeviceStatus(str, Enum):
     UNPROVISIONED = "UNPROVISIONED"
     ONLINE = "ONLINE"
     OFFLINE = "OFFLINE"
     ERROR = "ERROR"
+    #: Credentials wiped. Terminal: a revoked device is re-registered, never revived.
+    REVOKED = "REVOKED"
+
+
+class DeviceKind(str, Enum):
+    """What is on the other end. Decides the trust tier and which adapter drives it."""
+
+    #: Our own ESP32 relay board, dry contact only, signed MQTT protocol.
+    RELAY = "RELAY"
+    SHELLY = "SHELLY"
+    TASMOTA = "TASMOTA"
+    HOME_ASSISTANT = "HOME_ASSISTANT"
+    WEBHOOK = "WEBHOOK"
+
+    @property
+    def is_third_party(self) -> bool:
+        return self is not DeviceKind.RELAY
+
+
+class CommandStatus(str, Enum):
+    PENDING = "PENDING"
+    SENT = "SENT"
+    ACKED = "ACKED"
+    FAILED = "FAILED"
+    EXPIRED = "EXPIRED"
 
 
 class PresetCategory(str, Enum):
@@ -177,3 +219,27 @@ class ZoneRequirement(str, Enum):
     REQUIRED = "REQUIRED"
     OPTIONAL = "OPTIONAL"
     UNUSED = "UNUSED"
+
+
+class ArmingMode(str, Enum):
+    """Site arming mode. Each rule declares the modes it is active in."""
+
+    HOME = "HOME"
+    AWAY = "AWAY"
+    NIGHT = "NIGHT"
+
+
+class ArmingSource(str, Enum):
+    """What changed the arming mode. Recorded on every change."""
+
+    APP = "APP"
+    SCHEDULE = "SCHEDULE"
+    DEVICE = "DEVICE"
+
+
+class SensorKind(str, Enum):
+    """Kind of sensor input reported through the device gateway."""
+
+    CONTACT = "CONTACT"
+    MOTION = "MOTION"
+    SMOKE = "SMOKE"

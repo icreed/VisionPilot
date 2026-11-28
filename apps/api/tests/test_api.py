@@ -8,7 +8,7 @@ high-consequence action's tier — rather than toward coverage of happy paths.
 from __future__ import annotations
 
 import pytest
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 
 
 class TestHealth:
@@ -106,7 +106,8 @@ class TestCatalog:
 
         actions = {a["type"]: a for a in body["actions"]}
         assert actions["EMAIL"]["available"] is True
-        assert actions["RELAY"]["available"] is False
+        assert actions["RELAY"]["available"] is True
+        assert actions["VOICE"]["available"] is True
 
     async def test_config_schema_drives_the_form(
         self, client: AsyncClient, seeded: dict, auth
@@ -191,7 +192,7 @@ class TestSources:
 
         listed = await client.get("/api/sources", headers=headers)
         assert listed.status_code == 200
-        assert listed.json() == []
+        assert listed.json() == {"items": [], "nextCursor": None}
 
         fetched = await client.get(f"/api/sources/{seeded['source_id']}", headers=headers)
         assert fetched.status_code == 404
@@ -269,7 +270,7 @@ class TestZones:
 
 
 class TestTriggers:
-    async def _create(self, client: AsyncClient, headers: dict, **overrides) -> object:
+    async def _create(self, client: AsyncClient, headers: dict, **overrides) -> Response:
         payload = {
             "sourceId": overrides.pop("source_id"),
             "name": "After-hours intrusion",
@@ -448,17 +449,17 @@ class TestTriggerActions:
         assert response.status_code == 201
         assert response.json()["tier"] == "NOTIFY"
 
-    async def test_rejects_unimplemented_action(
+    async def test_rejects_action_whose_flag_is_off(
         self, client: AsyncClient, seeded: dict, auth, trigger_id: str
     ) -> None:
         headers = await auth(seeded["owner_email"])
         response = await client.post(
             f"/api/triggers/{trigger_id}/actions",
             headers=headers,
-            json={"type": "RELAY", "config": {}},
+            json={"type": "VOICE", "config": {}},
         )
         assert response.status_code == 400
-        assert "not available" in response.json()["detail"]
+        assert "not enabled" in response.json()["detail"]
 
     async def test_rejects_invalid_recipient(
         self, client: AsyncClient, seeded: dict, auth, trigger_id: str

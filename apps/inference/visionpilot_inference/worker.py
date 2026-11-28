@@ -287,7 +287,7 @@ class InferenceWorker:
                     InferenceResult(
                         org_id=job.candidate.org_id,
                         source_id=job.candidate.source_id,
-                        triggerId=trigger.id,
+                        trigger_id=trigger.id,
                         captured_at_ms=job.candidate.captured_at_ms,
                         deepest_stage=outcome.deepest_stage,  # type: ignore[arg-type]
                         frame_key=job.candidate.frame_key,

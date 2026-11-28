@@ -6,6 +6,7 @@ import logging
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -14,13 +15,52 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from visionpilot_core import Bus
+from visionpilot_core.actions.relay import set_relay_dispatcher
+from visionpilot_core.actions.runtime import set_action_runtime
 
+from .clientip import parse_networks
 from .config import get_settings
-from .db import dispose_engine
+from .db import dispose_engine, session_scope
+from .logging_filters import install_redaction
+from .middleware import (
+    BodySizeLimitMiddleware,
+    RateLimitConfig,
+    RateLimitMiddleware,
+    SecurityHeadersMiddleware,
+)
 from .realtime import Realtime
-from .routers import admin, auth, catalog, deliveries, events, health, sources, triggers
+from .routers import (
+    admin,
+    admin_console,
+    auth,
+    camera_sources,
+    catalog,
+    connectors,
+    deliveries,
+    devices,
+    events,
+    flags,
+    health,
+    push,
+    rules_engine,
+    sources,
+    triggers,
+    voice,
+)
+from .services.action_runtime import ActionRuntimeService
+from .services.broker_control import CommandBrokerControl
 from .services.consumers import ClipConsumer, EventConsumer, SourceControlConsumer
+from .services.device_certs import CertError
+from .services.devices import DeviceService
+from .services.flags import EvalContext, FlagService
+from .services.leases import RedisLease
+from .services.mosquitto_export import BrokerSync, build_issuer
+from .services.mqtt import AiomqttTransport, MqttTransport, MqttUnavailable
 from .services.orchestrator import ActionOrchestrator
+from .services.ratelimit import RateLimiter, RedisBackend
+from .services.rules_engine import WORKER_TICK_SECONDS, RulesWorker
+from .services.safefetch import safe_request
+from .services.stepup import build_verifier
 from .services.storage import Storage
 from .services.sweeps import Sweeps
 from .services.trigger_cache import TriggerCache
@@ -52,9 +92,75 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     trigger_cache = TriggerCache(bus)
 
     app.state.bus = bus
+    if settings.RATE_LIMIT_BACKEND == "redis":
+        # Shared limits across replicas. Redis errors then follow the documented policy: auth
+        # routes fail closed, everything else fails open.
+        app.state.rate_limiter.backend = RedisBackend(bus.client)
     app.state.storage = storage
     app.state.orchestrator = orchestrator
     app.state.trigger_cache = trigger_cache
+
+    # Device platform. The service always exists so third-party (HTTP) devices work without a
+    # broker; own relays need MQTT_URL and fail their commands cleanly without it.
+    transport: MqttTransport | None = None
+    if settings.MQTT_URL:
+        try:
+            transport = AiomqttTransport(
+                settings.MQTT_URL,
+                username=settings.MQTT_USERNAME,
+                password=settings.MQTT_PASSWORD,
+                ca_file=settings.MQTT_CA_FILE,
+            )
+        except ValueError as exc:
+            log.error("MQTT disabled: %s", exc)
+    device_service = DeviceService(
+        transport,
+        app.state.flags,
+        http_sender=safe_request,
+        ack_timeout=settings.DEVICE_ACK_TIMEOUT_SECONDS,
+        command_ttl=settings.DEVICE_COMMAND_TTL_SECONDS,
+        heartbeat_seconds=settings.DEVICE_HEARTBEAT_SECONDS,
+        missed_heartbeats=settings.DEVICE_MISSED_HEARTBEATS,
+    )
+    app.state.devices = device_service
+    app.state.cert_issuer = None
+    try:
+        app.state.cert_issuer = build_issuer()
+    except CertError as exc:
+        log.error("device certificates disabled: %s", exc)
+
+    async def broker_flag(key: str) -> bool:
+        async with session_scope() as flag_session:
+            return await app.state.flags.is_enabled(flag_session, key, EvalContext())
+
+    broker_lease = RedisLease(bus.client)
+    app.state.broker_sync = (
+        BrokerSync(
+            Path(settings.MQTT_SYNC_DIR),
+            settings.MQTT_RELOAD_COMMAND,
+            settings.MQTT_SYNC_RECONCILE_SECONDS,
+            lease=broker_lease,
+            control=(
+                CommandBrokerControl(settings.MQTT_DISCONNECT_COMMAND)
+                if settings.MQTT_DISCONNECT_COMMAND
+                else None
+            ),
+            issuer=app.state.cert_issuer,
+            flag=broker_flag,
+        )
+        if settings.MQTT_SYNC_DIR and settings.MQTT_PASSWORD
+        else None
+    )
+    set_relay_dispatcher(device_service)
+    action_runtime = ActionRuntimeService(app.state.flags, safe_request)
+    app.state.action_runtime = action_runtime
+    set_action_runtime(action_runtime)
+    device_service.notifier = lambda org_id, message: action_runtime.push_send(org_id, "*", message)
+    if transport is not None:
+        try:
+            await transport.start()
+        except MqttUnavailable as exc:
+            log.error("MQTT bridge not started: %s", exc)
 
     consumers: list = []
     scheduler: AsyncIOScheduler | None = None
@@ -73,7 +179,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             log.error("initial config publish failed: %s", exc)
 
         consumers = [
-            EventConsumer(bus, orchestrator, realtime),
+            EventConsumer(bus, orchestrator, realtime, app.state.flags),
             ClipConsumer(bus, orchestrator, realtime),
             SourceControlConsumer(bus, trigger_cache),
         ]
@@ -83,7 +189,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             except Exception as exc:  # noqa: BLE001
                 log.error("could not start %s: %s", type(consumer).__name__, exc)
 
-        sweeps = Sweeps(orchestrator, storage)
+        sweeps = Sweeps(orchestrator, storage, device_service, broker_sync=app.state.broker_sync)
         scheduler = AsyncIOScheduler(timezone="UTC")
         scheduler.add_job(
             sweeps.retry_due_deliveries,
@@ -115,8 +221,68 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             id="reap-events",
             max_instances=1,
         )
+        scheduler.add_job(
+            sweeps.mark_stale_devices,
+            IntervalTrigger(seconds=30),
+            id="device-presence",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.revert_third_party_devices,
+            IntervalTrigger(seconds=15),
+            id="device-auto-off",
+            max_instances=1,
+        )
+
+        # Owner token per lease, so a tick that outlives its TTL cannot delete the lease the next
+        # replica took over (a plain DEL would).
+        evaluator_lease = RedisLease(bus.client)
+        evaluator_tokens: dict[str, str] = {}
+
+        async def rules_lease(name: str, ttl: int) -> bool:
+            token = await evaluator_lease.acquire(name, ttl)
+            if token is None:
+                return False
+            evaluator_tokens[name] = token
+            return True
+
+        async def rules_release(name: str) -> None:
+            token = evaluator_tokens.pop(name, None)
+            if token is not None:
+                await evaluator_lease.release(name, token)
+
+        async def rules_renew(name: str, ttl: int) -> bool:
+            token = evaluator_tokens.get(name)
+            return token is not None and await evaluator_lease.renew(name, token, ttl)
+
+        rules_worker = RulesWorker(
+            app.state.flags,
+            realtime,
+            lease=rules_lease,
+            release=rules_release,
+            renew=rules_renew,
+            orchestrator=orchestrator,
+        )
+        scheduler.add_job(
+            rules_worker.tick,
+            IntervalTrigger(seconds=WORKER_TICK_SECONDS),
+            id="rules-evaluator",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            rules_worker.prune,
+            IntervalTrigger(hours=1),
+            id="rules-prune",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.sync_broker,
+            IntervalTrigger(seconds=10),
+            id="broker-sync",
+            max_instances=1,
+        )
         scheduler.start()
-        log.info("background workers running (consumers + %d sweeps)", 5)
+        log.info("background workers running (consumers + %d sweeps)", 10)
     else:
         log.info("RUN_BACKGROUND_WORKERS=false — serving HTTP only")
 
@@ -134,6 +300,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             scheduler.shutdown(wait=False)
         for consumer in consumers:
             await consumer.stop()
+        set_relay_dispatcher(None)
+        set_action_runtime(None)
+        if transport is not None:
+            await transport.stop()
         await bus.close()
         await dispose_engine()
         log.info("shutdown complete")
@@ -153,12 +323,31 @@ def create_app() -> FastAPI:
         openapi_url="/api/openapi.json",
     )
 
+    install_redaction()
+    app.state.flags = FlagService()
+    app.state.rate_limiter = RateLimiter()
+    app.state.step_up_verifier = build_verifier(settings)
+    rate_config = RateLimitConfig(
+        enabled=settings.RATE_LIMIT_ENABLED,
+        auth_limit=settings.RATE_LIMIT_AUTH_PER_MINUTE,
+        write_limit=settings.RATE_LIMIT_WRITE_PER_MINUTE,
+        trusted_proxies=parse_networks(settings.TRUSTED_PROXIES),
+    )
+    app.state.rate_limit_config = rate_config
+
+    # add_middleware wraps outward: the last one added runs first. CORS is outermost so 413 and
+    # 429 responses still carry CORS headers and the browser shows the real error.
+    app.add_middleware(RateLimitMiddleware, limiter=app.state.rate_limiter, config=rate_config)
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.MAX_REQUEST_BYTES)
+    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.CORS_ORIGINS,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+        expose_headers=["Retry-After"],
+        max_age=600,
     )
 
     for router in (
@@ -166,10 +355,21 @@ def create_app() -> FastAPI:
         auth.router,
         catalog.router,
         sources.router,
+        camera_sources.router,
+        camera_sources.media_router,
         triggers.router,
         events.router,
         deliveries.router,
+        devices.router,
+        devices.claim_router,
+        connectors.router,
+        connectors.agent_router,
+        push.router,
+        voice.router,
+        rules_engine.router,
+        flags.router,
         admin.router,
+        admin_console.router,
     ):
         app.include_router(router, prefix="/api")
 
@@ -206,6 +406,8 @@ def run() -> None:
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
         stream=sys.stdout,
     )
+    # Handlers exist only now, and the filter must sit on handlers to see child loggers.
+    install_redaction()
     uvicorn.run(
         "app.main:asgi_app",
         host="0.0.0.0",  # noqa: S104 - containerised; the platform controls exposure

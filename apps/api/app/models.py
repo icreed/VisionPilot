@@ -31,8 +31,13 @@ from sqlalchemy.orm import (
 from visionpilot_core.enums import (
     ActionTier,
     ActionType,
+    ArmingMode,
+    ArmingSource,
     Capability,
+    CommandStatus,
+    ConnectorStatus,
     DeliveryStatus,
+    DeviceKind,
     DeviceStatus,
     DeviceTransport,
     EventStatus,
@@ -42,6 +47,7 @@ from visionpilot_core.enums import (
     ModelProvider,
     PipelineStage,
     PlatformRole,
+    SensorKind,
     SourceKind,
     SourceStatus,
     UserRole,
@@ -119,6 +125,8 @@ class Organization(Base, TimestampMixin):
     #: Soft cap so one runaway tenant cannot consume the whole GPU fleet.
     max_cameras: Mapped[int] = mapped_column(default=10, nullable=False)
     timezone: Mapped[str] = mapped_column(sa.String(64), default="UTC", nullable=False)
+    #: Commercial plan id. Only used as a feature-flag scope until billing exists.
+    plan: Mapped[str] = mapped_column(sa.String(32), default="free", nullable=False)
 
     users: Mapped[list[User]] = relationship(back_populates="org", cascade="all, delete-orphan")
     sources: Mapped[list[CameraSource]] = relationship(
@@ -136,7 +144,10 @@ class Organization(Base, TimestampMixin):
 
 class User(Base, TimestampMixin):
     __tablename__ = "users"
-    __table_args__ = (sa.Index("ix_users_org", "org_id"),)
+    __table_args__ = (
+        sa.Index("ix_users_org", "org_id"),
+        sa.Index("ix_users_created_id", "created_at", "id"),
+    )
 
     id: Mapped[str] = _id_column("usr")
     org_id: Mapped[str] = mapped_column(
@@ -160,6 +171,18 @@ class User(Base, TimestampMixin):
     phone_e164: Mapped[str | None] = mapped_column(sa.String(20))
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    #: Admin suspension. Distinct from ``is_active`` (account closed): reversible, carries a
+    #: reason, blocks login and API use and revokes sessions, but keeps all data.
+    is_suspended: Mapped[bool] = mapped_column(
+        default=False, server_default=sa.false(), nullable=False
+    )
+    suspended_reason: Mapped[str | None] = mapped_column(sa.String(500))
+    suspended_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    #: Login lockout state. Consecutive failures extend ``locked_until`` with exponential backoff.
+    failed_login_count: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
+    locked_until: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
     org: Mapped[Organization] = relationship(back_populates="users")
     refresh_tokens: Mapped[list[RefreshToken]] = relationship(
@@ -241,6 +264,7 @@ class CameraSource(Base, TimestampMixin):
     __table_args__ = (
         sa.Index("ix_camera_sources_org", "org_id"),
         sa.Index("ix_camera_sources_status", "status"),
+        sa.Index("ix_camera_sources_org_created_id", "org_id", "created_at", "id"),
     )
 
     id: Mapped[str] = _id_column("src")
@@ -275,7 +299,17 @@ class CameraSource(Base, TimestampMixin):
     burst_fps: Mapped[float] = mapped_column(default=10.0, nullable=False)
 
     timezone: Mapped[str] = mapped_column(sa.String(64), default="UTC", nullable=False)
+
+    # BROWSER_CAMERA publish credential. Only the hash is stored; the token is shown once.
+    publish_token_hash: Mapped[str | None] = mapped_column(sa.String(64))
+    publish_token_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    publish_token_used_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    publish_token_used_ip: Mapped[str | None] = mapped_column(sa.String(64))
     last_frame_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: CONNECTOR sources only: the on-site connector that pulls this camera from the LAN.
+    connector_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("connectors.id", ondelete="SET NULL"), index=True
+    )
     last_error_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     last_error_text: Mapped[str | None] = mapped_column(sa.String(500))
     #: Consecutive connect failures; drives backoff and the OFFLINE transition.
@@ -289,6 +323,83 @@ class CameraSource(Base, TimestampMixin):
     events: Mapped[list[Event]] = relationship(
         back_populates="source", cascade="all, delete-orphan"
     )
+
+
+class Connector(Base, TimestampMixin):
+    """An on-site connector (phase 3). Outbound only: it claims, then heartbeats."""
+
+    __tablename__ = "connectors"
+    __table_args__ = (sa.Index("ix_connectors_org_created_id", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("con")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    status: Mapped[ConnectorStatus] = mapped_column(
+        _enum(ConnectorStatus, "connector_status"),
+        default=ConnectorStatus.PENDING,
+        nullable=False,
+    )
+    #: Only the hash of the one-time registration token is stored.
+    registration_token_hash: Mapped[str | None] = mapped_column(
+        sa.String(64), unique=True, index=True
+    )
+    registration_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Per-connector HMAC key, AES-GCM encrypted. Wiped on revoke.
+    signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    claimed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Timestamp of the newest accepted heartbeat. A heartbeat must be newer, so a captured
+    #: one cannot be replayed.
+    last_heartbeat_ts: Mapped[int] = mapped_column(
+        sa.BigInteger, default=0, server_default="0", nullable=False
+    )
+    version: Mapped[str | None] = mapped_column(sa.String(40))
+    queue_depth: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
+    capabilities: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    #: Newest accepted timestamp per signed endpoint. Each must be strictly newer, so a captured
+    #: request cannot be replayed. Separate counters keep concurrent endpoints from colliding.
+    last_poll_ts: Mapped[int] = mapped_column(
+        sa.BigInteger, default=0, server_default="0", nullable=False
+    )
+    last_keys_ts: Mapped[int] = mapped_column(
+        sa.BigInteger, default=0, server_default="0", nullable=False
+    )
+    last_state_ts: Mapped[int] = mapped_column(
+        sa.BigInteger, default=0, server_default="0", nullable=False
+    )
+
+
+class ConnectorCommand(Base, TimestampMixin):
+    """A signed device command waiting for a connector to pick it up (outbound polling).
+
+    Delivered at most once: the poll marks it delivered before returning it, so a command is
+    never replayed to the site. Expired commands are never returned.
+    """
+
+    __tablename__ = "connector_commands"
+    __table_args__ = (
+        sa.Index("ix_connector_commands_pending", "connector_id", "delivered_at", "created_at"),
+    )
+
+    id: Mapped[str] = _id_column("ccm")
+    connector_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("connectors.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    device_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    command_id: Mapped[str] = mapped_column(sa.String(64), unique=True, nullable=False)
+    #: The device command envelope, already signed with the device key.
+    payload: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    delivered_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
 
 class Zone(Base, TimestampMixin):
@@ -322,6 +433,7 @@ class Trigger(Base, TimestampMixin):
     __tablename__ = "triggers"
     __table_args__ = (
         sa.Index("ix_triggers_org", "org_id"),
+        sa.Index("ix_triggers_org_created_id", "org_id", "created_at", "id"),
         sa.Index("ix_triggers_source_enabled", "source_id", "enabled"),
     )
 
@@ -411,6 +523,7 @@ class Event(Base, TimestampMixin):
         # constraint is what makes the event consumer safe to run at-least-once.
         sa.UniqueConstraint("trigger_id", "dedup_key", name="uq_events_trigger_dedup"),
         sa.Index("ix_events_org_detected", "org_id", "detected_at"),
+        sa.Index("ix_events_org_detected_id", "org_id", "detected_at", "id"),
         sa.Index("ix_events_source_detected", "source_id", "detected_at"),
         sa.Index("ix_events_status", "status"),
     )
@@ -521,6 +634,7 @@ class ActionDelivery(Base, TimestampMixin):
         sa.Index("ix_action_deliveries_event", "event_id"),
         # The retry sweep runs every 30 seconds against exactly this predicate.
         sa.Index("ix_action_deliveries_due", "status", "next_attempt_at"),
+        sa.Index("ix_action_deliveries_created_id", "created_at", "id"),
     )
 
     id: Mapped[str] = _id_column("dlv")
@@ -652,6 +766,9 @@ class AuditLog(Base):
     __table_args__ = (
         sa.Index("ix_audit_logs_org_created", "org_id", "created_at"),
         sa.Index("ix_audit_logs_target", "target_type", "target_id"),
+        sa.Index("ix_audit_logs_created_id", "created_at", "id"),
+        sa.Index("ix_audit_logs_action_created", "action", "created_at"),
+        sa.Index("ix_audit_logs_actor_created", "actor_id", "created_at"),
     )
 
     id: Mapped[str] = _id_column("aud")
@@ -675,6 +792,58 @@ class AuditLog(Base):
     )
 
 
+# ============================================================ feature flags
+
+
+class FeatureFlag(Base, TimestampMixin):
+    """A named switch for a feature or UI component.
+
+    ``enabled`` is the global value. Scoped overrides live in ``FeatureFlagRule``. Defaults for
+    every known key live in code (``services.flags.DEFAULT_FLAGS``) so a fresh environment works
+    before any admin input.
+    """
+
+    __tablename__ = "feature_flags"
+
+    key: Mapped[str] = mapped_column(sa.String(120), primary_key=True)
+    #: feature | ui_component | kill_switch | experiment
+    kind: Mapped[str] = mapped_column(sa.String(24), default="feature", nullable=False)
+    description: Mapped[str] = mapped_column(sa.String(500), default="", nullable=False)
+    enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+    #: Changing a critical flag needs an explicit confirmation from the admin.
+    critical: Mapped[bool] = mapped_column(default=False, nullable=False)
+    rollout_percent: Mapped[int] = mapped_column(default=100, server_default="100", nullable=False)
+    updated_by: Mapped[str | None] = mapped_column(sa.String(32))
+
+    rules: Mapped[list[FeatureFlagRule]] = relationship(
+        back_populates="flag", cascade="all, delete-orphan"
+    )
+
+
+class FeatureFlagRule(Base, TimestampMixin):
+    """A scoped override: user, org or plan."""
+
+    __tablename__ = "feature_flag_rules"
+    __table_args__ = (
+        sa.UniqueConstraint("flag_key", "scope", "scope_ref", name="uq_flag_rule_scope"),
+        sa.Index("ix_flag_rules_flag", "flag_key"),
+    )
+
+    id: Mapped[str] = _id_column("flr")
+    flag_key: Mapped[str] = mapped_column(
+        sa.ForeignKey("feature_flags.key", ondelete="CASCADE"), nullable=False
+    )
+    #: user | org | plan
+    scope: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    scope_ref: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    enabled: Mapped[bool] = mapped_column(nullable=False)
+    rollout_percent: Mapped[int] = mapped_column(default=100, server_default="100", nullable=False)
+    reason: Mapped[str | None] = mapped_column(sa.String(500))
+    updated_by: Mapped[str | None] = mapped_column(sa.String(32))
+
+    flag: Mapped[FeatureFlag] = relationship(back_populates="rules")
+
+
 # ============================================================ hardware (phase 2)
 
 
@@ -682,7 +851,11 @@ class Device(Base, TimestampMixin):
     """IoT targets. Modelled now so RELAY actions can reference them when built."""
 
     __tablename__ = "devices"
-    __table_args__ = (sa.Index("ix_devices_org", "org_id"),)
+    __table_args__ = (
+        sa.Index("ix_devices_org", "org_id"),
+        sa.Index("ix_devices_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_devices_status_seen", "status", "last_seen_at"),
+    )
 
     id: Mapped[str] = _id_column("dev")
     org_id: Mapped[str] = mapped_column(
@@ -712,5 +885,358 @@ class Device(Base, TimestampMixin):
     requires_confirmation: Mapped[bool] = mapped_column(default=True, nullable=False)
 
     last_seen_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Timestamp and signature of the newest accepted state report. A report older than this,
+    #: or an exact copy of it, is a replay and is dropped.
+    last_report_ts: Mapped[int | None] = mapped_column(sa.BigInteger)
+    last_report_sig: Mapped[str | None] = mapped_column(sa.String(64))
+
+    kind: Mapped[DeviceKind] = mapped_column(
+        _enum(DeviceKind, "device_kind"),
+        default=DeviceKind.RELAY,
+        server_default=DeviceKind.RELAY.value,
+        nullable=False,
+    )
+    firmware_version: Mapped[str | None] = mapped_column(sa.String(40))
+    #: Own relay only: commands go through this on-site connector instead of the cloud broker.
+    connector_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("connectors.id", ondelete="SET NULL"), index=True
+    )
+
+    #: True once the installer has explicitly chosen the fail-safe state. ``fail_safe_state``
+    #: alone cannot say that, because its default (False) is also a valid choice. PHYSICAL
+    #: actions are refused on a device where this is false.
+    fail_safe_configured: Mapped[bool] = mapped_column(
+        default=False, server_default=sa.false(), nullable=False
+    )
+    #: Platform-side cap on any "on" duration. Own hardware enforces the same cap on-device.
+    max_on_seconds: Mapped[int] = mapped_column(default=300, server_default="300", nullable=False)
+
+    #: Mosquitto PBKDF2 hash of the broker password. The password itself is shown once.
+    mqtt_password_hash: Mapped[str | None] = mapped_column(sa.String(200))
+    #: Client certificate auth. Only the SHA-256 fingerprint, serial and expiry are stored; the
+    #: private key is shown once at issue and never kept.
+    mqtt_cert_fingerprint: Mapped[str | None] = mapped_column(sa.String(64))
+    mqtt_cert_serial: Mapped[str | None] = mapped_column(sa.String(48))
+    mqtt_cert_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Serials of certificates that were replaced or revoked. They feed the broker's CRL.
+    mqtt_revoked_cert_serials: Mapped[list[str]] = mapped_column(
+        JSON_TYPE, default=list, nullable=False
+    )
+    #: Set on revoke and rotate. The broker sync clears it once the live connection is closed.
+    mqtt_disconnect_pending: Mapped[bool] = mapped_column(
+        default=False, server_default=sa.false(), nullable=False
+    )
+    #: Bumped on every disconnect request. The sync clears the flag only if it still matches the
+    #: version it disconnected, so a later rotation is not lost.
+    mqtt_disconnect_version: Mapped[int] = mapped_column(
+        default=0, server_default="0", nullable=False
+    )
+    #: Per-device HMAC key, AES-GCM encrypted. Needed server-side to sign commands.
+    signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    #: Bumped on every key rotation. Part of what a connector's sealed copy is bound to.
+    key_version: Mapped[int] = mapped_column(default=1, server_default="1", nullable=False)
+    #: Previous key kept until ``previous_key_expires_at`` so reports signed before the device
+    #: picked up the new key still verify. Wiped on revoke.
+    previous_signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    previous_key_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Third-party bearer token, password or header value, encrypted. Never returned.
+    secret_encrypted: Mapped[str | None] = mapped_column(sa.String(1000))
+    provisioning_token_hash: Mapped[str | None] = mapped_column(
+        sa.String(64), unique=True, index=True
+    )
+    provisioning_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    #: Latest reported output state, updated in place. History goes to ``DeviceStateLog``
+    #: only when the state changes.
+    last_state_on: Mapped[bool | None] = mapped_column()
+    last_power_w: Mapped[float | None] = mapped_column()
+    last_state_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
     org: Mapped[Organization] = relationship(back_populates="devices")
+
+
+class DeviceCommand(Base, TimestampMixin):
+    """One signed command to a device. ``command_id`` is the idempotency key."""
+
+    __tablename__ = "device_commands"
+    __table_args__ = (
+        sa.Index("ix_device_commands_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_device_commands_device_created_id", "device_id", "created_at", "id"),
+        sa.Index("ix_device_commands_status_expires", "status", "expires_at"),
+        sa.Index("ix_device_commands_revert", "revert_at"),
+    )
+
+    id: Mapped[str] = _id_column("dcm")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    device_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    command_id: Mapped[str] = mapped_column(sa.String(64), unique=True, nullable=False)
+    desired_state: Mapped[bool] = mapped_column(nullable=False)
+    duration_s: Mapped[int | None] = mapped_column()
+    status: Mapped[CommandStatus] = mapped_column(
+        _enum(CommandStatus, "command_status"), default=CommandStatus.PENDING, nullable=False
+    )
+    #: Nonce of the most recent send. A retry gets a fresh one.
+    nonce: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    attempts: Mapped[int] = mapped_column(default=1, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    event_id: Mapped[str | None] = mapped_column(sa.ForeignKey("events.id", ondelete="SET NULL"))
+    #: User who issued a manual test command. Null for trigger-driven commands.
+    actor_id: Mapped[str | None] = mapped_column(sa.String(32))
+    acked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(sa.String(500))
+    #: Third-party devices get no on-device timer we can trust, so the platform turns them off.
+    revert_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+class DeviceStateLog(Base):
+    """State history, written only when the reported state changes."""
+
+    __tablename__ = "device_state_log"
+    __table_args__ = (sa.Index("ix_device_state_log_device_at_id", "device_id", "at", "id"),)
+
+    id: Mapped[str] = _id_column("dsl")
+    device_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    reported_state: Mapped[bool | None] = mapped_column()
+    online: Mapped[bool] = mapped_column(default=True, nullable=False)
+    power_w: Mapped[float | None] = mapped_column()
+    at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=_now, nullable=False)
+
+
+# ============================================================ phase 2 actions
+
+
+class PushSubscription(Base, TimestampMixin):
+    """One browser or installed PWA that agreed to receive Web Push."""
+
+    __tablename__ = "push_subscriptions"
+    __table_args__ = (
+        sa.Index("ix_push_subscriptions_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_push_subscriptions_user", "user_id"),
+    )
+
+    id: Mapped[str] = _id_column("pus")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    #: The push service URL. It is a bearer capability: anyone holding it with the keys can
+    #: push to this browser, so it is never returned by the API after registration.
+    endpoint: Mapped[str] = mapped_column(sa.String(1000), unique=True, nullable=False)
+    p256dh: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    #: Encrypted at rest with CREDENTIAL_ENCRYPTION_KEY.
+    auth_encrypted: Mapped[str] = mapped_column(sa.String(300), nullable=False)
+    user_agent: Mapped[str | None] = mapped_column(sa.String(300))
+    last_success_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+class VoiceConsent(Base, TimestampMixin):
+    """Record that an organisation holds consent to call a number. Revoked, never deleted."""
+
+    __tablename__ = "voice_consents"
+    __table_args__ = (
+        sa.Index("ix_voice_consents_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_voice_consents_org_phone", "org_id", "phone"),
+    )
+
+    id: Mapped[str] = _id_column("vcn")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    phone: Mapped[str] = mapped_column(sa.String(20), nullable=False)
+    #: Who the organisation says gave consent, and how, in their own words.
+    holder_name: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    evidence: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    granted_by_id: Mapped[str | None] = mapped_column(sa.String(32))
+    granted_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    revoked_by_id: Mapped[str | None] = mapped_column(sa.String(32))
+
+
+class VoiceQuotaCounter(Base):
+    """Calls reserved per organisation and window, so the caps hold under concurrency.
+
+    ``bucket`` is ``h<YYYYMMDDHH>`` (UTC hour) or ``m<YYYYMM>`` (UTC month). A call reserves a
+    slot with one conditional UPDATE that only succeeds below the cap, so concurrent deliveries
+    cannot both pass.
+    """
+
+    __tablename__ = "voice_quota_counters"
+
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    bucket: Mapped[str] = mapped_column(sa.String(16), primary_key=True)
+    count: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+
+
+# ============================================================ phase 4 rules engine
+
+
+class SensorInput(Base, TimestampMixin):
+    """Latest state of one door contact, motion sensor or smoke detector on a device."""
+
+    __tablename__ = "sensor_inputs"
+    __table_args__ = (
+        sa.UniqueConstraint("device_id", "name", name="uq_sensor_inputs_device_name"),
+        sa.Index("ix_sensor_inputs_org_created_id", "org_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("sin")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    device_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(40), nullable=False)
+    kind: Mapped[SensorKind] = mapped_column(_enum(SensorKind, "sensor_kind"), nullable=False)
+    active: Mapped[bool] = mapped_column(default=False, nullable=False)
+    #: When ``active`` last flipped, either way.
+    last_changed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: When the input last went active. Sequence conditions ("door then person") read this.
+    last_active_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: When set, this input going active changes the arming mode (a keypad or panic switch).
+    arming_mode_on_active: Mapped[ArmingMode | None] = mapped_column(
+        _enum(ArmingMode, "sensor_arming_mode")
+    )
+
+
+class SensorHistory(Base):
+    """One row per state change of a sensor input. Pruned by the rules worker."""
+
+    __tablename__ = "sensor_history"
+    __table_args__ = (
+        sa.Index("ix_sensor_history_sensor_at_id", "sensor_id", "at", "id"),
+        sa.Index("ix_sensor_history_org_at_id", "org_id", "at", "id"),
+        sa.Index("ix_sensor_history_at", "at"),
+    )
+
+    id: Mapped[str] = _id_column("sih")
+    sensor_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("sensor_inputs.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    active: Mapped[bool] = mapped_column(nullable=False)
+    at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=_now, nullable=False)
+
+
+class ArmingState(Base):
+    """Current arming mode of an organisation. One row per org, created on first read."""
+
+    __tablename__ = "arming_states"
+
+    id: Mapped[str] = _id_column("arm")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    mode: Mapped[ArmingMode] = mapped_column(
+        _enum(ArmingMode, "arming_mode"), default=ArmingMode.HOME, nullable=False
+    )
+    changed_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+    changed_by_source: Mapped[ArmingSource] = mapped_column(
+        _enum(ArmingSource, "arming_source"), default=ArmingSource.APP, nullable=False
+    )
+    changed_by_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: Schedule whose window was last applied, so a manual change is not undone on every tick.
+    last_schedule_id: Mapped[str | None] = mapped_column(sa.String(32))
+
+
+class ArmingSchedule(Base, TimestampMixin):
+    """Switch to ``mode`` when the weekly window opens."""
+
+    __tablename__ = "arming_schedules"
+    __table_args__ = (sa.Index("ix_arming_schedules_org_created_id", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("asc")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    mode: Mapped[ArmingMode] = mapped_column(
+        _enum(ArmingMode, "arming_schedule_mode"), nullable=False
+    )
+    schedule: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, nullable=False)
+    enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+
+
+class Rule(Base, TimestampMixin):
+    """A condition over detections, zones, time, arming mode, sensors and recent events.
+
+    With ``trigger_id`` set the rule gates that trigger: its events are kept only while the rule
+    passes, and a pass adds ``confidence_boost``. Without it the rule is standalone and the
+    worker records a firing whenever the condition becomes true.
+    """
+
+    __tablename__ = "rules"
+    __table_args__ = (
+        sa.Index("ix_rules_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_rules_trigger_enabled", "trigger_id", "enabled"),
+        sa.Index("ix_rules_enabled_org", "enabled", "org_id"),
+    )
+
+    id: Mapped[str] = _id_column("rul")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    trigger_id: Mapped[str | None] = mapped_column(sa.ForeignKey("triggers.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+    expression: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    #: Arming modes the rule is active in. Never empty: the API stores all three by default.
+    modes: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    #: Weekly window, same shape as a trigger schedule. Null means always.
+    schedule: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE)
+    #: Added to the event confidence when the rule passes (corroboration), capped at 1.
+    confidence_boost: Mapped[float] = mapped_column(default=0.0, nullable=False)
+    #: Standalone rules only: the trigger whose actions run when the rule fires. Each firing
+    #: creates an Event on that trigger and the ActionOrchestrator handles it like a detection.
+    action_trigger_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("triggers.id", ondelete="SET NULL")
+    )
+    #: Minimum seconds between firings of a standalone rule.
+    cooldown_seconds: Mapped[int] = mapped_column(default=60, nullable=False)
+    last_fired_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Whether a standalone rule's condition held on the last evaluation. A firing is recorded on
+    #: the false to true edge only.
+    last_result: Mapped[bool] = mapped_column(default=False, nullable=False)
+
+
+class RuleFiring(Base):
+    """A standalone rule's condition became true."""
+
+    __tablename__ = "rule_firings"
+    __table_args__ = (
+        sa.Index("ix_rule_firings_org_fired_id", "org_id", "fired_at", "id"),
+        sa.Index("ix_rule_firings_rule_fired_id", "rule_id", "fired_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("rfi")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    rule_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("rules.id", ondelete="CASCADE"), nullable=False
+    )
+    fired_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+    arming_mode: Mapped[str] = mapped_column(sa.String(16), nullable=False)

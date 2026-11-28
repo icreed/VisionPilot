@@ -6,6 +6,7 @@ added is far worse than a refusal to start.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from functools import lru_cache
 from typing import Annotated, Literal
@@ -13,6 +14,7 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+MEDIAMTX_SECRET_MIN_LENGTH = 32
 HEX_64 = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
@@ -60,6 +62,17 @@ class Settings(BaseSettings):
     TWILIO_AUTH_TOKEN: str = ""
     TWILIO_FROM_NUMBER: str = ""
 
+    # ---------------- web push (feature.push) ----------------
+    #: VAPID key pair. Generate with ``python -m visionpilot_core.webpush``. Empty disables push.
+    VAPID_PRIVATE_KEY: str = ""
+    VAPID_SUBJECT: str = "mailto:admin@example.com"
+
+    # ---------------- voice (feature.voice) ----------------
+    #: The handler also needs the VOICE_REGISTRATION_CONFIRMED environment variable set to
+    #: ``true`` outside dry run (operator declaration that the sending number is registered).
+    VOICE_MAX_CALLS_PER_HOUR: Annotated[int, Field(ge=1)] = 10
+    VOICE_MONTHLY_CAP: Annotated[int, Field(ge=1)] = 100
+
     # ---------------- pipeline ----------------
     CLIP_PRE_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0
     CLIP_POST_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0
@@ -71,6 +84,139 @@ class Settings(BaseSettings):
     # ---------------- web ----------------
     WEB_BASE_URL: str = "http://localhost:3000"
     CORS_ORIGINS: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+
+    # ---------------- devices ----------------
+    #: Broker the API connects to as the platform service, for example
+    #: ``mqtts://mosquitto:8883``. Empty disables the MQTT bridge and own-relay commands.
+    MQTT_URL: str = ""
+    MQTT_USERNAME: str = "vp_platform"
+    MQTT_PASSWORD: str = ""
+    #: CA bundle used to validate the broker certificate.
+    MQTT_CA_FILE: str = ""
+    #: Address handed to devices at provisioning (may differ from the internal one).
+    MQTT_PUBLIC_URL: str = ""
+    #: Directory the broker reads ``passwd``, ``acl`` and ``crl.pem`` from. Set on every API
+    #: replica that can write the broker's config volume (a shared lease runs one sync at a
+    #: time). Empty disables automatic broker sync on this replica.
+    MQTT_SYNC_DIR: str = ""
+    #: Command (argument list, run without a shell) that makes the broker reload its files,
+    #: for example ``["docker", "kill", "-s", "HUP", "mosquitto"]``.
+    MQTT_RELOAD_COMMAND: list[str] = Field(default_factory=list)
+    #: Rewrite and verify the files at least this often even with no claim, rotate or revoke.
+    MQTT_SYNC_RECONCILE_SECONDS: int = 60
+    #: Argument list that closes one client's live broker connection, with ``{client_id}``
+    #: substituted: a script that calls EMQX's kick API (``DELETE /api/v5/clients/{id}``), or
+    #: ``mosquitto_ctrl ... dynsec disableClient`` only if clients live in the dynamic-security
+    #: plugin. dynsec does not know clients from the ``passwd`` file (the command fails and the
+    #: sync retries), and ``disableClient`` persists, so it also blocks a rotated credential until
+    #: re-enabled. Empty means revoked devices stay connected until they next reconnect (the
+    #: platform still ignores their signed messages).
+    MQTT_DISCONNECT_COMMAND: list[str] = Field(default_factory=list)
+    #: CA that signs per-device client certificates and the broker's CRL. Keep it separate from
+    #: the CA of the broker's server certificate. Empty disables certificate issuing.
+    DEVICE_CA_CERT_FILE: str = ""
+    DEVICE_CA_KEY_FILE: str = ""
+    DEVICE_COMMAND_TTL_SECONDS: int = 30
+    #: How long a trigger waits for a device ack before the command counts as failed.
+    DEVICE_ACK_TIMEOUT_SECONDS: float = 10.0
+    DEVICE_HEARTBEAT_SECONDS: int = 60
+    #: A device is offline after this many missed heartbeats.
+    DEVICE_MISSED_HEARTBEATS: int = 3
+    DEVICE_PROVISIONING_TTL_SECONDS: int = 86_400
+
+    # ---------------- browser cameras (MediaMTX) ----------------
+    #: Internal RTSP base the ingest workers read from. Not exposed publicly.
+    MEDIAMTX_RTSP_URL: str = "rtsp://mediamtx:8554"
+    #: Public WHIP base the browser publishes to, e.g. https://media.example.com
+    MEDIAMTX_WHIP_URL: str = ""
+    #: MediaMTX control API, used to kick a publisher on Stop. Optional.
+    MEDIAMTX_API_URL: str = ""
+    #: Credentials the ingest workers present when reading. Empty disables browser cameras.
+    MEDIAMTX_READ_USER: str = "ingest"
+    MEDIAMTX_READ_PASSWORD: str = ""
+    #: Credentials the API presents to the MediaMTX control API.
+    MEDIAMTX_API_USER: str = "api"
+    MEDIAMTX_API_PASSWORD: str = ""
+    #: Shared secret MediaMTX appends to the auth hook URL. Empty disables the hook.
+    MEDIAMTX_HOOK_SECRET: str = ""
+    #: The hook secret is read from the ``X-Hook-Secret`` header or HTTP Basic password. The
+    #: query string (``?secret=``) lands in access logs, so it is refused unless this is true.
+    MEDIAMTX_HOOK_ALLOW_QUERY_SECRET: bool = False
+    PUBLISH_TOKEN_TTL_SECONDS: int = 60
+    #: Follow-up WHIP requests (ICE trickle, teardown) may reuse a just-consumed token from the
+    #: same address for this long.
+    PUBLISH_TOKEN_GRACE_SECONDS: int = 30
+
+    #: Host suffixes accepted for Web Push endpoints (comma separated). A host matches when it
+    #: equals a suffix or ends with ".<suffix>".
+    PUSH_ENDPOINT_HOST_SUFFIXES: str = (
+        "fcm.googleapis.com,updates.push.services.mozilla.com,web.push.apple.com,notify.windows.com"
+    )
+
+    # ---------------- hardening ----------------
+    #: Largest accepted request body. Larger requests get 413.
+    MAX_REQUEST_BYTES: int = 1_000_000
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_AUTH_PER_MINUTE: int = 20
+    RATE_LIMIT_WRITE_PER_MINUTE: int = 300
+    #: ``redis`` shares limits across replicas and makes auth routes fail closed when Redis is
+    #: down. ``memory`` is per process and only suits single-replica development.
+    RATE_LIMIT_BACKEND: Literal["redis", "memory"] = "redis"
+    #: Proxy addresses or CIDRs whose X-Forwarded-For is believed. Empty means the header is
+    #: ignored and the socket peer is the client IP.
+    TRUSTED_PROXIES: list[str] = Field(default_factory=list)
+    #: Failed logins for one account from one client IP before that pair is throttled. The
+    #: wait is progressive: the pair waits ``LOGIN_LOCKOUT_BASE_SECONDS`` after this many
+    #: failures, 15 times as long after twice as many, and ``LOGIN_LOCKOUT_MAX_SECONDS`` after
+    #: three times as many. Failures from other IPs never throttle this pair, so a third party
+    #: cannot lock a victim out.
+    LOGIN_LOCKOUT_THRESHOLD: int = 5
+    LOGIN_LOCKOUT_BASE_SECONDS: int = 60
+    LOGIN_LOCKOUT_MAX_SECONDS: int = 1800
+    #: Failed logins from one client IP (any account) in ``LOGIN_IP_FAIL_WINDOW_SECONDS`` before
+    #: that IP is refused. Bounds credential stuffing from a single source.
+    LOGIN_IP_FAIL_LIMIT: int = 30
+    LOGIN_IP_FAIL_WINDOW_SECONDS: int = 900
+    #: Failures against one account from all IPs in the same window that call for a step-up
+    #: challenge. With no verifier configured, clients that are already failing are refused and
+    #: a client with a clean record for that account can still try.
+    LOGIN_ACCOUNT_STEPUP_THRESHOLD: int = 20
+    #: Step-up (CAPTCHA) provider: ``none`` or ``turnstile`` (Cloudflare Turnstile siteverify).
+    LOGIN_STEPUP_PROVIDER: Literal["none", "turnstile"] = "none"
+    LOGIN_STEPUP_SECRET: str = ""
+
+    @field_validator("CORS_ORIGINS")
+    @classmethod
+    def _no_wildcard_origin(cls, value: list[str]) -> list[str]:
+        """Credentialed CORS with ``*`` would let any site call the API as the user."""
+        if any(origin.strip() == "*" for origin in value):
+            raise ValueError("CORS_ORIGINS must list explicit origins, not '*'")
+        return value
+
+    @field_validator("MEDIAMTX_READ_PASSWORD", "MEDIAMTX_API_PASSWORD", "MEDIAMTX_HOOK_SECRET")
+    @classmethod
+    def _media_secret_strength(cls, value: str) -> str:
+        if value and len(value) < MEDIAMTX_SECRET_MIN_LENGTH:
+            raise ValueError(f"must be empty or at least {MEDIAMTX_SECRET_MIN_LENGTH} characters")
+        return value
+
+    @field_validator("TRUSTED_PROXIES")
+    @classmethod
+    def _proxies_are_specific(cls, value: list[str]) -> list[str]:
+        """Trusting every address would let any client forge ``X-Forwarded-For``."""
+        for entry in value:
+            text = entry.strip()
+            if not text:
+                continue
+            try:
+                network = ipaddress.ip_network(text, strict=False)
+            except ValueError as exc:
+                raise ValueError(
+                    f"TRUSTED_PROXIES entry {text!r} is not an address or CIDR"
+                ) from exc
+            if network.prefixlen == 0:
+                raise ValueError("TRUSTED_PROXIES must not trust every address (0.0.0.0/0 or ::/0)")
+        return value
 
     @field_validator("CREDENTIAL_ENCRYPTION_KEY")
     @classmethod

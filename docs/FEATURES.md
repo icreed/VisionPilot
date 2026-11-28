@@ -1,0 +1,124 @@
+# Features
+
+Every feature below is gated by a feature flag (see [ADMIN_AND_FLAGS.md](ADMIN_AND_FLAGS.md)) and is visible to admins through per-feature activity views. Status per item is in [ROADMAP.md](ROADMAP.md).
+
+## Accounts
+
+- **Invites.** An org admin invites a user by email. The invite is a single-use token, stored hashed, expiring in 7 days, bound to a role.
+- **Password reset.** Request returns the same response whether or not the email exists. The token is single-use, hashed at rest, valid for 30 minutes. A successful reset revokes all sessions.
+- **Email verification.** New accounts must verify before they can create actions that send messages. Tokens are single-use and expire.
+- **Two-factor.** TOTP with recovery codes (hashed). Enrolment requires a confirming code. Admin roles can be required to enrol.
+- **httpOnly cookie sessions.** The refresh token lives in an httpOnly, Secure, SameSite=Lax cookie set by a Next route-handler proxy. The access token is short-lived and held in memory. WebSocket handshakes use short-lived tickets. This replaces the current `sessionStorage` tokens. CSRF handling is in SECURITY.md.
+
+## Notifications
+
+- **On-call schedules.** Rotations with time ranges and escalation: if the first person does not acknowledge within a set time, the next is notified.
+- **Quiet hours.** Per user. Non-critical alerts are held or downgraded to push only. Critical severity can bypass if the user allows it.
+- **Per-user channel preferences.** Per severity, choose email, SMS, voice, push.
+- **PWA push.** Web Push (VAPID) through a service worker. Subscriptions are stored per device and removed on 404/410 responses.
+
+## Camera onboarding
+
+- **ONVIF discovery.** WS-Discovery (`feature.onvif_discovery`) finds cameras on the network of the API host and returns their addresses. It does not read profiles or stream URIs, and it does not create sources. Discovery from the connector, profiles and stream URIs are planned. Multicast discovery has not been run on a real network.
+- **Browser camera.** A phone or laptop browser publishes its camera as a source (`BROWSER_CAMERA`, `feature.browser_camera`) over WebRTC (WHIP) to MediaMTX, which republishes it as internal RTSP for ingest. A persistent banner with a Stop button shows while streaming. Positioned for trials and temporary setups, not permanent installs. Limits:
+  - HTTPS (a secure context) is required for `getUserMedia`. The page refuses to start otherwise.
+  - iOS Safari and other mobile browsers pause or kill the stream when the tab is backgrounded or the screen locks. A Screen Wake Lock is requested to keep the screen on, which reduces this but does not give 24/7 operation.
+  - Battery drain, heat and mobile data use are significant. Keep the phone on power and on Wi-Fi.
+  - Quality depends on the phone's connection and can vary or drop.
+  - The person holding the phone must consent, see [COMPLIANCE.md](COMPLIANCE.md).
+  - Permanent installs should use IP cameras through the connector.
+- **MJPEG and HLS sources.** `HTTP_MJPEG` and `HLS` sources (`feature.http_cameras`) read a public http or https URL. URLs with credentials are refused, so cameras needing basic auth go through the connector. Not run against ffmpeg or real cameras.
+- **Wizard.** Steps: pick camera, enter credentials, test, choose zones, choose preset trigger, review.
+- **Connection test.** Grabs a frame and reports codec, resolution, latency and a snapshot. Credentials are stored encrypted. URLs pass SSRF checks.
+- **Tamper and offline alerts.** Offline when no frames arrive within a threshold. Blocked lens detected by sudden loss of image variance or an all-dark or all-uniform frame. Moved camera detected by a feature-match shift against a reference frame. Each produces an event and notification.
+
+## Plans, limits, billing, cost tracking
+
+- **Metering.** Counters per org for cameras, frames analysed, VLM calls, actions sent (by channel), storage bytes.
+- **Quotas.** Plans define limits. Soft limit warns, hard limit blocks the metered operation with a clear error. Admins can override per org.
+- **Billing.** A payment processor handles cards (checkout, portal, webhooks). Plan state follows processor webhooks. The platform never stores card data.
+- **Per-tenant model cost tracking.** Each model call records tokens or compute cost by org, camera and trigger. Used for margin reports and for the evaluation harness.
+
+## Public API
+
+- **API keys.** Prefix plus secret, secret shown once and stored hashed. Scoped (read, write, per resource), revocable, with last-used time.
+- **Outbound webhooks.** Signed with HMAC-SHA256 over timestamp and body, retried with backoff, delivery log, secret rotation. Targets pass SSRF checks.
+- **Third-party device limits** (`feature.third_party_rate_limits`). On-commands to Home Assistant or Shelly devices are capped per device (`maxOnPerMinute`, default 6, and `maxOnPerHour`, default 60), counted from stored commands. The check takes a row lock on the device until the command is stored, which serialises replicas on Postgres. The lock is exercised only by a test that asserts it is requested; two real replicas are not tested (docs/VERIFICATION.md).
+- **Rate limits.** Per key and per org, token bucket in Redis, with `429` and `Retry-After`. Limits depend on plan.
+
+## Compliance features
+
+- **Tenant export.** Async job that packages events, configuration and media into an archive, delivered through a time-limited signed URL.
+- **Tenant deletion.** Grace period, then hard delete of database rows and objects, with a deletion receipt. The audit log keeps a tombstone without personal data.
+- **Retention settings UI.** Per org and per camera retention, bounded by plan. The reaper applies it.
+- **Privacy masking.** Polygon blur or black zones applied before frames leave the connector or ingest, so masked regions never reach the VLM or storage.
+
+## Operations
+
+- **Metrics.** Prometheus endpoint (request rate and latency, queue depth, VLM latency, action outcomes, MQTT connections).
+- **Tracing.** OpenTelemetry across API, ingest, inference and workers, with the event id as a trace attribute.
+- **Deployment config.** Production compose or Kubernetes manifests, environment templates, health and readiness probes, migration job.
+- **Load testing.** Scripted scenarios, see SCALABILITY.md.
+- **Postgres test run.** CI job runs the suite against real Postgres to cover JSONB, CHECK constraints and concurrent transactions.
+
+## Rules engine
+
+- **Conditions.** Boolean expressions over detections, zones, time, arming mode, sensor state and recent events.
+- **Schedules.** Weekly time windows per rule.
+- **Arming modes.** Home, away, night. Each rule declares which modes it is active in. Mode changes come from the app, a schedule, or a device input, and are audited.
+
+Built (behind `feature.rules_engine`, default off; web pages at `/rules` and `/sensors` type checked and built but not tried in a browser):
+
+- **Expressions.** `visionpilot_core/rules.py` parses a small language (`and`, `or`, `not`, comparisons, parentheses) into a tuple tree and evaluates it. There is no `eval` or `exec`. Variables and functions come from fixed lists, function arguments must be literals, and every operand is type checked when the rule is saved. Limits: 500 characters, 120 tokens, nesting depth 8, strings of 60 characters, look-back windows of 1 to 3600 seconds. Variables: `arming.mode`, `time.hour`, `time.minute`, `time.weekday`, `camera.name`, `trigger.preset`, `detections.count`, `detections.max_confidence`. Functions: `detected`, `in_zone`, `sensor_active`, `sensor_active_within`, `any_sensor_active`, `recent_event`, `sensor_then_event`.
+- **Rules.** `/api/rules` (CRUD, `POST /api/rules/validate`, `GET /api/rules/firings`). Each rule has modes, an optional weekly schedule (same shape as a trigger schedule, evaluated in its own time zone, tested across DST changes), a `confidenceBoost` up to 0.3 and a cooldown. Limits: 100 rules per organisation, 20 per trigger.
+- **Attached to a trigger** (`triggerId`; if any attached rule no longer parses, the whole set is skipped and the event passes, so a broken rule cannot suppress events): the event consumer keeps an event only if one attached rule passes, and the strongest passing boost raises its confidence (corroboration). With the flag off, or no attached rules, nothing changes.
+- **Standalone** (no `triggerId`): the evaluator worker runs every 15 seconds and records a firing (audit `rule.fired`, `GET /api/rules/firings`, a `rule.fired` Socket.IO message) when the condition turns from false to true, at most once per cooldown. A standalone rule that no longer parses never fires (a warning is logged); an attached rule that no longer parses lets the event pass, as described above. A standalone rule can name `actionTriggerId` (an organisation trigger, not combined with `triggerId`). Each firing then creates an Event on that trigger and runs it through the same `ActionOrchestrator` as a detection: one delivery per action and target with a unique idempotency key (replanning an event sends nothing twice), tier and device confirmation rules (`AWAITING_CONFIRMATION` until a named person confirms, audited as `action.confirmed`), the rule cooldown, and the trigger's own cooldown (an event inside it is recorded as `SUPPRESSED` and sends nothing). The `rule.fired` audit row carries the event id. Without `actionTriggerId` the firing is recorded and pushed only. These events also count as recent events for `recent_event` and `sensor_then_event`. An edge that turns true during a cooldown stays pending and fires when the cooldown ends if the condition still holds. With more than one API replica running workers, the evaluator takes a Redis lease (`vp:lease:rules-evaluator`, 10 s TTL, below the 15 s tick) each tick and renews it before each organisation and releases it (owner token) when the tick ends, so a tick longer than the TTL keeps it and a lost lease stops the tick, so only one replica evaluates and a single replica still runs every 15 s; if the lease store is unreachable the tick is skipped. Sensor history is debounced to one row per sensor per 5 s: a change inside the gap updates the newest row, so history always ends in the sensor's real state.
+- **Arming.** `GET` and `PUT /api/arming`, schedules under `/api/arming/schedules` (max 20). A schedule applies once when its window opens, so a manual change inside the window stays. Every change writes an `arming.changed` audit row with the previous mode and the source (`APP`, `SCHEDULE`, `DEVICE`). Members can change the mode on purpose (a household member arms the house, and an alarm that only an admin can arm is not usable); everything else needs ADMIN. The mode feeds rule `modes`, so a member can make a rule stop applying. Every change is audited with the actor, so it is reviewable, and an owner who does not want this can restrict it later with a role check on `PUT /api/arming`.
+- **Sensor inputs.** A signed device report may carry up to 8 `sensors` (`CONTACT`, `MOTION`, `SMOKE`, each `name` and `active`). Both the cloud broker path and the connector state path end in the same handler, so both feed `sensor_inputs`. History is written on change only, and not more than once per sensor every 5 seconds (state still follows every report, so a flapping contact cannot grow the table without bound) and read from `/api/sensors/{id}/history` with cursor pagination. An input can be set to switch the arming mode when it goes active (`armingModeOnActive`). Limit: 100 inputs per organisation, history pruned after 90 days, in up to 20 batches of 1000 per table per hourly run.
+
+## Cross-camera and sensor fusion
+
+Door contacts, motion sensors and smoke detectors report through the device gateway. Rules can require combinations, for example door opened while away AND person on the hallway camera within 30 seconds. Corroboration across inputs raises confidence and lowers false alerts.
+
+Example, as a rule: `arming.mode == "away" and sensor_then_event("Front door", "Hallway", 30)`. See Rules engine above for what is built. Not verified: the firmware does not send `sensors` yet, the web UI has not been tried in a browser, no run against Postgres, Redis or a real broker, and there is no load measurement of the 15 second evaluator at scale.
+
+## Feedback learning
+
+- Users mark alerts as correct or false.
+- **Per-camera thresholds** adjust from that feedback, within bounds.
+- **Few-shot examples** from confirmed and rejected events are attached to the VLM prompt for that camera. Examples are per tenant and never shared.
+
+## Natural-language triggers
+
+A user types "tell me if a delivery person leaves a package at the door". The platform produces a draft trigger (prompt, zones, schedule, actions) that the user reviews and edits before enabling. Nothing is activated without confirmation.
+
+## Semantic search
+
+Event frames and descriptions are embedded and stored in a vector index (pgvector first). Users query in plain language, results are filtered by tenant and paginated by cursor.
+
+## Evaluation harness
+
+Runs a labelled set of clips through a trigger configuration and reports precision, recall and cost per alert. Used to compare prompts, thresholds and models before rollout.
+
+## Edge inference
+
+The connector runs a small detector locally (motion and person class) so only relevant frames are uploaded. This cuts bandwidth and cloud cost, and keeps working during short internet outages.
+
+Built: Stage 0 motion gate and an optional Stage 1 OpenCV HOG person check on the connector, a persistent frame queue for outages, and a signed frame upload endpoint that feeds the normal candidate pipeline. Reduction is counted (`EdgeStats.reduction`) but has not been measured on real cameras. See [HARDWARE.md](HARDWARE.md).
+
+## Alarm monitoring and incident timelines
+
+- **Integration.** Forward verified alerts to a professional monitoring service through its API or SIA/Contact ID.
+- **Incident timeline.** One view per incident joining detections, frames, notifications, acknowledgements, device commands and their acks, in time order.
+
+## Custom detectors
+
+A user supplies example images (positive and negative) for a thing the presets do not cover. The platform builds a detector configuration (few-shot VLM prompt first, a trained lightweight classifier later), validates it through the evaluation harness, then offers it as a trigger preset for that tenant.
+
+## Actions
+
+EMAIL, SMS, WEBHOOK, PUSH and VOICE are handlers in the registry. WEBHOOK, PUSH and VOICE are off until their flags (`feature.webhooks`, `feature.push`, `feature.voice`) are enabled. Webhooks are signed and SSRF guarded, push is VAPID Web Push to the PWA service worker, and voice needs a recorded consent per number, honours quiet hours and has an hourly and monthly cap. RELAY is covered in [HARDWARE.md](HARDWARE.md).
+
+## Connector and third-party devices
+
+The connector (`apps/connector`, behind `feature.connector`) provides an RTSP relay and a BLE and local MQTT gateway. Admins register a connector, exchange its one-time token on the site box, then manage it from the connectors list (status, last heartbeat, queue depth, revoke). A `CONNECTOR` camera source is assigned to a connector and is pulled from the LAN by it. The cloud reaches a connector only by outbound polling (command channel), and relayed state, acks and frames come back over signed uploads. Connectors have a page in the web app, and the add-device form lets an admin command a relay through a connector. Behind their own flags, `feature.connector_device_keys` distributes device keys to the connector (sealed per connector, with rotation overlap) and `feature.connector_clips` accepts signed MP4 clip uploads. See [HARDWARE.md](HARDWARE.md) for what is and is not verified. Shelly, Tasmota, Home Assistant and generic webhooks are supported alongside the platform's own relay. Matter and Zigbee come later.

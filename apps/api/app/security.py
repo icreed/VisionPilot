@@ -163,7 +163,7 @@ async def rotate_refresh_token(
         raise RefreshRejected("expired refresh token")
 
     user = record.user
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or user.is_suspended:
         raise RefreshRejected("account is inactive")
 
     record.revoked_at = datetime.now(UTC)

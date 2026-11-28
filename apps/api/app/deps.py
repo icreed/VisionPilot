@@ -21,6 +21,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 from visionpilot_core.enums import PlatformRole, UserRole
 
+from .clientip import parse_networks, resolve_client_ip
+from .config import get_settings
 from .db import get_session
 from .models import User
 from .security import decode_access_token
@@ -88,6 +90,10 @@ async def get_current_user(
 
     if user is None or not user.is_active:
         raise _unauthorised("Account is inactive or no longer exists")
+    if user.is_suspended:
+        # Checked on every request, so a suspension takes effect immediately even for an
+        # unexpired access token.
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is suspended")
 
     return CurrentUser(
         id=user.id,
@@ -145,15 +151,13 @@ PlatformAdminDep = Annotated[CurrentUser, Depends(require_platform_admin)]
 
 
 def client_ip(request: Request) -> str | None:
-    """Caller IP, honouring one hop of X-Forwarded-For.
+    """Caller IP. X-Forwarded-For counts only when the peer is a configured trusted proxy.
 
-    Only the first entry is read and only when the app is behind a proxy it trusts; the header
-    is client-controlled otherwise. Used for audit records, never for authorisation.
+    Used for audit records, never for authorisation.
     """
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip() or None
-    return request.client.host if request.client else None
+    peer = request.client.host if request.client else None
+    trusted = parse_networks(get_settings().TRUSTED_PROXIES)
+    return resolve_client_ip(peer, request.headers.get("x-forwarded-for"), trusted)
 
 
 ClientIpDep = Annotated[str | None, Depends(client_ip)]
@@ -165,6 +169,33 @@ def user_agent(request: Request) -> str | None:
 
 
 UserAgentDep = Annotated[str | None, Depends(user_agent)]
+
+
+# ---------------------------------------------------------------- feature flags
+
+
+def get_flags(request: Request):
+    return request.app.state.flags
+
+
+def require_flag(key: str):
+    """Dependency that answers 404 while ``key`` is off, so a disabled feature does not reveal
+    that it exists. Use as ``dependencies=[Depends(require_flag("feature.devices"))]``."""
+
+    async def _guard(request: Request, session: SessionDep, user: CurrentUserDep) -> None:
+        from .models import Organization
+        from .services.flags import EvalContext
+
+        plan = (
+            await session.execute(
+                sa.select(Organization.plan).where(Organization.id == user.org_id)
+            )
+        ).scalar_one_or_none()
+        ctx = EvalContext(user_id=user.id, org_id=user.org_id, plan=plan)
+        if not await request.app.state.flags.is_enabled(session, key, ctx):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    return _guard
 
 
 # ---------------------------------------------------------------- shared services

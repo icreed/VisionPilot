@@ -84,6 +84,39 @@ services:
     ports:
       - "8554:8554"
 
+  # Device broker. TLS on 8883 only, anonymous access off, per-device ACL. Credentials are
+  # generated from the device registry: run `make mosquitto-config` (and gen-dev-certs.sh once
+  # for development) before starting it, then `docker compose kill -s HUP mosquitto` to reload
+  # after devices are added, rotated or revoked, unless an API replica runs the broker sync
+  # (MQTT_SYNC_DIR), which does it, under a Redis lease, for any number of API replicas.
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports:
+      - "8883:8883"
+    volumes:
+      - ./infra/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./infra/mosquitto/certs:/mosquitto/certs:ro
+      - ./infra/mosquitto/generated:/mosquitto/generated:ro
+      - ./infra/mosquitto/conf.d:/mosquitto/config/conf.d:ro
+
+  # Browser camera ingest: WHIP in, internal RTSP out. Auth goes through the API hook.
+  # Run behind a TLS reverse proxy: browsers only allow the camera on https. Port 8554 and the
+  # control API (9997) must stay on the internal network. Not verified without Docker.
+  mediamtx:
+    image: bluenviron/mediamtx:1
+    restart: unless-stopped
+    environment:
+      MTX_AUTHHTTPADDRESS: http://mediamtx:${MEDIAMTX_HOOK_SECRET:-}@api:4000/api/media/auth
+      MTX_WEBRTCALLOWORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+    ports:
+      - "8889:8889"
+    expose:
+      - "8554"
+      - "9997"
+    volumes:
+      - ./infra/mediamtx/mediamtx.yml:/mediamtx.yml:ro
+
 volumes:
   pgdata:
   redisdata:

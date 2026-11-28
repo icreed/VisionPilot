@@ -207,6 +207,9 @@ class TriggerBundle(_Model):
     org_id: str
     #: Decrypted by the API; held only in worker memory, never logged or persisted.
     stream_url: str
+    #: ``SourceKind`` value. Selects the ffmpeg input arguments; RTSP is the default so bundles
+    #: cached before this field existed keep working.
+    kind: str = "RTSP_DIRECT"
     sample_fps: Annotated[float, Field(gt=0)]
     burst_fps: Annotated[float, Field(gt=0)]
     timezone: str = "UTC"

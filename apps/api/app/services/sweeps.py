@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import selectinload
 from visionpilot_core.enums import DeliveryStatus
 
-from ..db import session_scope
+from ..db import rowcount, session_scope
 from ..models import (
     ActionDelivery,
     Event,
@@ -30,9 +30,17 @@ log = logging.getLogger(__name__)
 class Sweeps:
     """Registered on an APScheduler instance by ``lifespan``."""
 
-    def __init__(self, orchestrator, storage: Storage | None = None) -> None:  # noqa: ANN001
+    def __init__(
+        self,
+        orchestrator,
+        storage: Storage | None = None,
+        devices=None,  # noqa: ANN001
+        broker_sync=None,  # noqa: ANN001
+    ) -> None:
+        self.broker_sync = broker_sync
         self.orchestrator = orchestrator
         self.storage = storage
+        self.devices = devices
         # Guards against a slow sweep overlapping its next tick.
         self._running: set[str] = set()
 
@@ -187,6 +195,50 @@ class Sweeps:
         finally:
             self._release("escalate")
 
+    # ------------------------------------------------------------------ devices
+
+    async def mark_stale_devices(self) -> None:
+        """Every 30s: a device silent for three heartbeats is offline and its commands fail."""
+        if self.devices is None or not self._claim("presence"):
+            return
+        try:
+            count = await self.devices.mark_stale_devices()
+            if count:
+                log.warning("presence sweep: %d device(s) went offline", count)
+        except Exception as exc:  # noqa: BLE001
+            log.error("presence sweep failed: %s", exc)
+        finally:
+            self._release("presence")
+
+    async def sync_broker(self) -> None:
+        """Every 10s: rewrite and reload the broker files when a claim, rotate or revoke asked."""
+        if self.broker_sync is None or not self._claim("broker-sync"):
+            return
+        try:
+            result = await self.broker_sync.run_if_due()
+            if result is not None and result.changed:
+                log.info(
+                    "broker sync: %d device(s), verified=%s, reloaded=%s",
+                    result.devices,
+                    result.verified,
+                    result.reloaded,
+                )
+        except Exception as exc:  # noqa: BLE001
+            log.error("broker sync failed: %s", exc)
+        finally:
+            self._release("broker-sync")
+
+    async def revert_third_party_devices(self) -> None:
+        """Every 15s: switch off third-party devices whose platform-side on-time ran out."""
+        if self.devices is None or not self._claim("auto-off"):
+            return
+        try:
+            await self.devices.revert_third_party()
+        except Exception as exc:  # noqa: BLE001
+            log.error("auto-off sweep failed: %s", exc)
+        finally:
+            self._release("auto-off")
+
     # ------------------------------------------------------------------ retention
 
     async def reap_expired_media(self) -> None:
@@ -262,10 +314,11 @@ class Sweeps:
                     result = await session.execute(
                         sa.delete(Event).where(Event.org_id == org_id, Event.detected_at < cutoff)
                     )
-                    if result.rowcount:
+                    pruned = rowcount(result)
+                    if pruned:
                         log.info(
                             "pruned %d event(s) older than %dd for org %s",
-                            result.rowcount,
+                            pruned,
                             days,
                             org_id,
                         )

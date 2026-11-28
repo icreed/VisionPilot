@@ -261,7 +261,6 @@ def union_stage1_request(triggers: list[TriggerBundleEntry]) -> Stage1Request | 
                 classes.append(label)
 
     return Stage1Request(
-        stage="STAGE_1_DETECT",
         capability=Capability.OBJECT_DETECTION,
         classes=classes,
         min_confidence=min(r.min_confidence for r in requests),
@@ -274,7 +273,6 @@ def union_stage2_request(triggers: list[TriggerBundleEntry]) -> Stage2Request | 
     if not requests:
         return None
     return Stage2Request(
-        stage="STAGE_2_SPECIALIST",
         capability=Capability.POSE_ESTIMATION,
         min_confidence=min(r.min_confidence for r in requests),
     )

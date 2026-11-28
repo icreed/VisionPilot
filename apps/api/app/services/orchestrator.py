@@ -27,12 +27,13 @@ from visionpilot_core.actions import (
 )
 from visionpilot_core.constants import CLIP_URL_TTL_SECONDS, SIGNED_URL_TTL_SECONDS
 from visionpilot_core.dedup import backoff_delay_seconds, build_idempotency_key
-from visionpilot_core.enums import DeliveryStatus, MediaKind, MediaStatus
+from visionpilot_core.enums import ActionType, DeliveryStatus, MediaKind, MediaStatus
 from visionpilot_core.presets import get_preset
 
 from ..config import get_settings
-from ..models import ActionDelivery, Event
-from . import audit
+from ..db import rowcount
+from ..models import ActionDelivery, Event, Trigger
+from . import audit, devices
 from .storage import Storage
 
 log = logging.getLogger(__name__)
@@ -50,7 +51,7 @@ class ActionOrchestrator:
             await session.execute(
                 sa.select(Event)
                 .where(Event.id == event_id)
-                .options(selectinload(Event.trigger).selectinload("actions"))
+                .options(selectinload(Event.trigger).selectinload(Trigger.actions))
             )
         ).scalar_one_or_none()
 
@@ -85,9 +86,17 @@ class ActionOrchestrator:
 
             # Anything hard to reverse waits for a human. This is the enforcement point for the
             # tier policy — not the UI, which can be bypassed.
-            needs_confirmation = requires_human_confirmation(action.tier)
+            action_needs_confirmation = requires_human_confirmation(action.tier)
 
             for target in targets:
+                needs_confirmation = action_needs_confirmation
+                if action.type is ActionType.RELAY and not needs_confirmation:
+                    # A single device can demand a human even for an otherwise PHYSICAL action,
+                    # so a strobe fires on its own and a door lock on the same handler does not.
+                    needs_confirmation = requires_human_confirmation(
+                        action.tier,
+                        await devices.device_requires_confirmation(session, event.org_id, target),
+                    )
                 rows.append(
                     {
                         "event_id": event_id,
@@ -184,7 +193,7 @@ class ActionOrchestrator:
             )
             .values(attempts=delivery.attempts + 1, next_attempt_at=None)
         )
-        if claimed.rowcount == 0:
+        if rowcount(claimed) == 0:
             return  # another worker took it
 
         attempts = delivery.attempts + 1
@@ -217,7 +226,9 @@ class ActionOrchestrator:
             return
 
         if result.ok:
-            delivery.status = DeliveryStatus.SENT
+            # DELIVERED only when the far end confirmed the effect (a device ack with a
+            # matching state). A message provider can only ever claim SENT.
+            delivery.status = DeliveryStatus.DELIVERED if result.delivered else DeliveryStatus.SENT
             delivery.sent_at = datetime.now(UTC)
             delivery.provider_message_id = result.provider_message_id
             delivery.error = None
@@ -310,7 +321,7 @@ class ActionOrchestrator:
             )
             .values(status=DeliveryStatus.ACKED, acked_at=datetime.now(UTC))
         )
-        return result.rowcount > 0
+        return rowcount(result) > 0
 
     # ------------------------------------------------------------------ context
 

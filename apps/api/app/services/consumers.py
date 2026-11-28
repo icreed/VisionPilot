@@ -49,6 +49,7 @@ from visionpilot_core.state import RedisPresetState
 from ..config import get_settings
 from ..db import session_scope
 from ..models import Event, EventMedia, Organization, Trigger
+from . import rules_engine
 
 log = logging.getLogger(__name__)
 
@@ -113,7 +114,8 @@ class EventConsumer(_Loop):
 
     name = "api-events"
 
-    def __init__(self, bus: Bus, orchestrator, realtime=None) -> None:  # noqa: ANN001
+    def __init__(self, bus: Bus, orchestrator, realtime=None, flags=None) -> None:  # noqa: ANN001
+        self.flags = flags
         self.stream = Streams.EVENTS
         self.group = ConsumerGroups.API_EVENTS
         super().__init__(bus)
@@ -207,6 +209,27 @@ class EventConsumer(_Loop):
                 log.debug("trigger %s matched outside its active window", trigger.id)
                 return
 
+            # 3b. Rules attached to the trigger (feature.rules_engine). Corroboration can raise the
+            # confidence, a rule that does not hold drops the event like an inactive schedule.
+            confidence = verdict.confidence
+            if self.flags is not None:
+                gate = await rules_engine.gate_event(
+                    session,
+                    self.flags,
+                    org_id=result.org_id,
+                    trigger_id=trigger.id,
+                    preset_id=trigger.preset_id,
+                    camera_name=trigger.source.name,
+                    zone_names=[z.name for z in trigger.zones],
+                    detections=[(d.label, d.confidence) for d in (result.detections or [])],
+                    tz=trigger.source.timezone,
+                    now=captured_at,
+                )
+                if not gate.allowed:
+                    log.debug("trigger %s dropped by its rules", trigger.id)
+                    return
+                confidence = min(1.0, confidence + gate.boost)
+
             # 4. Dedup.
             dedup_key = build_dedup_key(trigger.id, result.captured_at_ms)
             existing = (
@@ -250,7 +273,7 @@ class EventConsumer(_Loop):
                 trigger_id=trigger.id,
                 status=EventStatus.CONFIRMED if claimed else EventStatus.SUPPRESSED,
                 stage=result.deepest_stage,
-                confidence=verdict.confidence,
+                confidence=confidence,
                 summary=verdict.summary[:500],
                 captured_at=captured_at,
                 dedup_key=dedup_key,

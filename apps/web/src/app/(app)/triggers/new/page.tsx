@@ -38,11 +38,11 @@ export default function NewTriggerPage() {
           api.get<{ presets: PresetDescriptor[]; actions: ActionDescriptor[] }>(
             '/catalog',
           ),
-          api.get<CameraSource[]>('/sources'),
+          api.get<{ items: CameraSource[] }>('/sources'),
         ]);
         setPresets(catalog.presets);
         setActions(catalog.actions);
-        setSources(sourceList);
+        setSources(sourceList.items);
       } catch (exception) {
         setError(
           exception instanceof Error ? exception.message : 'Could not load the builder.',

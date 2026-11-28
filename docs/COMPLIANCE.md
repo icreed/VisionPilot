@@ -1,0 +1,54 @@
+# Compliance and certification
+
+**This document is not legal advice.** It is an engineering planning aid. Requirements vary by country, state and product details, and they change. Confirm each item with qualified counsel and an accredited test lab before launch.
+
+Target customers are home users and small businesses. Enterprise requirements come later.
+
+## Needed now vs later
+
+| Area | Applies to | Now or later | Notes |
+|---|---|---|---|
+| FCC Part 15 (US) | Any product with a radio or digital logic sold in the US | Now, before selling hardware | Unintentional radiator testing (Subpart B). Using a pre-certified ESP32 module may avoid new intentional radiator testing if the module's grant conditions are followed (antenna, no modification). The finished product still needs Subpart B testing and a supplier declaration of conformity. |
+| CE RED (EU) | Radio equipment (Wi-Fi, BLE) | Now, before selling in the EU | Radio Equipment Directive 2014/53/EU, including cybersecurity delegated acts (Articles 3.3 d, e, f), applicable to internet-connected radio equipment from August 2025. Needs technical file, DoC and, usually, test reports. |
+| RoHS | Hardware | Now | Restricted substances in components and solder. Obtain declarations from suppliers. |
+| WEEE | Hardware sold in the EU and some US states | Now for EU sales | Producer registration, take-back and the crossed-bin mark. |
+| Battery rules | Only if the device contains a battery | Avoided by design (mains-adapter or low-voltage supply) | If added later: UN 38.3 transport, EU Battery Regulation, and marking. |
+| UL / CE electrical safety for mains | Mains-switching hardware | **Avoided by design** | Our relay is dry contact and low voltage only. Mains loads use certified third-party plugs. We still need a safe low-voltage power supply (use a certified external adapter). |
+| ESP32 module pre-certification | Hardware | Now | Use a module with FCC, IC, CE and other grants. Keep the grant's antenna and configuration conditions. Record the module's grant IDs in the technical file. |
+| EU Cyber Resilience Act (CRA) | Products with digital elements sold in the EU | Prepare now, reporting duties from September 2026, main obligations from December 2027 | Secure by default, vulnerability handling, SBOM, security updates for the support period. Our signed OTA, SBOM and disclosure policy are designed with this in mind. |
+| ETSI EN 303 645 | Consumer IoT baseline | Now, as design baseline | No universal default passwords, vulnerability disclosure, signed updates, secure storage, minimal data. Often used as evidence for RED and other schemes. |
+| GDPR | Any processing of EU or UK residents' personal data, including video of people | Now | Lawful basis, privacy notice, data subject rights, DPA with customers, sub-processor list, breach notification within 72 hours, records of processing, DPIA for systematic monitoring. Export and deletion features exist for this. |
+| CCPA / CPRA | California residents' data | Now when thresholds are met, plan from the start | Notice at collection, rights to know, delete, correct and opt out of sale or sharing. We do not sell data. |
+| BIPA and biometrics | Illinois, Texas, Washington and similar | Now: do not do face recognition | Stance: no face recognition or biometric identifiers at launch. Person detection is not identification. Any future feature that creates biometric templates needs written consent flows, retention schedule and legal review first. |
+| Recording consent and CCTV signage | Customers who record video or audio | Now, in product and docs | Laws differ by country and state. Audio recording often needs consent of all parties. Many places require signage and limit pointing cameras at neighbours or private areas. The product warns, provides privacy masking, and defaults audio off. The customer is responsible for lawful use, and the terms say so. |
+| Phone or laptop used as a camera (`BROWSER_CAMERA`) | Anyone whose device camera or microphone feeds a source, and anyone in view | Now, before enabling `feature.browser_camera` | The person holding the device must know and agree that it streams and to what scope (who can view, how long it is kept). The app shows a persistent streaming banner with a Stop button for as long as the device publishes, and the browser shows its own camera indicator. Neither replaces consent. People in view are covered by the recording consent and signage row above. The audio track is not used. Recommend that customers get written consent from household members or staff who carry or are filmed by the device, and stop streaming on request. Counsel should confirm wording for each market. |
+| ePrivacy, TCPA, 10DLC | SMS and voice messages | Now for SMS and voice | US A2P 10DLC brand and campaign registration, TCPA consent and opt-out handling (STOP), quiet hours. EU ePrivacy rules for electronic communications. Alerts to the account holder who asked for them are transactional, but keep consent records. |
+| PCI DSS | Card payments | Now, scope minimized | All card data handled by a payment processor with hosted checkout. We never see card numbers, so we aim for SAQ A. |
+| Data processing agreements | Business customers | Now | Offer a standard DPA, a sub-processor list (cloud, email, SMS, payment, model providers) and standard contractual clauses for transfers. |
+| Retention | All footage and logs | Now | Defaults are short and configurable per org and camera. The reaper enforces them. Legal-hold support exists for admins. Do not keep data longer than the stated period. |
+| SOC 2 | Business and enterprise buyers | Later | Start collecting controls evidence early (access reviews, change management, logging). Audit when customers demand it. |
+| ISO 27001 | Enterprise, international buyers | Later | After SOC 2 or alongside, if the market needs it. |
+| HIPAA, GLBA and similar | Special sectors | Not targeted | Do not market for those uses until reviewed. |
+| Alarm-monitoring licensing | Dispatching emergency services | Later, with the alarm integration | Rules differ by jurisdiction. Use a licensed monitoring partner and keep the platform as the sender of verified alerts. |
+
+## Product behaviours that support compliance
+
+- Per-org retention and deletion, tenant export, audit log of access.
+- Privacy masking before storage and before model calls.
+- Audio off by default.
+- Browser camera sources show a persistent streaming indicator with a Stop button, require a secure context and a fresh single-use publish token for each session, and can be stopped from the cameras page.
+- Admin access to footage only with logged impersonation.
+- Model provider terms checked so customer data is not used for training.
+- Vulnerability disclosure page and security contact.
+- SBOM generated in CI for the platform and firmware.
+
+## Before first hardware sale checklist
+
+1. Select a pre-certified ESP32 module and keep its grant documents.
+2. Complete FCC Subpart B and CE RED testing for the finished product with an accredited lab.
+3. RoHS declarations, WEEE registration, labelling and safety markings.
+4. Low-voltage rating and installation warnings on the label and in the manual.
+5. EN 303 645 gap review and a CRA readiness plan.
+6. Terms, privacy notice, DPA, retention defaults and consent text reviewed by counsel.
+7. Consent text for the person holding a phone used as a browser camera, and the in-app indicator wording, reviewed by counsel.
+8. SMS and voice registration finished before enabling those channels in production.

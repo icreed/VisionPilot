@@ -28,12 +28,12 @@ from visionpilot_core.contracts import (
     ZoneRef,
 )
 from visionpilot_core.crypto import SecretDecryptionError, decrypt_secret
-from visionpilot_core.enums import Capability, SourceStatus
+from visionpilot_core.enums import Capability, SourceKind, SourceStatus
 from visionpilot_core.presets import UnknownPresetError, require_preset
 
 from ..config import get_settings
 from ..db import session_scope
-from ..models import CameraSource, ModelBinding
+from ..models import CameraSource, ModelBinding, Trigger
 
 log = logging.getLogger(__name__)
 
@@ -55,14 +55,20 @@ class TriggerCache:
                     sa.select(CameraSource)
                     .where(CameraSource.id == source_id)
                     .options(
-                        selectinload(CameraSource.triggers).selectinload("zones"),
+                        selectinload(CameraSource.triggers).selectinload(Trigger.zones),
                     )
                 )
             ).scalar_one_or_none()
 
-            if source is None or source.status is SourceStatus.DISABLED:
+            # A CONNECTOR source is pulled from the customer LAN by the connector, never by
+            # cloud ingest, so it gets no bundle (and its LAN URL is never decrypted here).
+            if (
+                source is None
+                or source.status is SourceStatus.DISABLED
+                or source.kind is SourceKind.CONNECTOR
+            ):
                 await self.bus.client.delete(RedisKeys.trigger_bundle(source_id))
-                await self.bus.client.srem(RedisKeys.ACTIVE_SOURCES, source_id)
+                await self.bus.client.srem(RedisKeys.ACTIVE_SOURCES, source_id)  # type: ignore[misc]  # redis stubs type sets as sync|async
                 return
 
             try:
@@ -139,6 +145,7 @@ class TriggerCache:
                 source_id=source.id,
                 org_id=source.org_id,
                 stream_url=stream_url,
+                kind=source.kind.value,
                 sample_fps=source.sample_fps,
                 burst_fps=source.burst_fps,
                 timezone=source.timezone,
@@ -150,11 +157,11 @@ class TriggerCache:
             RedisKeys.trigger_bundle(source.id),
             bundle.model_dump_json(by_alias=True, exclude_none=True),
         )
-        await self.bus.client.sadd(RedisKeys.ACTIVE_SOURCES, source.id)
+        await self.bus.client.sadd(RedisKeys.ACTIVE_SOURCES, source.id)  # type: ignore[misc]
 
     async def remove_source(self, source_id: str) -> None:
         await self.bus.client.delete(RedisKeys.trigger_bundle(source_id))
-        await self.bus.client.srem(RedisKeys.ACTIVE_SOURCES, source_id)
+        await self.bus.client.srem(RedisKeys.ACTIVE_SOURCES, source_id)  # type: ignore[misc]
 
     async def republish_all(self) -> None:
         """Full reconcile.
@@ -169,7 +176,8 @@ class TriggerCache:
                 (
                     await session.execute(
                         sa.select(CameraSource.id).where(
-                            CameraSource.status != SourceStatus.DISABLED
+                            CameraSource.status != SourceStatus.DISABLED,
+                            CameraSource.kind != SourceKind.CONNECTOR,
                         )
                     )
                 )

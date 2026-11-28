@@ -1,0 +1,122 @@
+# Scalability
+
+Target: 500k registered users, 300k active users. "Active" here means at least one login or device or camera interaction in 30 days. The numbers below are planning estimates built on stated assumptions. Replace them with measurements from the load tests.
+
+## Assumptions
+
+| Quantity | Value | Note |
+|---|---|---|
+| Registered users | 500,000 | |
+| Active users (30 days) | 300,000 | |
+| Peak concurrent web sessions | 10% of active = 30,000 | evening peak |
+| Cameras per active user | 2 | 600,000 cameras |
+| Own or third-party devices per active user | 0.5 | 150,000 devices |
+| Uploaded motion-gated frames per camera per day | 180 | about 30 minutes of motion at 1 frame per 10 s |
+| Share of frames reaching the VLM | 1% | the rest stop at the cheap cascade stages |
+| Events per camera per day | 2 | |
+| Device heartbeat | every 60 s | |
+| Audit rows per active user per day | 10 | |
+| Peak to average ratio | 5 | |
+
+## Capacity math
+
+- **Frame ingest.** 600k cameras x 180 = 108M frames/day, 1,250/s average, about 6,250/s at peak. At 100 KB per frame that is about 625 MB/s peak into object storage. Ingest workers are stateless and scale horizontally. Edge inference and privacy masking on the connector reduce this by cutting uploaded frames before they leave the site.
+- **VLM calls.** 1% of 108M = 1.08M/day, about 12.5/s average, 62/s at peak. This is the main cost driver and is bounded per tenant by quotas.
+- **Events.** 600k x 2 = 1.2M/day, 36M/month. At about 1 KB per row, 1.2 GB/day, 430 GB/year before indexes. Partitioning (below) keeps hot data small.
+- **Audit log.** 3M rows/day, about 1.1B/year. Must be partitioned and archived.
+- **Device state.** 150k devices at one heartbeat per minute = 2,500 messages/s. State rows are updated in place (one row per device), and history goes to a partitioned table only on change.
+- **MQTT connections.** 150k persistent connections plus connectors. One tuned Mosquitto instance is single-threaded and is realistically good for tens of thousands of connections, so the 150k target needs the EMQX path below.
+- **Web and Socket.IO.** 30k concurrent connections. Each API or Socket.IO node handles about 5k to 10k, so 6 to 8 nodes with headroom, behind a load balancer with sticky sessions or a Redis adapter.
+- **Object storage.** 1.2M events x 3 frames x 100 KB = 360 GB/day promoted. With 14 day default retention that is about 5 TB steady state. Video clips are extra and plan limited.
+- **Notifications.** If 1.2M events/day trigger on average 1.5 messages, 1.8M/day, 21/s average. SMS and voice are cost-gated. Voice caps use one counter row per org and window, claimed with a conditional UPDATE, so cost is one indexed write per call and old hourly rows are pruned on the way.
+- **Ingest egress.** The egress proxy runs once per ingest process and serves HTTP_MJPEG and HLS sources only (512 concurrent connections, 60 s idle timeout). It relays bytes without parsing them, so it adds no decode cost, but it does add one hop for those sources.
+
+## Pagination
+
+Offset pagination is banned for lists that can grow. All list endpoints use keyset (cursor) pagination:
+
+- Sort key is a stable, indexed tuple, for example `(created_at DESC, id DESC)`.
+- Query: `WHERE (created_at, id) < (:c, :i) ORDER BY created_at DESC, id DESC LIMIT :n+1`.
+- The response returns `items`, `next_cursor` (opaque, base64 of the last tuple plus a filter hash) and no total count by default. Counts, where needed, come from cached estimates.
+- Default page size 50, maximum 200.
+- Applies to events, audit log, devices, cameras, notifications, admin user lists, API keys, webhook deliveries, and search results.
+- A shared helper in the API owns encoding, validation and the query clause so no router reinvents it.
+
+## Indexes
+
+- Composite indexes starting with `org_id` for every tenant table, matching the keyset sort, for example `(org_id, created_at DESC, id DESC)` on events.
+- Partial indexes for hot states (devices online, actions pending).
+- Unique indexes for idempotency keys (`command_id`, API key prefix).
+- Review with `EXPLAIN` in the Postgres CI run. A slow-query log threshold of 200 ms feeds a weekly review.
+
+## Database topology
+
+- PostgreSQL primary with synchronous or near-synchronous standby for failover.
+- **Read replicas** serve list and search endpoints, dashboards and admin views. Writes and read-your-own-write paths use the primary. Replica lag is exported as a metric and routes fall back to the primary above a threshold.
+- **Connection pooling** with PgBouncer in transaction mode, sized so the total connections stay under the server limit.
+- **Partitioning**, by time (monthly range) on `events`, `audit_log`, `device_state_history`, `usage_meter` and `webhook_deliveries`. Old partitions detach and archive to object storage as Parquet or compressed dumps. Retention is a partition drop, which avoids slow bulk deletes.
+- Hash partitioning by `org_id` is a later option if a single partition becomes too hot.
+- Vector search starts with pgvector on a replica. Move to a dedicated vector store if the index no longer fits memory.
+
+## Redis and caching
+
+- Known planning risks, unmeasured: relay dispatch holds a database session during a third-party HTTP call (up to 5 seconds), which can exhaust the pool under bursts, and the presence sweep (500 devices per 30 seconds) is too slow for a mass outage at 150k devices. Run a load test before raising the device target.
+- Redis for rate-limit buckets, Socket.IO adapter, session tickets, trigger cache, feature-flag cache and job queues.
+- Feature flags are cached per process for 30 seconds with Redis pub/sub invalidation.
+- Cache keys include org id. Every cache entry has a TTL.
+- Redis is deployed with replicas and Sentinel or a managed cluster. The system must degrade safely if Redis is down: rate limits fail closed on auth routes and open on reads, with an alert.
+
+## Queue workers
+
+- Heavy and slow work runs off the request path: VLM calls, notifications, webhook delivery, exports, deletions, embeddings, OTA rollout, evaluation runs.
+- Separate queues and worker pools per class so a SMS provider outage cannot starve VLM work.
+- At-least-once delivery with idempotency keys. Dead-letter queue and admin view.
+- Autoscale on queue depth and age.
+
+## Realtime and MQTT sizing
+
+- **Socket.IO:** stateless nodes, Redis adapter, room per org. Send small notifications and let clients fetch details by API.
+- **Mosquitto first.** It is free, small and fine for the first thousands of devices. It is single-threaded and has no native clustering, so it caps out before the target.
+- **Migration to EMQX** when connections pass roughly 20k to 30k or when HA is required. EMQX open source supports clustering to millions of connections, ACL by database or HTTP, and the same MQTT protocol, so device firmware does not change. Migration steps: run EMQX in parallel on a new hostname, point new devices at it, move auth and ACL logic to its HTTP or database authenticator, shift existing devices through a config update over the old broker, then retire Mosquitto.
+- **Broker credential sync scales out on the API side.** Any number of API replicas can run the sync: a Redis lease (`vp:lease:broker-sync`) serialises passes, a change counter wakes the holder, and every pass is idempotent. Mosquitto itself is still one node, so the broker, not the sync, is what caps at tens of thousands of connections. The sync directory must be a volume all participating replicas can write.
+- Topic design is already per device, which shards cleanly. Shared subscriptions let several backend consumers split the state topics.
+- A backend bridge service consumes `state`, `ack` and `hb` and writes batched updates to Postgres. It never writes row by row at 2,500/s.
+
+## Object storage lifecycle
+
+- Prefix per org. `_candidates/` has a 1 day lifecycle rule. Promoted event media gets `expires_at` from the retention setting and a bucket rule as a backstop.
+- Tiering: hot for 7 days, infrequent access for the rest of retention, delete at expiry.
+- Thumbnails are generated at write time so lists never load full frames.
+- Signed URLs through a CDN for playback.
+
+## Per-tenant quotas
+
+Quotas protect the platform and the margin. Limits on cameras, frame rate, VLM calls per day, SMS and voice per month, storage, API requests per minute and webhook deliveries. A noisy tenant is throttled, not allowed to degrade others. Fair-share scheduling on worker queues uses a per-org concurrency cap.
+
+## Load test plan
+
+Tooling: k6 for HTTP and WebSocket, a custom MQTT load generator (or `emqtt-bench`) for devices, a frame replay tool for ingest. Run against a production-like staging environment with Postgres, never SQLite.
+
+| Scenario | Target |
+|---|---|
+| Login and list events with cursor paging | 30k concurrent sessions, p95 under 300 ms |
+| Ingest frames | 6,250 frames/s sustained for 30 min, no loss |
+| MQTT heartbeats | 150k connections, 2,500 msg/s, p99 broker latency under 200 ms |
+| Command round trip (command, ack, state) | p95 under 2 s |
+| Event burst (storm at one site, and a regional outage recovery) | queues drain within 10 min |
+| Webhook delivery | 100/s with receiver failures, retries behave |
+| Soak | 24 hours, memory and connection counts flat |
+| Failover | kill primary DB, Redis, one API node and one broker node, verify recovery |
+
+Each run records the result, bottleneck and the capacity numbers that replace the assumptions above. Pass criteria are set before the run.
+
+## Rollout path
+
+1. Single region, one primary, one replica, Mosquitto, up to 20k users.
+2. Add replicas, partitions, worker autoscaling and EMQX cluster as measured load approaches the limits above.
+3. Multi-region and enterprise isolation later.
+
+## Implementation notes (FEAT-004)
+
+- `app/pagination.py` signs cursors with HMAC (keyed from `JWT_SECRET`) and binds a filter hash. Admin lists return `{items, nextCursor}`.
+- **Breaking API change:** `GET /api/sources`, `/api/triggers` and `/api/deliveries` now return `{items, nextCursor}` like every other list. They used to return a bare array with the cursor in the `X-Next-Cursor` header. The header is gone and no longer exposed through CORS. Clients must read `items` and pass `nextCursor` back as `cursor`. Pages default to 50 rows and cap at 200. The bundled web app was updated. `GET /api/deliveries/awaiting-confirmation` is still a bare array (a bounded queue).

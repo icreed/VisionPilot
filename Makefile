@@ -13,11 +13,17 @@ CORE      := packages/core
 API       := apps/api
 INGEST    := apps/ingest
 INFERENCE := apps/inference
+CONNECTOR := apps/connector
 WEB       := apps/web
+FIRMWARE  := apps/firmware
+FW_BUILD  := $(FIRMWARE)/build
+FW_SRCS   := $(wildcard $(FIRMWARE)/src/protocol/*.cpp) $(FIRMWARE)/src/safety/safety.cpp \
+             $(FIRMWARE)/src/net/topics.cpp $(FIRMWARE)/src/provisioning/provisioning.cpp \
+             $(FIRMWARE)/src/ota/ota_policy.cpp $(FIRMWARE)/src/ble/ble_layout.cpp
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-web install-models infra infra-down db-upgrade db-downgrade \
-        db-revision seed dev-api dev-web dev-ingest dev-inference test test-py test-web \
+        db-revision seed mosquitto-config dev-api dev-web dev-ingest dev-inference test test-py test-web firmware-test firmware-vectors \
         lint fmt typecheck verify clean
 
 help: ## Show this help
@@ -31,7 +37,7 @@ $(VENV):
 
 install: $(VENV) ## Install Python packages (editable) without the heavy ML extras
 	$(PIP) install -q --upgrade pip
-	$(PIP) install -q -e $(CORE) -e $(API) -e $(INGEST) -e $(INFERENCE)
+	$(PIP) install -q -e $(CORE) -e $(API) -e $(INGEST) -e $(INFERENCE) -e $(CONNECTOR)
 	$(PIP) install -q "ruff>=0.8" "mypy>=1.13" "pytest>=8.3" "pytest-asyncio>=0.24" \
 	                  "aiosqlite>=0.20" "httpx>=0.27"
 	@echo "Python packages installed. Run 'make install-models' for torch + ultralytics."
@@ -49,6 +55,10 @@ infra: ## Start Postgres, Redis, MinIO and the synthetic RTSP camera
 
 infra-down: ## Stop infrastructure
 	docker compose down
+
+mosquitto-config: ## Write the broker password and ACL files from the device registry
+	cd $(API) && ../../$(PY) -m app.services.mosquitto_export --out ../../infra/mosquitto/generated
+	@echo "Reload the broker: docker compose kill -s HUP mosquitto"
 
 # ---------------------------------------------------------------- database
 
@@ -83,23 +93,32 @@ dev-inference: ## Run the inference worker (needs the models extra)
 test: test-py ## Run all tests
 
 test-py: ## Run the Python suites
-	$(PY) -m pytest $(CORE) $(API) $(INGEST) $(INFERENCE) -q
+	$(PY) -m pytest $(CORE) $(API) $(INGEST) $(INFERENCE) $(CONNECTOR) -q
+
+firmware-test: ## Host C++ tests for the firmware logic, plus the Python cross-check
+	@mkdir -p $(FW_BUILD)
+	g++ -std=c++17 -Wall -Wextra -Werror -o $(FW_BUILD)/host_tests $(FIRMWARE)/test/test_main.cpp $(FW_SRCS)
+	$(FW_BUILD)/host_tests $(FIRMWARE)/test/vectors.json $(FIRMWARE)/test/ble_layout.json
+	$(PY) -m pytest $(FIRMWARE)/tests -q
+
+firmware-vectors: ## Regenerate the firmware cross-check vectors from packages/core
+	$(PY) $(FIRMWARE)/tools/gen_vectors.py
 
 test-web: ## Typecheck and build the frontend
 	pnpm --filter @visionpilot/web typecheck
 	pnpm --filter @visionpilot/web build
 
-lint: ## Lint Python
-	$(VENV)/bin/ruff check $(CORE) $(API) $(INGEST) $(INFERENCE)
+lint: ## Lint Python (including the firmware tools and tests)
+	$(VENV)/bin/ruff check $(CORE) $(API) $(INGEST) $(INFERENCE) $(CONNECTOR) $(FIRMWARE)
 
 fmt: ## Format Python
-	$(VENV)/bin/ruff format $(CORE) $(API) $(INGEST) $(INFERENCE)
-	$(VENV)/bin/ruff check --fix $(CORE) $(API) $(INGEST) $(INFERENCE)
+	$(VENV)/bin/ruff format $(CORE) $(API) $(INGEST) $(INFERENCE) $(CONNECTOR)
+	$(VENV)/bin/ruff check --fix $(CORE) $(API) $(INGEST) $(INFERENCE) $(CONNECTOR)
 
 typecheck: ## Type-check Python
 	$(VENV)/bin/mypy $(CORE)/visionpilot_core $(API)/app
 
-verify: lint test-py test-web ## Everything CI should run
+verify: lint typecheck test-py test-web ## Everything CI should run
 	@echo "all checks passed"
 
 clean: ## Remove caches and build output

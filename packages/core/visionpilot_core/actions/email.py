@@ -6,6 +6,7 @@ visible here instead of buried in a client library.
 
 from __future__ import annotations
 
+import builtins
 import html
 import logging
 import os
@@ -47,7 +48,7 @@ class EmailActionHandler(ActionHandler):
         "to the clip."
     )
     tier: ClassVar[ActionTier] = ActionTier.NOTIFY
-    config_model: ClassVar[type[BaseModel]] = EmailConfig
+    config_model: ClassVar[builtins.type[BaseModel]] = EmailConfig
     supports_thumbnail: ClassVar[bool] = True
     supports_clip: ClassVar[bool] = True
 

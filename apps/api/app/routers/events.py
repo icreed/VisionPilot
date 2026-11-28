@@ -22,6 +22,7 @@ from ..models import (
     Trigger,
     User,
 )
+from ..pagination import paginate
 from ..routers.sources import _source_out
 from ..routers.triggers import _trigger_out
 from ..schemas import (
@@ -66,7 +67,7 @@ async def list_events(
     status_filter: Annotated[EventStatus | None, Query(alias="status")] = None,
     since: Annotated[datetime | None, Query()] = None,
     min_confidence: Annotated[float | None, Query(alias="minConfidence", ge=0, le=1)] = None,
-    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    limit: Annotated[int, Query(ge=1)] = 25,
     cursor: Annotated[str | None, Query()] = None,
 ) -> EventPageOut:
     """Cursor-paginated feed.
@@ -82,7 +83,6 @@ async def list_events(
             selectinload(Event.trigger),
             selectinload(Event.media),
         )
-        .order_by(Event.detected_at.desc(), Event.id.desc())
     )
 
     if source_id:
@@ -96,24 +96,26 @@ async def list_events(
     if min_confidence is not None:
         query = query.where(Event.confidence >= min_confidence)
 
-    if cursor:
-        anchor = (
-            await session.execute(
-                sa.select(Event.detected_at, Event.id).where(
-                    Event.id == cursor, Event.org_id == user.org_id
-                )
-            )
-        ).one_or_none()
-        if anchor is not None:
-            # Keyset predicate on (detected_at, id) — id breaks ties so two events in the same
-            # millisecond cannot make the cursor loop or skip.
-            query = query.where(
-                sa.tuple_(Event.detected_at, Event.id) < sa.tuple_(anchor[0], anchor[1])
-            )
-
-    events = list((await session.execute(query.limit(limit + 1))).scalars().all())
-    has_more = len(events) > limit
-    page = events[:limit] if has_more else events
+    # Keyset on (detected_at, id): id breaks ties so two events in the same millisecond cannot
+    # make the cursor loop or skip.
+    rows, next_cursor = await paginate(
+        session,
+        query,
+        sort_col=Event.detected_at,
+        id_col=Event.id,
+        limit=limit,
+        cursor=cursor,
+        key_of=lambda r: (r[0].detected_at, r[0].id),
+        filters={
+            "org": user.org_id,
+            "s": source_id,
+            "t": trigger_id,
+            "st": status_filter.value if status_filter else None,
+            "since": since.isoformat() if since else None,
+            "c": min_confidence,
+        },
+    )
+    page = [row[0] for row in rows]
 
     storage = getattr(request.app.state, "storage", None)
     items: list[EventListItemOut] = []
@@ -188,7 +190,7 @@ async def list_events(
 
     return EventPageOut(
         items=items,
-        next_cursor=page[-1].id if has_more and page else None,
+        next_cursor=next_cursor,
     )
 
 

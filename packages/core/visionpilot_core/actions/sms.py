@@ -7,6 +7,7 @@ and avoiding the SDK keeps its dependency tree out of the API image.
 from __future__ import annotations
 
 import base64
+import builtins
 import logging
 import os
 from typing import Annotated, Any, ClassVar
@@ -62,7 +63,7 @@ class SmsActionHandler(ActionHandler):
         "Texts one or more phone numbers with a short summary and a link to the event."
     )
     tier: ClassVar[ActionTier] = ActionTier.NOTIFY
-    config_model: ClassVar[type[BaseModel]] = SmsConfig
+    config_model: ClassVar[builtins.type[BaseModel]] = SmsConfig
     supports_thumbnail: ClassVar[bool] = True  # via MMS, when attach_snapshot is on
     supports_clip: ClassVar[bool] = False  # link only — never attach video to a text
 

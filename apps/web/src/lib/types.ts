@@ -31,7 +31,13 @@ export interface CameraSource {
   id: string;
   name: string;
   location: string | null;
-  kind: 'RTSP_DIRECT' | 'CONNECTOR' | 'EDGE_AGENT';
+  kind:
+    | 'RTSP_DIRECT'
+    | 'CONNECTOR'
+    | 'EDGE_AGENT'
+    | 'BROWSER_CAMERA'
+    | 'HTTP_MJPEG'
+    | 'HLS';
   status: SourceStatus;
   /** Credentials stripped. The real URL never leaves the API. */
   redactedUrl: string;
@@ -44,6 +50,23 @@ export interface CameraSource {
   lastErrorText: string | null;
   zones?: Zone[];
   triggerCount?: number;
+  /** Online with a frame in the last 30 seconds. */
+  streaming?: boolean;
+}
+
+export interface PublishToken {
+  token: string;
+  expiresAt: string;
+  whipUrl: string;
+}
+
+export interface DiscoveredCamera {
+  address: string;
+  xaddrs: string[];
+  urn: string | null;
+  name: string | null;
+  hardware: string | null;
+  location: string | null;
 }
 
 export type ActionTypeId =
@@ -132,6 +155,8 @@ export interface JsonSchema {
   maxItems?: number;
   format?: string;
   pattern?: string;
+  /** Pydantic emits `anyOf: [X, {type: 'null'}]` for optional fields. */
+  anyOf?: JsonSchema[];
 }
 
 export type EventStatus = 'CANDIDATE' | 'CONFIRMED' | 'SUPPRESSED' | 'DISMISSED';
@@ -249,4 +274,264 @@ export interface LiveEvent {
   triggerId: string;
   triggerName: string;
   presetId: string;
+}
+
+// ---------------- Admin console ----------------
+
+export interface Page<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export type FlagKind = 'feature' | 'ui_component' | 'kill_switch' | 'experiment';
+
+export interface AdminFlag {
+  key: string;
+  kind: FlagKind;
+  description: string;
+  enabled: boolean;
+  critical: boolean;
+  rolloutPercent: number;
+  overrideCount: number;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+
+export interface FlagRule {
+  id: string;
+  scope: 'user' | 'org' | 'plan';
+  scopeRef: string;
+  enabled: boolean;
+  rolloutPercent: number;
+  reason: string | null;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+
+export interface FlagHistoryEntry {
+  id: string;
+  createdAt: string;
+  action: string;
+  actorId: string | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface AdminFlagDetail extends AdminFlag {
+  rules: FlagRule[];
+  history: FlagHistoryEntry[];
+}
+
+export interface AdminUser {
+  id: string;
+  orgId: string;
+  email: string;
+  name: string | null;
+  role: UserRole;
+  platformRole: PlatformRole;
+  isActive: boolean;
+  isSuspended: boolean;
+  suspendedReason: string | null;
+  lastLoginAt: string | null;
+  createdAt: string;
+}
+
+export interface ActivityEntry {
+  id: string;
+  createdAt: string;
+  feature: string;
+  action: string;
+  actorId: string | null;
+  orgId: string | null;
+  targetType: string;
+  targetId: string | null;
+  ip: string | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface FeatureUsage {
+  feature: string;
+  count: number;
+}
+
+// ---------------- devices ----------------
+
+export type DeviceKind = 'RELAY' | 'SHELLY' | 'TASMOTA' | 'HOME_ASSISTANT' | 'WEBHOOK';
+export type DeviceStatus = 'UNPROVISIONED' | 'ONLINE' | 'OFFLINE' | 'ERROR' | 'REVOKED';
+export type CommandStatus = 'PENDING' | 'SENT' | 'ACKED' | 'FAILED' | 'EXPIRED';
+
+export interface Page<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export interface Device {
+  id: string;
+  name: string;
+  kind: DeviceKind;
+  status: DeviceStatus;
+  trustTier: 'own' | 'third_party';
+  address: string;
+  failSafeState: boolean;
+  failSafeConfigured: boolean;
+  maxOnSeconds: number;
+  requiresConfirmation: boolean;
+  firmwareVersion: string | null;
+  connectorId: string | null;
+  hasCredentials: boolean;
+  lastSeenAt: string | null;
+  lastStateOn: boolean | null;
+  lastPowerW: number | null;
+  lastStateAt: string | null;
+  createdAt: string;
+  notice: string;
+}
+
+export interface DeviceCommand {
+  id: string;
+  commandId: string;
+  deviceId: string;
+  desiredState: boolean;
+  durationS: number | null;
+  status: CommandStatus;
+  attempts: number;
+  expiresAt: string;
+  eventId: string | null;
+  ackedAt: string | null;
+  error: string | null;
+  createdAt: string;
+}
+
+export interface DeviceStateEntry {
+  id: string;
+  reportedState: boolean | null;
+  online: boolean;
+  powerW: number | null;
+  at: string;
+}
+
+export interface DeviceTestResult {
+  ok: boolean;
+  error: string | null;
+  command: DeviceCommand | null;
+}
+
+export interface DeviceProvision {
+  token: string;
+  expiresAt: string;
+}
+
+export interface DeviceCredentials {
+  deviceId: string;
+  orgId: string;
+  mqttUsername: string;
+  mqttPassword: string;
+  signingKey: string;
+  brokerUrl: string;
+  commandTopic: string;
+  publishTopics: string[];
+}
+
+// ---------------- Notifications (push, voice) ----------------
+
+export interface PushSubscriptionRecord {
+  id: string;
+  userId: string;
+  service: string;
+  userAgent: string | null;
+  createdAt: string;
+  lastSuccessAt: string | null;
+}
+
+export interface VoiceConsent {
+  id: string;
+  phone: string;
+  holderName: string;
+  evidence: string;
+  grantedAt: string;
+  grantedById: string | null;
+  revokedAt: string | null;
+}
+
+// ---------------- On-site connectors ----------------
+
+export type ConnectorStatus = 'PENDING' | 'ACTIVE' | 'REVOKED';
+
+export interface Connector {
+  id: string;
+  name: string;
+  status: ConnectorStatus;
+  /** Derived from the last heartbeat, not stored. */
+  online: boolean;
+  version: string | null;
+  /** Device state reports waiting on the site box. Commands are never queued. */
+  queueDepth: number;
+  capabilities: string[];
+  lastHeartbeatAt: string | null;
+  claimedAt: string | null;
+  createdAt: string;
+}
+
+export interface ConnectorCreated {
+  connector: Connector;
+  /** Shown once. Exchange it on the site box with `visionpilot-connector claim`. */
+  token: string;
+  expiresAt: string;
+}
+
+// ---------------- Rules engine ----------------
+
+export type ArmingMode = 'HOME' | 'AWAY' | 'NIGHT';
+export const ARMING_MODES: ArmingMode[] = ['HOME', 'AWAY', 'NIGHT'];
+
+export interface ArmingState {
+  mode: ArmingMode;
+  changedAt: string;
+  changedBySource: 'APP' | 'SCHEDULE' | 'DEVICE';
+  changedById: string | null;
+}
+
+export interface RuleSchedule {
+  tz?: string | null;
+  /** ISO weekdays, 1 = Monday .. 7 = Sunday. Empty or missing = every day. */
+  days?: number[] | null;
+  ranges?: { from: string; to: string }[] | null;
+}
+
+export interface Rule {
+  id: string;
+  name: string;
+  expression: string;
+  enabled: boolean;
+  triggerId: string | null;
+  actionTriggerId: string | null;
+  modes: ArmingMode[];
+  schedule: RuleSchedule | null;
+  confidenceBoost: number;
+  cooldownSeconds: number;
+  lastFiredAt: string | null;
+  createdAt: string;
+}
+
+export interface RuleValidation {
+  valid: boolean;
+  error: string | null;
+  windowSeconds: number;
+}
+
+export interface Sensor {
+  id: string;
+  deviceId: string;
+  name: string;
+  kind: 'CONTACT' | 'MOTION' | 'SMOKE';
+  active: boolean;
+  lastChangedAt: string | null;
+  lastActiveAt: string | null;
+  lastSeenAt: string | null;
+  armingModeOnActive: ArmingMode | null;
+}
+
+export interface SensorHistoryItem {
+  id: string;
+  active: boolean;
+  at: string;
 }

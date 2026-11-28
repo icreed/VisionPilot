@@ -21,6 +21,7 @@ import pytest
 MODULES = [
     "visionpilot_ingest.config",
     "visionpilot_ingest.storage",
+    "visionpilot_ingest.inputs",
     "visionpilot_ingest.motion",
     "visionpilot_ingest.ring_buffer",
     "visionpilot_ingest.source_worker",
@@ -179,3 +180,75 @@ class TestRingBuffer:
 
         ring.prepare()
         assert ring.list_segments() == []
+
+
+class TestInputArgs:
+    """Argument building only. ffmpeg itself is not run here."""
+
+    @staticmethod
+    def _args(kind: str, url: str) -> list[str]:
+        from visionpilot_ingest.inputs import input_args
+
+        return input_args(kind, url, rtsp_transport="tcp", egress_proxy="http://127.0.0.1:9")
+
+    @pytest.mark.parametrize("kind", ["RTSP_DIRECT", "CONNECTOR", "EDGE_AGENT", "BROWSER_CAMERA"])
+    def test_rtsp_kinds_keep_transport_and_timeout(self, kind: str) -> None:
+        args = self._args(kind, "rtsp://h/s")
+        assert args[:2] == ["-rtsp_transport", "tcp"]
+        assert "-stimeout" in args
+        assert args[-2:] == ["-i", "rtsp://h/s"]
+
+    def test_mjpeg_uses_whitelist_and_demuxer(self) -> None:
+        args = self._args("HTTP_MJPEG", "http://cam.example.com/video")
+        assert args[args.index("-protocol_whitelist") + 1] == "http,https,tcp,tls,crypto"
+        assert args[args.index("-f") + 1] == "mpjpeg"
+        assert args[-2:] == ["-i", "http://cam.example.com/video"]
+
+    def test_hls_whitelist_excludes_local_protocols(self) -> None:
+        args = self._args("HLS", "https://cam.example.com/live.m3u8")
+        allowed = args[args.index("-protocol_whitelist") + 1].split(",")
+        assert "file" not in allowed
+        assert "concat" not in allowed
+        assert args[args.index("-f") + 1] == "hls"
+        assert args.index("-protocol_whitelist") < args.index("-i")
+
+    def test_unknown_kind_is_rejected(self) -> None:
+        with pytest.raises(ValueError):
+            self._args("NOPE", "x")
+
+    def test_old_bundle_without_kind_defaults_to_rtsp(self) -> None:
+        from visionpilot_core import TriggerBundle
+
+        bundle = TriggerBundle.model_validate(
+            {
+                "source_id": "s",
+                "org_id": "o",
+                "stream_url": "rtsp://h/s",
+                "sample_fps": 1,
+                "burst_fps": 2,
+                "revision": 1,
+            }
+        )
+        assert bundle.kind == "RTSP_DIRECT"
+
+
+class TestHttpInputsRequireProxy:
+    def test_http_kinds_fail_closed_without_the_egress_proxy(self) -> None:
+        from visionpilot_ingest.inputs import input_args
+
+        for kind in ("HTTP_MJPEG", "HLS"):
+            with pytest.raises(ValueError):
+                input_args(kind, "http://cam.example.com/x", rtsp_transport="tcp")
+
+    @pytest.mark.parametrize("kind", ["HTTP_MJPEG", "HLS"])
+    def test_proxy_option_precedes_input(self, kind: str) -> None:
+        from visionpilot_ingest.inputs import input_args
+
+        args = input_args(
+            kind,
+            "http://cam.example.com/x",
+            rtsp_transport="tcp",
+            egress_proxy="http://127.0.0.1:9",
+        )
+        assert args[args.index("-http_proxy") + 1] == "http://127.0.0.1:9"
+        assert args.index("-http_proxy") < args.index("-i")

@@ -42,13 +42,13 @@ export default function TriggerDetailPage() {
         api.get<{ presets: PresetDescriptor[]; actions: ActionDescriptor[] }>(
           '/catalog',
         ),
-        api.get<CameraSource[]>('/sources'),
+        api.get<{ items: CameraSource[] }>('/sources'),
       ]);
       setTrigger(detail);
       setDraft(draftFromTrigger(detail));
       setPresets(catalog.presets);
       setActionCatalog(catalog.actions);
-      setSources(sourceList);
+      setSources(sourceList.items);
       setError(null);
     } catch (exception) {
       setError(

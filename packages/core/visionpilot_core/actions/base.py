@@ -14,6 +14,7 @@ Contract rules, each earning its place:
 
 from __future__ import annotations
 
+import builtins
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
@@ -58,6 +59,9 @@ class ActionResult:
     #: False for permanent failures (invalid address, unsubscribed) so the orchestrator
     #: stops burning its attempt budget on something that can never succeed.
     retryable: bool = True
+    #: True when the far end confirmed the effect (a device ack with matching state). The
+    #: orchestrator records DELIVERED instead of SENT, since "sent" is all a message can claim.
+    delivered: bool = False
 
 
 class ActionHandler(ABC):
@@ -66,7 +70,7 @@ class ActionHandler(ABC):
     description: ClassVar[str]
     tier: ClassVar[ActionTier]
     #: Validates TriggerAction.config; the web builder renders its form from this model.
-    config_model: ClassVar[type[BaseModel]]
+    config_model: ClassVar[builtins.type[BaseModel]]
     #: Can this channel carry a still image? Drives the include-thumbnail toggle.
     supports_thumbnail: ClassVar[bool] = False
     #: Can it carry video, inline or by link? Drives the include-clip toggle.
