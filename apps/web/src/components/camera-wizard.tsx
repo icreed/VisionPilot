@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ApiError, api } from '@/lib/api';
 import { useFlag } from '@/lib/flags';
 import { Alert, Badge, Button, Field, Input, Modal, Select, Spinner } from '@/components/ui';
+import { ConsentNotice } from '@/components/consent-notice';
 import { ZoneEditor } from '@/components/zone-editor';
 import type {
   ActionDescriptor,
@@ -313,6 +314,7 @@ export function CameraWizard({
   return (
     <Modal open={open} onClose={close} title="Add a camera" footer={footer}>
       <div className="space-y-4">
+        {step === 'pick' && <ConsentNotice />}
         <ol className="flex flex-wrap gap-1.5 text-xs" aria-label="Progress">
           {STEPS.map((s, index) => (
             <li

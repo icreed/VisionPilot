@@ -160,3 +160,20 @@ Editable in the admin flags page like any other. Default off except `feature.coo
 | `feature.email_verification` | `/api/auth/email-verification/send` and `/confirm`, and the 403 `email_unverified` check when adding or enabling EMAIL, SMS, VOICE and PUSH trigger actions |
 | `feature.two_factor` | `/api/auth/2fa/*`, the code prompt at login for enrolled users, and the forced enrolment of OWNER, ADMIN and platform admin users |
 | `feature.cookie_sessions` | `POST /api/auth/ws-ticket` (default on; the web app needs it for live events) |
+
+## Public API and compliance flags
+
+All default off except `feature.consent_notices`. Editable in the admin flags page. Platform staff also get `/admin/compliance` (legal holds, deletion receipts) while `feature.tenant_deletion` is on.
+
+| Flag | Gates |
+|---|---|
+| `feature.public_api` | `/api/api-keys` and every route under `/api/public/v1` (403 for a key whose org has it off) |
+| `feature.outbound_webhooks` | `/api/webhook-endpoints`, delivery queueing from new events |
+| `feature.public_api_rate_limits` | Per-key and per-org limits on the public API (off means no limit) |
+| `feature.tenant_export` | `/api/compliance/exports` |
+| `feature.tenant_deletion` | `/api/compliance/deletion` (owner) and the admin compliance view. The deletion sweep still runs for a request that was already scheduled |
+| `feature.retention_settings` | `/api/compliance/retention` |
+| `feature.privacy_masking` | `/api/sources/{id}/masks` editing. Existing masks keep applying when off |
+| `feature.consent_notices` | Consent and signage notice in the camera wizard and Data and privacy page |
+
+Plan limits editable at `/api/admin/plans` accept three extra keys besides the usage metrics: `public_api_rpm`, `media_retention_max_days` and `event_retention_max_days`.

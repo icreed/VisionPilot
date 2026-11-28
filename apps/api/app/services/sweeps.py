@@ -24,7 +24,7 @@ from ..models import (
     Organization,
     TriggerAction,
 )
-from . import metering, oncall
+from . import compliance, metering, oncall, webhooks
 from .storage import Storage
 
 log = logging.getLogger(__name__)
@@ -43,7 +43,9 @@ class Sweeps:
         camera_health=None,  # noqa: ANN001
         accounting=None,  # noqa: ANN001
         redis=None,  # noqa: ANN001
+        email=None,  # noqa: ANN001
     ) -> None:
+        self.email = email
         self.accounting = accounting
         self.redis = redis
         self.broker_sync = broker_sync
@@ -328,9 +330,12 @@ class Sweeps:
                     (
                         await session.execute(
                             sa.select(EventMedia.id, EventMedia.storage_key)
+                            .join(Event, Event.id == EventMedia.event_id)
                             .where(
                                 EventMedia.expires_at <= datetime.now(UTC),
                                 EventMedia.storage_key.is_not(None),
+                                # A legal hold freezes the org's media until it is released.
+                                Event.org_id.not_in(compliance.held_orgs_subquery()),
                             )
                             .limit(1000)
                         )
@@ -401,7 +406,9 @@ class Sweeps:
                 orgs = (
                     (
                         await session.execute(
-                            sa.select(Organization.id, Organization.event_retention_days)
+                            sa.select(Organization.id, Organization.event_retention_days).where(
+                                Organization.id.not_in(compliance.held_orgs_subquery())
+                            )
                         )
                     )
                     .tuples()
@@ -425,6 +432,63 @@ class Sweeps:
             log.error("event retention sweep failed: %s", exc)
         finally:
             self._release("events")
+
+    # ------------------------------------------------------------------ public API, compliance
+
+    async def deliver_webhooks(self) -> None:
+        """Every 15s: send due outbound webhooks (first attempts and backoff retries)."""
+        if not self._claim("webhooks"):
+            return
+        try:
+            await webhooks.deliver_due(webhooks.https_sender)
+        except Exception as exc:  # noqa: BLE001
+            log.error("webhook sweep failed: %s", exc)
+        finally:
+            self._release("webhooks")
+
+    async def prune_webhook_log(self) -> None:
+        """Daily: drop finished deliveries past the log retention."""
+        if not self._claim("webhook-prune"):
+            return
+        try:
+            await webhooks.prune_log()
+        except Exception as exc:  # noqa: BLE001
+            log.error("webhook log prune failed: %s", exc)
+        finally:
+            self._release("webhook-prune")
+
+    async def run_exports(self) -> None:
+        """Every 30s: build pending tenant export packages."""
+        if self.storage is None or not self._claim("exports"):
+            return
+        try:
+            await compliance.process_exports(self.storage)
+        except Exception as exc:  # noqa: BLE001
+            log.error("export sweep failed: %s", exc)
+        finally:
+            self._release("exports")
+
+    async def expire_exports(self) -> None:
+        """Hourly: delete export packages past their lifetime."""
+        if self.storage is None or not self._claim("export-expiry"):
+            return
+        try:
+            await compliance.expire_exports(self.storage)
+        except Exception as exc:  # noqa: BLE001
+            log.error("export expiry failed: %s", exc)
+        finally:
+            self._release("export-expiry")
+
+    async def run_deletions(self) -> None:
+        """Every 10 minutes: hard delete organisations whose grace period has ended."""
+        if self.storage is None or not self._claim("deletions"):
+            return
+        try:
+            await compliance.process_deletions(self.storage, self.email)
+        except Exception as exc:  # noqa: BLE001
+            log.error("deletion sweep failed: %s", exc)
+        finally:
+            self._release("deletions")
 
     # ------------------------------------------------------------------ metering
 

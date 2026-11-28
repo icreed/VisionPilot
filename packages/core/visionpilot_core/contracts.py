@@ -60,6 +60,14 @@ class ZoneRef(_Model):
     polygon: Annotated[list[Point], Field(min_length=3)]
 
 
+class PrivacyMaskRef(_Model):
+    """A region ingest hides before a frame is analysed, stored or sent anywhere (P5-24)."""
+
+    mode: Literal["black", "blur"] = "black"
+    #: Normalised 0..1 corners, so a resolution change does not move the mask.
+    polygon: Annotated[list[Point], Field(min_length=3, max_length=64)]
+
+
 # ---------------------------------------------------------------- model output
 
 
@@ -214,6 +222,8 @@ class TriggerBundle(_Model):
     burst_fps: Annotated[float, Field(gt=0)]
     timezone: str = "UTC"
     triggers: list[TriggerBundleEntry] = Field(default_factory=list)
+    #: Privacy masks ingest must apply to every frame of this camera.
+    masks: list[PrivacyMaskRef] = Field(default_factory=list)
     #: Bumped on every publish so a worker can detect a stale cache.
     revision: int
 

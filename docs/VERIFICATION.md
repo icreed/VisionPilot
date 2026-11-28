@@ -97,6 +97,23 @@ Tested on SQLite with a fake billing provider, an injected Stripe transport, loc
 - [ ] Web: `/settings/usage` and `/admin/billing` were type-checked and built only. Click through the upgrade redirect, the override form and the margin report.
 - [ ] Hosted checkout and portal need `BILLING_RETURN_URL` to be the real web origin and the processor to allow it.
 
+## Public API, webhooks and compliance (phase 5)
+
+What ran: SQLite tests with in-memory storage, an injected webhook sender, locally computed signatures and synthetic frames (`apps/api/tests/test_public_api_compliance.py`, `apps/ingest/tests/test_privacy.py`). The migration `e7a9c1d3f567` was applied to SQLite and `alembic check` shows no differences for its tables.
+
+- [ ] Webhook delivery to a real HTTPS receiver: check the signature with the documented recipe (HMAC-SHA256 of `t.body`), the retry schedule (30 s, 2 min, 10 min, 1 h, 6 h) and a receiver that returns 500, times out, or redirects (redirect must fail).
+- [ ] SSRF: from a staging API host, create an endpoint whose DNS name resolves to a private address and one that changes its answer between creation and send. Both must be refused at send.
+- [ ] Public API rate limit with `RATE_LIMIT_BACKEND=redis` across two API replicas: the shared count must hold, and stopping Redis must let requests through (fail open).
+- [ ] `/api/public/docs` in a browser (Swagger UI loads its scripts from a CDN, which the CSP and an offline deployment may block).
+- [ ] Export against R2 or S3: a tenant with more than 100k media objects. Check memory use, run time and the 15 minute signed link on the real endpoint. The package copies media up to `EXPORT_MAX_MEDIA_BYTES`; larger tenants need a streaming writer (not built).
+- [ ] Deletion on Postgres with foreign keys enforced: run a tenant with every feature in use and confirm no rows keyed to the org remain (`select ... where org_id = ...` across all tables), including tables that rely on `ON DELETE CASCADE` for children without an `org_id` column (zones, trigger actions, deliveries, feedback, on-call shifts, refresh tokens).
+- [ ] Deletion against a real object store: media objects gone, `_candidates/` objects handled by the lifecycle rule, the receipt email arrives, and a legal hold placed during the grace period stops it.
+- [ ] Retention: lowering days on a tenant with a large `event_media` table (the rewrite runs in the request, capped at 200 batches); confirm the reaper then removes objects and rows.
+- [ ] Masking in ingest with a real camera and ffmpeg: masks appear in the stored frame and in the VLM input, motion and tamper still behave, `bundle.masks` changes restart capture, the ring buffer output is absent for a masked camera, and a clip request for it fails gracefully. Check the cost of blur masks at the configured analysis width on the target CPU.
+- [ ] Connector: the cloud mask editor does not push to a connector. Copy `GET /api/sources/{id}/masks/connector-format` into `CONNECTOR_MASKS_FILE` and confirm the connector masks before upload.
+- [ ] Web pages `/settings/developers`, `/settings/data`, `/admin/compliance`, `/cameras/{id}/masks`, `/security` and the camera wizard notice were type-checked and built only. Click through key creation (secret shown once), webhook rotation, export download, deletion scheduling and cancel, and drawing masks.
+- [ ] `security.txt` and the `/security` page contain placeholder contact, domain and expiry values. Replace them and check `https://<domain>/.well-known/security.txt` is served as `text/plain`.
+
 ## Camera sources and ingest
 
 - [ ] ffmpeg: MJPEG and HLS URL sources through the egress proxy, including a redirect to a private address (expect refusal).
@@ -130,4 +147,5 @@ Tested on SQLite with a fake billing provider, an injected Stripe transport, loc
 | P3 connector run, clip to event link, retention | Needs a container host, ffmpeg and real cameras. Linking clips to events is a feature still to design. |
 | P4 UI and evaluator load | Needs a browser, Postgres and Redis. |
 | P5-14 to P5-17 on Postgres and Stripe | No Postgres, Redis or processor account here. See the section above. |
+| P5-18 to P5-24, P5-30 on real infrastructure | No receiver, Redis, object store, Postgres, ffmpeg or browser here. See the section above. Legal documents are drafts and need counsel. |
 | Phases 5 (remaining items) and 6 | Out of scope for this task. |

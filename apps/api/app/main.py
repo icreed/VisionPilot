@@ -33,14 +33,17 @@ from .routers import (
     account,
     admin,
     admin_billing,
+    admin_compliance,
     admin_console,
     auth,
     billing,
     camera_alerts,
     camera_sources,
     catalog,
+    compliance,
     connectors,
     deliveries,
+    developer,
     devices,
     events,
     flags,
@@ -48,6 +51,8 @@ from .routers import (
     invites,
     notifications,
     oncall,
+    privacy_masks,
+    public_v1,
     push,
     rules_engine,
     sources,
@@ -230,6 +235,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             camera_health=camera_health,
             accounting=accounting,
             redis=bus.client,
+            email=app.state.email_sender,
         )
         scheduler = AsyncIOScheduler(timezone="UTC")
         scheduler.add_job(
@@ -364,8 +370,38 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             id="meter-partitions",
             max_instances=1,
         )
+        scheduler.add_job(
+            sweeps.deliver_webhooks,
+            IntervalTrigger(seconds=15),
+            id="webhook-delivery",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.prune_webhook_log,
+            CronTrigger(hour=4, minute=0),
+            id="webhook-prune",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.run_exports,
+            IntervalTrigger(seconds=30),
+            id="tenant-exports",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.expire_exports,
+            IntervalTrigger(hours=1),
+            id="export-expiry",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.run_deletions,
+            IntervalTrigger(minutes=10),
+            id="tenant-deletions",
+            max_instances=1,
+        )
         scheduler.start()
-        log.info("background workers running (consumers + %d sweeps)", 16)
+        log.info("background workers running (consumers + %d sweeps)", 21)
     else:
         log.info("RUN_BACKGROUND_WORKERS=false — serving HTTP only")
 
@@ -443,6 +479,13 @@ def create_app() -> FastAPI:
         billing.router,
         billing.webhook_router,
         usage.router,
+        compliance.status_router,
+        compliance.retention_router,
+        compliance.export_router,
+        compliance.deletion_router,
+        developer.keys_router,
+        developer.hooks_router,
+        privacy_masks.router,
         invites.router,
         catalog.router,
         sources.router,
@@ -465,8 +508,15 @@ def create_app() -> FastAPI:
         admin.router,
         admin_console.router,
         admin_billing.router,
+        admin_compliance.router,
     ):
         app.include_router(router, prefix="/api")
+
+    # Public API: its own app (own OpenAPI and docs at /api/public/docs) sharing flags and limits.
+    public_app = public_v1.build_public_app()
+    public_app.state.flags = app.state.flags
+    public_app.state.rate_limiter = app.state.rate_limiter
+    app.mount("/api/public", public_app)
 
     @app.exception_handler(Exception)
     async def unhandled(_request: Request, exc: Exception) -> JSONResponse:

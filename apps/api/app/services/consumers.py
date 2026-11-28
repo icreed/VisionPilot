@@ -49,8 +49,9 @@ from visionpilot_core.state import RedisPresetState
 
 from ..config import get_settings
 from ..db import session_scope
-from ..models import Event, EventMedia, Organization, Trigger
-from . import rules_engine
+from ..models import Event, EventMedia, Trigger
+from . import compliance, rules_engine, webhooks
+from .orgflags import OrgFlagGate
 
 log = logging.getLogger(__name__)
 
@@ -131,6 +132,19 @@ class EventConsumer(_Loop):
         super().__init__(bus)
         self.orchestrator = orchestrator
         self.realtime = realtime
+
+    async def _enqueue_webhooks(self, org_id: str, payload: dict) -> None:  # noqa: ANN401
+        """Queue ``event.created`` for the org's endpoints. Never stops the alert path."""
+        if self.flags is None:
+            return
+        try:
+            async with session_scope() as session:
+                if await OrgFlagGate(self.flags).enabled(
+                    session, org_id, "feature.outbound_webhooks"
+                ):
+                    await webhooks.enqueue(session, org_id, "event.created", payload)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("could not queue webhooks for org %s: %s", org_id, exc)
 
     async def handle(self, fields: dict[str, str]) -> None:
         result = Bus.decode(InferenceResult, fields)
@@ -316,13 +330,10 @@ class EventConsumer(_Loop):
                 log.debug("event insert lost dedup race for trigger %s", trigger.id)
                 return
 
-            retention_days = (
-                await session.execute(
-                    sa.select(Organization.media_retention_days).where(
-                        Organization.id == result.org_id
-                    )
-                )
-            ).scalar_one_or_none() or 30
+            # Camera override first (feature.retention_settings), then the organisation value.
+            retention_days = await compliance.media_days_for(
+                session, result.org_id, result.source_id
+            )
             expires_at = datetime.now(UTC) + timedelta(days=retention_days)
 
             session.add(
@@ -385,6 +396,19 @@ class EventConsumer(_Loop):
         if not claimed:
             log.info("event %s suppressed by cooldown", event_id)
             return
+
+        await self._enqueue_webhooks(
+            result.org_id,
+            {
+                "eventId": event_id,
+                "sourceId": result.source_id,
+                "triggerId": trigger.id,
+                "status": event_status.value,
+                "summary": summary,
+                "confidence": confidence,
+                "capturedAt": captured_at.isoformat(),
+            },
+        )
 
         # Ask ingest for the clip before dispatching. Notifications that want video read the
         # media row when they run, and the retry path re-reads it, so a clip that finishes

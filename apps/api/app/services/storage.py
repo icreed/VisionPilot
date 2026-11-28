@@ -102,6 +102,19 @@ class Storage:
             ),
         )
 
+    async def get_bytes(self, key: str) -> bytes:
+        """Read one object. Used by the tenant export job."""
+        loop = asyncio.get_running_loop()
+
+        def _read() -> bytes:
+            body = self._client.get_object(Bucket=self.bucket, Key=key)["Body"]
+            try:
+                return bytes(body.read())
+            finally:
+                body.close()
+
+        return await loop.run_in_executor(None, _read)
+
     async def delete_objects(self, keys: list[str]) -> int:
         """Batch delete for the retention reaper. S3 caps each call at 1000 keys."""
         if not keys:

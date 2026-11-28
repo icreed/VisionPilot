@@ -72,23 +72,30 @@ Phase 5. Required before real customers. Sources: ROADMAP.md phase 5, FEATURES.m
 
 ## Public API
 
-- [ ] **P5-18** API keys. Source: FEATURES.md, Public API.
+- [x] **P5-18** API keys. Source: FEATURES.md, Public API.
   - Accept: prefix plus secret shown once and stored hashed, scoped, revocable, last-used time, paginated list.
-- [ ] **P5-19** Outbound webhooks. Source: FEATURES.md, Public API.
+  - Status: built behind `feature.public_api`. Tested on SQLite: `vpk_` key shown once, SHA-256 stored, constant-time compare, scopes (`events:read`, `cameras:read`), revoke, last-used (at most once a minute), org-scoped cursor-paginated list, public app at `/api/public/v1` with docs at `/api/public/docs`. Web page `/settings/developers` built only.
+- [x] **P5-19** Outbound webhooks. Source: FEATURES.md, Public API.
   - Accept: HMAC-SHA256 over timestamp and body, retries with backoff, delivery log, secret rotation, SSRF guard.
-- [ ] **P5-20** Public API rate limits. Source: FEATURES.md, Public API.
+  - Status: built behind `feature.outbound_webhooks`. Tested with an injected sender: HMAC-SHA256 over `t.body`, six attempts with 30 s to 6 h backoff, replica claim, delivery log, 24 hour rotation overlap (dual signature), SSRF refusal at creation and at send, auto-disable after repeated failures, log prune. Not run against a real receiver.
+- [x] **P5-20** Public API rate limits. Source: FEATURES.md, Public API.
   - Accept: per key and per org token bucket by plan, `429` with `Retry-After`.
+  - Status: built behind `feature.public_api_rate_limits`. Tested: per-key and per-org limits by plan (`public_api_rpm`), 429 with `Retry-After`. The limiter is the existing sliding window (not a token bucket); the Redis backend and two replicas were not run.
 
 ## Compliance features
 
-- [ ] **P5-21** Tenant export. Source: FEATURES.md, Compliance features.
+- [x] **P5-21** Tenant export. Source: FEATURES.md, Compliance features.
   - Accept: async job packages events, configuration and media, delivered by a time-limited signed URL.
-- [ ] **P5-22** Tenant deletion. Source: FEATURES.md, Compliance features.
+  - Status: built behind `feature.tenant_export`. Tested with in-memory storage: async job, ZIP with config, events, media manifest and media, secrets excluded, org scoping, signed link (15 minutes) audited, expiry deletion, failure recording. Large tenants and a real object store not run; no streaming writer yet.
+- [x] **P5-22** Tenant deletion. Source: FEATURES.md, Compliance features.
   - Accept: grace period, then hard delete of rows and objects, receipt issued, audit tombstone without personal data, legal hold respected.
-- [ ] **P5-23** Retention settings UI. Source: FEATURES.md, Compliance features.
+  - Status: built behind `feature.tenant_deletion`. Tested: owner plus slug plus password, grace period, cancel, hard delete of objects and rows, receipt (counts only, emailed, admin list), audit tombstone without personal data, legal hold blocks deletion and the reapers, retry after an object store failure. Postgres cascades not run.
+- [x] **P5-23** Retention settings UI. Source: FEATURES.md, Compliance features.
   - Accept: per org and per camera retention bounded by plan, enforced by the reaper.
-- [ ] **P5-24** Privacy masking. Source: FEATURES.md, Compliance features. Connector side built (`CONNECTOR_MASKS_FILE`); ingest side and the cloud-managed mask editor are not.
+  - Status: built behind `feature.retention_settings`. Tested: per-org and per-camera days bounded by plan, new media takes the camera or org value, lowering retention pulls forward existing expiry, the reapers enforce it and skip held orgs. Web page `/settings/data` built only.
+- [x] **P5-24** Privacy masking. Source: FEATURES.md, Compliance features. Connector side built (`CONNECTOR_MASKS_FILE`); ingest side and the cloud-managed mask editor are not.
   - Accept: polygon blur or black zones applied before frames leave the connector or ingest, masked regions never reach the VLM or storage.
+  - Status: built behind `feature.privacy_masking`. Ingest applies black or blur polygons first in `_on_frame`, so motion, the stored JPEG and the VLM see only the masked image (numpy tests on synthetic frames); a mask error drops the frame. Cloud mask editor API and page, connector-format export. Limits: a masked camera records no clips (copied video cannot be masked), and the connector keeps its own mask file (no push). Not run with ffmpeg or a camera.
 
 ## Operations
 
@@ -107,3 +114,4 @@ Phase 5. Required before real customers. Sources: ROADMAP.md phase 5, FEATURES.m
 
 - [ ] **P5-30** Compliance checklist and product behaviors. Source: COMPLIANCE.md.
   - Accept: audio off by default, recording consent and signage warnings, no face recognition, vulnerability disclosure page, DPA and sub-processor list drafts, before-first-hardware-sale checklist tracked and reviewed by counsel.
+  - Status: built: audio is never captured (status endpoint says so), consent and signage notice behind `feature.consent_notices`, no face recognition statement, public `/security` page and `security.txt` (placeholder contact, domain and expiry), DPA and sub-processor drafts in `docs/legal/`, checklist in docs/COMPLIANCE.md. Left open: review by counsel has not happened, so this stays unchecked.

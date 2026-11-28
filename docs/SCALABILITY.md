@@ -129,3 +129,13 @@ Each run records the result, bottleneck and the capacity numbers that replace th
 - Camera and storage gauges come from two grouped scans every 15 minutes. At 300k orgs that is a full scan of `camera_sources` and a join over `event_media`. Move it to a replica or a per-org incremental count if it shows up in load tests.
 - `model_costs` gets one row per model call entry per published result. Index `(org_id, created_at)` serves the margin report. Roll up to a daily table and prune raw rows after the billing period closes once volume needs it.
 - Quota checks read one plan row, one override row and one usage range per metered operation. Add a short per-org cache before turning quotas on for the whole fleet if these show in profiles.
+
+## Public API, export, deletion (phase 5)
+
+- Webhook delivery is a table (`webhook_deliveries`) with `(status, next_attempt_at)` indexed. A 15 second sweep reads up to 100 due rows, claims each with a conditional UPDATE that pushes `next_attempt_at` 2 minutes out (so replicas never double-send, and a crashed sender is retried), then sends. At 500k users the sweep stays small unless many orgs use webhooks; raise the batch or run more replicas then. The log is pruned daily in batches of 1000 after 30 days. Enqueue is one INSERT per matching endpoint per event, inside a separate short transaction after the event commits.
+- API key lookup reads by `key_prefix` (indexed); `last_used_at` is written at most once a minute per key.
+- Public API rate limits use the shared Redis sliding window, two keys per request (key and org). Lists use keyset pagination on indexed `(created_at, id)` or `(detected_at, id)`.
+- Export streams events 1000 at a time into a spooled temp file (memory capped at 64 MiB, then disk) and reads media one object at a time. One export runs per org; the sweep takes five per tick. Media copying is capped by `EXPORT_MAX_MEDIA_BYTES`; very large tenants need a streaming multipart writer (not built).
+- Deletion walks every table with `org_id` in batches of 1000 primary keys and deletes event media objects in batches of 1000 (S3 limit). A large tenant takes many short transactions rather than one long one. The reaper query for expired media now joins `events` to skip held orgs; it is still bounded by `LIMIT 1000` and the `expires_at` index.
+- Lowering retention rewrites `expires_at` for the org's media in batches of 1000 inside the request (at most 200 batches). A tenant with more than 200k media rows needs this moved to a background job.
+- Masks add one small query to each trigger bundle publish and a polygon fill (and a Gaussian blur for blur masks) per sampled frame in ingest; measure on the target CPU.

@@ -190,6 +190,46 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         "Raise an alert and notify admins when a camera is blocked or moved",
         enabled=False,
     ),
+    _feature(
+        "feature.public_api",
+        "Customer API keys and the versioned public API at /api/public/v1",
+        enabled=False,
+    ),
+    _feature(
+        "feature.outbound_webhooks",
+        "Signed outbound webhook endpoints with retries and a delivery log",
+        enabled=False,
+    ),
+    _feature(
+        "feature.public_api_rate_limits",
+        "Per-key and per-organisation rate limits by plan on the public API",
+        enabled=False,
+    ),
+    _feature(
+        "feature.tenant_export",
+        "Asynchronous tenant data export delivered by a time-limited signed link",
+        enabled=False,
+    ),
+    _feature(
+        "feature.tenant_deletion",
+        "Tenant deletion with a grace period, hard delete and a receipt",
+        enabled=False,
+    ),
+    _feature(
+        "feature.retention_settings",
+        "Per-organisation and per-camera retention settings bounded by plan",
+        enabled=False,
+    ),
+    _feature(
+        "feature.privacy_masking",
+        "Polygon privacy masks applied by ingest before analysis and storage",
+        enabled=False,
+    ),
+    _feature(
+        "feature.consent_notices",
+        "Recording consent and signage warnings when adding cameras",
+        enabled=True,
+    ),
     _ui("ui.nav.devices", "Devices entry in the main navigation"),
     _ui("ui.nav.rules", "Rules entry in the main navigation"),
     _ui("ui.dashboard.stats", "Dashboard statistics cards"),

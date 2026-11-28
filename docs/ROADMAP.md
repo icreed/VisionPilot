@@ -70,8 +70,8 @@ Cross-cutting requirements that apply to every phase:
 | Browser camera, MJPEG and HLS sources | built behind `feature.browser_camera` and `feature.http_cameras`; tested with fakes, not run against MediaMTX, ffmpeg, real browsers or cameras |
 | Tamper and offline alerts (blocked lens, moved camera) | built behind `feature.camera_offline_alerts` and `feature.tamper_alerts`; detectors tested on synthetic frames and the sweep on SQLite; thresholds never tried on a real camera |
 | Plans and limits: metering, quotas, billing, per-tenant model cost tracking | built behind `feature.metering`, `feature.quotas`, `feature.billing`, `feature.cost_tracking`; tested on SQLite with a fake billing provider and locally signed webhooks; Stripe, Postgres partitions and the web pages not run |
-| Public API: API keys, outbound webhooks, rate limits | planned |
-| Compliance: tenant export and deletion, retention settings UI, privacy masking and blur zones | planned |
+| Public API: API keys, outbound webhooks, rate limits | built behind `feature.public_api`, `feature.outbound_webhooks`, `feature.public_api_rate_limits`; tested on SQLite with an injected sender and in-process rate limiter; no real receiver, Redis limiter or browser |
+| Compliance: tenant export and deletion, retention settings UI, privacy masking and blur zones, consent notices, disclosure page | built behind `feature.tenant_export`, `feature.tenant_deletion`, `feature.retention_settings`, `feature.privacy_masking`, `feature.consent_notices`; tested on SQLite with in-memory storage and synthetic frames; real object store, Postgres cascades, ffmpeg and browsers not run; legal documents are drafts for counsel |
 | Operations: metrics, tracing, deployment config, load testing, Postgres test run | planned |
 | Admin console with per-feature user activity management | planned |
 

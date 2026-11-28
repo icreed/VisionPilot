@@ -99,6 +99,21 @@ class Settings(BaseSettings):
     #: ``memory`` buffers in the API process, ``redis`` buffers in Redis so replicas share it.
     METER_BUFFER: str = "memory"
 
+    # ---------------- public API, webhooks, export and deletion ----------------
+    #: Webhook delivery gives up after this many attempts (backoff schedule in services/webhooks).
+    WEBHOOK_MAX_ATTEMPTS: Annotated[int, Field(ge=1, le=12)] = 6
+    WEBHOOK_TIMEOUT_SECONDS: Annotated[float, Field(ge=1, le=30)] = 8.0
+    #: An endpoint is switched off after this many failed deliveries in a row.
+    WEBHOOK_DISABLE_AFTER_FAILURES: Annotated[int, Field(ge=5)] = 50
+    WEBHOOK_LOG_RETENTION_DAYS: Annotated[int, Field(ge=1)] = 30
+    #: How long an export package and the links to it stay valid.
+    EXPORT_PACKAGE_TTL_HOURS: Annotated[int, Field(ge=1)] = 168
+    EXPORT_URL_TTL_SECONDS: Annotated[int, Field(ge=60, le=86400)] = 900
+    #: Media files above this total are listed in the manifest but not copied into the package.
+    EXPORT_MAX_MEDIA_BYTES: Annotated[int, Field(ge=0)] = 2_000_000_000
+    #: Days between a deletion request and the hard delete. Minimum 1 (one chance to cancel).
+    DELETION_GRACE_DAYS: Annotated[int, Field(ge=1)] = 14
+
     # ---------------- pipeline ----------------
     CLIP_PRE_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0
     CLIP_POST_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0

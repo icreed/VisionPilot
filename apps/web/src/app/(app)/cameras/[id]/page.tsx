@@ -16,6 +16,7 @@ import {
   Spinner,
   StatusBadge,
 } from '@/components/ui';
+import { FlagGate } from '@/components/flag-gate';
 import { ZoneEditor } from '@/components/zone-editor';
 import type { CameraSource, EventListItem, Zone } from '@/lib/types';
 
@@ -168,6 +169,18 @@ export default function CameraDetailPage() {
         </Card>
 
         <div className="space-y-6">
+          <FlagGate flag="feature.privacy_masking">
+            {canManage && (
+              <Card>
+                <CardHeader title="Privacy" />
+                <div className="px-5 py-4 text-sm">
+                  <Link href={`/cameras/${source.id}/masks`} className="text-blue-700 hover:underline">
+                    Edit privacy masks
+                  </Link>
+                </div>
+              </Card>
+            )}
+          </FlagGate>
           <Card>
             <CardHeader title="Details" />
             <dl className="divide-y divide-slate-100 text-sm">

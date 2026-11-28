@@ -715,3 +715,106 @@ export interface MarginRow {
   costMicros: number;
   marginMicros: number;
 }
+
+// ---- public API, webhooks, compliance (phase 5)
+
+export interface PublicApiKey {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  scopes: string[];
+  rateLimitPerMinute: number | null;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface WebhookEndpoint {
+  id: string;
+  url: string;
+  description: string | null;
+  eventTypes: string[];
+  active: boolean;
+  consecutiveFailures: number;
+  disabledReason: string | null;
+  rotatingUntil: string | null;
+  createdAt: string;
+}
+
+export interface WebhookDeliveryRow {
+  id: string;
+  endpointId: string;
+  eventType: string;
+  status: 'pending' | 'delivered' | 'failed';
+  attempts: number;
+  nextAttemptAt: string | null;
+  lastStatusCode: number | null;
+  lastError: string | null;
+  deliveredAt: string | null;
+  createdAt: string;
+}
+
+export interface RetentionSettings {
+  mediaDays: number;
+  eventDays: number;
+  minDays: number;
+  mediaMaxDays: number;
+  eventMaxDays: number;
+  onHold: boolean;
+}
+
+export interface CameraRetention {
+  id: string;
+  name: string;
+  retentionDays: number | null;
+  effectiveDays: number;
+}
+
+export interface DataExportRow {
+  id: string;
+  status: 'pending' | 'running' | 'ready' | 'failed' | 'expired';
+  sizeBytes: number | null;
+  counts: Record<string, number>;
+  error: string | null;
+  createdAt: string;
+  completedAt: string | null;
+  expiresAt: string | null;
+}
+
+export interface DeletionStatus {
+  status: 'none' | 'scheduled';
+  scheduledFor: string | null;
+  onHold: boolean;
+  graceDays: number;
+}
+
+export interface ComplianceStatus {
+  audioEnabled: boolean;
+  faceRecognition: boolean;
+  consentNotices: boolean;
+  signageText: string;
+  notices: string[];
+}
+
+export interface PrivacyMask {
+  id: string;
+  mode: 'black' | 'blur';
+  polygon: { x: number; y: number }[];
+}
+
+export interface LegalHold {
+  id: string;
+  orgId: string;
+  reason: string;
+  createdAt: string;
+  releasedAt: string | null;
+}
+
+export interface DeletionAdminRow {
+  id: string;
+  orgId: string;
+  status: string;
+  scheduledFor: string;
+  completedAt: string | null;
+  receipt: Record<string, unknown>;
+}

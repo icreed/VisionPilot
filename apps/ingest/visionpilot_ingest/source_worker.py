@@ -37,6 +37,7 @@ from .config import settings
 from .egress_proxy import EgressProxy
 from .inputs import HTTP_KINDS, input_args
 from .motion import MotionGate
+from .privacy import apply_masks, mask_jpeg
 from .ring_buffer import RingBuffer
 from .storage import Storage
 from .tamper import TamperMonitor
@@ -182,23 +183,8 @@ class SourceWorker:
 
     # ---------------- capture ----------------
 
-    def _ffmpeg_args(
-        self, bundle: TriggerBundle, sample_fps: float, egress_proxy: str | None = None
-    ) -> list[str]:
-        scale = f"scale={settings.ANALYSIS_WIDTH}:-2"
+    def _ring_args(self) -> list[str]:
         return [
-            settings.FFMPEG_BINARY,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            # Input options include a timeout so a dead camera cannot block the task forever.
-            *input_args(
-                bundle.kind,
-                bundle.stream_url,
-                rtsp_transport=settings.RTSP_TRANSPORT,
-                egress_proxy=egress_proxy,
-            ),
-            # Output 1: ring buffer, stream-copied.
             "-map",
             "0:v",
             "-an",
@@ -218,6 +204,27 @@ class SourceWorker:
             "-strftime",
             "1",
             self.ring.segment_pattern(),
+        ]
+
+    def _ffmpeg_args(
+        self, bundle: TriggerBundle, sample_fps: float, egress_proxy: str | None = None
+    ) -> list[str]:
+        scale = f"scale={settings.ANALYSIS_WIDTH}:-2"
+        return [
+            settings.FFMPEG_BINARY,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            # Input options include a timeout so a dead camera cannot block the task forever.
+            *input_args(
+                bundle.kind,
+                bundle.stream_url,
+                rtsp_transport=settings.RTSP_TRANSPORT,
+                egress_proxy=egress_proxy,
+            ),
+            # Output 1: ring buffer, stream-copied. Skipped for a masked camera: copied video
+            # cannot be masked without a re-encode, so clips would show the hidden regions.
+            *([] if bundle.masks else self._ring_args()),
             # Output 2: sampled JPEGs for analysis.
             "-map",
             "0:v",
@@ -333,6 +340,17 @@ class SourceWorker:
         image = cv2.imdecode(np.frombuffer(frame_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             return
+
+        # Privacy masks first: motion, tamper, upload and the VLM only ever see the masked image.
+        # Any failure drops the frame rather than letting an unmasked one through.
+        masks = self.bundle.masks if self.bundle is not None else []
+        if masks:
+            try:
+                image = apply_masks(image, masks)
+                frame_bytes = mask_jpeg(frame_bytes, image, masks, settings.JPEG_QUALITY)
+            except Exception as exc:  # noqa: BLE001
+                log.error("source %s mask failed, frame dropped: %s", self.source_id, exc)
+                return
 
         self._last_frame_ms = captured_at_ms
         await self._report_health(image)

@@ -182,6 +182,15 @@ Append-only table (no update or delete in application code, revoked at database 
 - Quota errors name the metric, used and limit only. Overrides and plan edits are platform-admin only, need a reason, and write audit rows (`quota.override_set`, `quota.override_removed`, `plan.updated`, `billing.plan_changed`).
 - The Redis keys `vp:quota-block:{org}:vlm_calls` let the inference worker skip Stage 3 without database access. Redis failing opens (the call proceeds), because losing detections is worse than a brief overshoot.
 
+## Public API, webhooks and tenant data
+
+- Public API keys are 256-bit random secrets. Only the SHA-256 and an 8 character prefix are stored; the lookup is by prefix and the hash is compared with `hmac.compare_digest` over every candidate. A malformed, unknown or revoked key answers the same 401. Keys carry scopes, are org-scoped on every query, and revocation takes effect on the next request. The full key appears once in the create response; the audit row holds only the prefix.
+- Public routes are rate limited per key and per org (sliding window, 429 with `Retry-After`) when `feature.public_api_rate_limits` is on. A Redis failure fails open for these routes, as for other non-auth routes.
+- Outbound webhook URLs must be HTTPS and pass `netguard` at creation and at every send (resolved IP pinned, no redirects, 8 second timeout, 64 KiB response cap). A blocked target fails the delivery at once. Signing secrets are AES-GCM sealed (they must be readable to sign), shown once, rotated with a 24 hour overlap. Payloads carry ids and the one-line summary, not media URLs. Receivers must check the timestamp (reject beyond 5 minutes) and compare signatures in constant time.
+- Export packages sit under the org prefix, are readable only through a signed URL that lives minutes and is audited on issue, and expire after 7 days by default. Export never includes password hashes, token hashes, TOTP secrets, sealed secrets or encrypted camera URLs (any column with `hash`, `secret`, `encrypted`, `password`, `token` or `totp` in its name is dropped).
+- Deletion needs the OWNER, the org slug and the owner's password, and is limited to 5 attempts an hour per user. The audit tombstone keeps an opaque org id and the receipt id; every other audit row of the org (which holds IPs and user agents) is deleted. A legal hold blocks deletion and retention deletion.
+- Privacy masks fail closed in ingest: a mask error drops the frame rather than passing the unmasked one.
+
 ## Monitoring and incident response
 
 - Alerts on spikes in 401/403/429, failed signature verifications from devices, impersonation use, and unusual per-org cost.

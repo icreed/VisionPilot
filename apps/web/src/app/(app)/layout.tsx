@@ -21,6 +21,8 @@ const SENSORS_NAV = { href: '/sensors', label: 'Sensors' };
 const SECURITY_NAV = { href: '/settings/security', label: 'Security' };
 const TEAM_NAV = { href: '/settings/team', label: 'Team' };
 const USAGE_NAV = { href: '/settings/usage', label: 'Usage' };
+const DEVELOPERS_NAV = { href: '/settings/developers', label: 'Developers' };
+const DATA_NAV = { href: '/settings/data', label: 'Data and privacy' };
 const NOTIFICATIONS_NAV = { href: '/settings/notifications', label: 'Notifications' };
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -71,6 +73,15 @@ function AppShell({ children }: { children: React.ReactNode }) {
     flags['feature.quiet_hours'] === true ||
     flags['feature.channel_prefs'] === true;
   const showUsage = flags['feature.metering'] === true || flags['feature.billing'] === true;
+  const showDevelopers =
+    canManage &&
+    (flags['feature.public_api'] === true || flags['feature.outbound_webhooks'] === true);
+  const showData =
+    canManage &&
+    (flags['feature.retention_settings'] === true ||
+      flags['feature.tenant_export'] === true ||
+      flags['feature.tenant_deletion'] === true ||
+      flags['feature.consent_notices'] === true);
   const base = [
     ...NAV,
     ...(showDevices ? [DEVICES_NAV] : []),
@@ -79,6 +90,8 @@ function AppShell({ children }: { children: React.ReactNode }) {
     ...(showNotifications ? [NOTIFICATIONS_NAV] : []),
     ...(showUsage ? [USAGE_NAV] : []),
     ...(showSecurity ? [SECURITY_NAV] : []),
+    ...(showDevelopers ? [DEVELOPERS_NAV] : []),
+    ...(showData ? [DATA_NAV] : []),
     ...(canManage && flags['feature.invites'] === true ? [TEAM_NAV] : []),
   ];
   const showAdminBilling =
@@ -93,6 +106,9 @@ function AppShell({ children }: { children: React.ReactNode }) {
         { href: '/admin/flags', label: 'Flags' },
         { href: '/admin/users', label: 'Users' },
         ...(showAdminBilling ? [{ href: '/admin/billing', label: 'Plans and cost' }] : []),
+        ...(flags['feature.tenant_deletion'] === true
+          ? [{ href: '/admin/compliance', label: 'Compliance' }]
+          : []),
       ]
     : base;
 

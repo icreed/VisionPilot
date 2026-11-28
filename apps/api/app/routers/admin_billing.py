@@ -23,6 +23,7 @@ from ..pagination import Page, paginate
 from ..schemas import OkResponse
 from ..services import audit, costs
 from ..services.metering import METRICS, VLM_CALLS
+from ..services.planlimits import SETTING_KEYS
 from ..services.quotas import ensure_default_plans
 from .usage import SummaryOut, build_summary
 
@@ -39,7 +40,7 @@ PLAN_KEY = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
 def _check_limits(limits: dict[str, Any]) -> dict[str, Any]:
     for metric, value in limits.items():
-        if metric not in METRICS:
+        if metric not in METRICS and metric not in SETTING_KEYS:
             raise ValueError(f"unknown metric {metric!r}")
         if value is not None and (
             not isinstance(value, int) or isinstance(value, bool) or value < 0
