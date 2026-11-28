@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from visionpilot_core import Bus
+from visionpilot_core.actions.relay import set_relay_dispatcher
 
 from .config import get_settings
 from .db import dispose_engine
@@ -31,6 +32,7 @@ from .routers import (
     auth,
     catalog,
     deliveries,
+    devices,
     events,
     flags,
     health,
@@ -38,9 +40,12 @@ from .routers import (
     triggers,
 )
 from .services.consumers import ClipConsumer, EventConsumer, SourceControlConsumer
+from .services.devices import DeviceService
 from .services.flags import FlagService
+from .services.mqtt import AiomqttTransport, MqttTransport, MqttUnavailable
 from .services.orchestrator import ActionOrchestrator
 from .services.ratelimit import RateLimiter
+from .services.safefetch import safe_request
 from .services.storage import Storage
 from .services.sweeps import Sweeps
 from .services.trigger_cache import TriggerCache
@@ -76,6 +81,36 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.orchestrator = orchestrator
     app.state.trigger_cache = trigger_cache
 
+    # Device platform. The service always exists so third-party (HTTP) devices work without a
+    # broker; own relays need MQTT_URL and fail their commands cleanly without it.
+    transport: MqttTransport | None = None
+    if settings.MQTT_URL:
+        try:
+            transport = AiomqttTransport(
+                settings.MQTT_URL,
+                username=settings.MQTT_USERNAME,
+                password=settings.MQTT_PASSWORD,
+                ca_file=settings.MQTT_CA_FILE,
+            )
+        except ValueError as exc:
+            log.error("MQTT disabled: %s", exc)
+    device_service = DeviceService(
+        transport,
+        app.state.flags,
+        http_sender=safe_request,
+        ack_timeout=settings.DEVICE_ACK_TIMEOUT_SECONDS,
+        command_ttl=settings.DEVICE_COMMAND_TTL_SECONDS,
+        heartbeat_seconds=settings.DEVICE_HEARTBEAT_SECONDS,
+        missed_heartbeats=settings.DEVICE_MISSED_HEARTBEATS,
+    )
+    app.state.devices = device_service
+    set_relay_dispatcher(device_service)
+    if transport is not None:
+        try:
+            await transport.start()
+        except MqttUnavailable as exc:
+            log.error("MQTT bridge not started: %s", exc)
+
     consumers: list = []
     scheduler: AsyncIOScheduler | None = None
 
@@ -103,7 +138,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             except Exception as exc:  # noqa: BLE001
                 log.error("could not start %s: %s", type(consumer).__name__, exc)
 
-        sweeps = Sweeps(orchestrator, storage)
+        sweeps = Sweeps(orchestrator, storage, device_service)
         scheduler = AsyncIOScheduler(timezone="UTC")
         scheduler.add_job(
             sweeps.retry_due_deliveries,
@@ -135,8 +170,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             id="reap-events",
             max_instances=1,
         )
+        scheduler.add_job(
+            sweeps.mark_stale_devices,
+            IntervalTrigger(seconds=30),
+            id="device-presence",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.revert_third_party_devices,
+            IntervalTrigger(seconds=15),
+            id="device-auto-off",
+            max_instances=1,
+        )
         scheduler.start()
-        log.info("background workers running (consumers + %d sweeps)", 5)
+        log.info("background workers running (consumers + %d sweeps)", 7)
     else:
         log.info("RUN_BACKGROUND_WORKERS=false — serving HTTP only")
 
@@ -154,6 +201,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             scheduler.shutdown(wait=False)
         for consumer in consumers:
             await consumer.stop()
+        set_relay_dispatcher(None)
+        if transport is not None:
+            await transport.stop()
         await bus.close()
         await dispose_engine()
         log.info("shutdown complete")
@@ -206,6 +256,8 @@ def create_app() -> FastAPI:
         triggers.router,
         events.router,
         deliveries.router,
+        devices.router,
+        devices.claim_router,
         flags.router,
         admin.router,
         admin_console.router,

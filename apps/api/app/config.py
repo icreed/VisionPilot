@@ -72,6 +72,24 @@ class Settings(BaseSettings):
     WEB_BASE_URL: str = "http://localhost:3000"
     CORS_ORIGINS: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
+    # ---------------- devices ----------------
+    #: Broker the API connects to as the platform service, for example
+    #: ``mqtts://mosquitto:8883``. Empty disables the MQTT bridge and own-relay commands.
+    MQTT_URL: str = ""
+    MQTT_USERNAME: str = "vp_platform"
+    MQTT_PASSWORD: str = ""
+    #: CA bundle used to validate the broker certificate.
+    MQTT_CA_FILE: str = ""
+    #: Address handed to devices at provisioning (may differ from the internal one).
+    MQTT_PUBLIC_URL: str = ""
+    DEVICE_COMMAND_TTL_SECONDS: int = 30
+    #: How long a trigger waits for a device ack before the command counts as failed.
+    DEVICE_ACK_TIMEOUT_SECONDS: float = 10.0
+    DEVICE_HEARTBEAT_SECONDS: int = 60
+    #: A device is offline after this many missed heartbeats.
+    DEVICE_MISSED_HEARTBEATS: int = 3
+    DEVICE_PROVISIONING_TTL_SECONDS: int = 86_400
+
     # ---------------- hardening ----------------
     #: Largest accepted request body. Larger requests get 413.
     MAX_REQUEST_BYTES: int = 1_000_000

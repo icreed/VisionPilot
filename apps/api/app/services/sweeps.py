@@ -30,9 +30,15 @@ log = logging.getLogger(__name__)
 class Sweeps:
     """Registered on an APScheduler instance by ``lifespan``."""
 
-    def __init__(self, orchestrator, storage: Storage | None = None) -> None:  # noqa: ANN001
+    def __init__(
+        self,
+        orchestrator,
+        storage: Storage | None = None,
+        devices=None,  # noqa: ANN001
+    ) -> None:
         self.orchestrator = orchestrator
         self.storage = storage
+        self.devices = devices
         # Guards against a slow sweep overlapping its next tick.
         self._running: set[str] = set()
 
@@ -186,6 +192,32 @@ class Sweeps:
             log.error("escalation sweep failed: %s", exc)
         finally:
             self._release("escalate")
+
+    # ------------------------------------------------------------------ devices
+
+    async def mark_stale_devices(self) -> None:
+        """Every 30s: a device silent for three heartbeats is offline and its commands fail."""
+        if self.devices is None or not self._claim("presence"):
+            return
+        try:
+            count = await self.devices.mark_stale_devices()
+            if count:
+                log.warning("presence sweep: %d device(s) went offline", count)
+        except Exception as exc:  # noqa: BLE001
+            log.error("presence sweep failed: %s", exc)
+        finally:
+            self._release("presence")
+
+    async def revert_third_party_devices(self) -> None:
+        """Every 15s: switch off third-party devices whose platform-side on-time ran out."""
+        if self.devices is None or not self._claim("auto-off"):
+            return
+        try:
+            await self.devices.revert_third_party()
+        except Exception as exc:  # noqa: BLE001
+            log.error("auto-off sweep failed: %s", exc)
+        finally:
+            self._release("auto-off")
 
     # ------------------------------------------------------------------ retention
 

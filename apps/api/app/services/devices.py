@@ -1,0 +1,855 @@
+"""Device platform service: provisioning, signed commands, report ingestion, presence.
+
+Principles, each from docs/SECURITY.md and docs/HARDWARE.md:
+
+- A command is a signed envelope. The cloud never assumes success: a command is ``ACKED`` only
+  when the device acked with a matching state. No ack in time is ``EXPIRED`` (retryable with
+  the same ``command_id``), a rejection or an offline device is ``FAILED`` (permanent).
+- Offline devices fail commands. Nothing queues for later, because a stale actuation is worse
+  than a missed one.
+- Reports from devices are signed too. The broker ACL stops cross-device publishing, the
+  signature covers a leaked broker credential, and the org in the topic must match the device.
+- Secrets are shown once. Only a Mosquitto PBKDF2 hash of the broker password and an
+  AES-GCM encrypted signing key are stored.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import logging
+import os
+import secrets
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
+from visionpilot_core.actions.relay import RelayOutcome
+from visionpilot_core.crypto import decrypt_secret, encrypt_secret, sha256_hex
+from visionpilot_core.devices import protocol, topics
+from visionpilot_core.devices.adapters import HttpSender, get_adapter
+from visionpilot_core.devices.safety import (
+    DeviceSafety,
+    SafetyError,
+    check_tier_prerequisites,
+    resolve_duration,
+)
+from visionpilot_core.enums import ActionTier, CommandStatus, DeviceKind, DeviceStatus
+
+from ..db import session_scope
+from ..models import Device, DeviceCommand, DeviceStateLog
+from . import audit
+from .flags import EvalContext, FlagService
+from .mqtt import MqttTransport, MqttUnavailable
+
+log = logging.getLogger(__name__)
+
+FLAG_RELAY_ACTIONS = "feature.relay_actions"
+FLAG_RELAY_KILL = "kill.relay_commands"
+
+MOSQUITTO_PBKDF2_ITERATIONS = 101
+
+
+class DeviceError(Exception):
+    """A device operation was refused. The message is safe to show to the caller."""
+
+
+# ------------------------------------------------------------------ credentials
+
+
+def mosquitto_password_hash(password: str, *, salt: bytes | None = None) -> str:
+    """PBKDF2-SHA512 in Mosquitto 2's ``$7$`` password-file format."""
+    salt = salt or os.urandom(12)
+    digest = hashlib.pbkdf2_hmac(
+        "sha512", password.encode(), salt, MOSQUITTO_PBKDF2_ITERATIONS, dklen=64
+    )
+    return (
+        f"$7${MOSQUITTO_PBKDF2_ITERATIONS}${base64.b64encode(salt).decode()}"
+        f"${base64.b64encode(digest).decode()}"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class IssuedCredentials:
+    """Shown to the caller once. Never stored in this form."""
+
+    device_id: str
+    org_id: str
+    mqtt_username: str
+    mqtt_password: str
+    signing_key: str
+    broker_url: str
+    command_topic: str
+    publish_topics: list[str]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "deviceId": self.device_id,
+            "orgId": self.org_id,
+            "mqttUsername": self.mqtt_username,
+            "mqttPassword": self.mqtt_password,
+            "signingKey": self.signing_key,
+            "brokerUrl": self.broker_url,
+            "commandTopic": self.command_topic,
+            "publishTopics": self.publish_topics,
+        }
+
+
+def _issue_credentials(device: Device, broker_url: str) -> IssuedCredentials:
+    password = secrets.token_urlsafe(32)
+    signing_key = secrets.token_hex(32)
+    device.mqtt_password_hash = mosquitto_password_hash(password)
+    device.signing_key_encrypted = encrypt_secret(signing_key)
+    return IssuedCredentials(
+        device_id=device.id,
+        org_id=device.org_id,
+        mqtt_username=device.id,
+        mqtt_password=password,
+        signing_key=signing_key,
+        broker_url=broker_url,
+        command_topic=topics.cmd_topic(device.org_id, device.id),
+        publish_topics=[
+            topics.topic(device.org_id, device.id, leaf) for leaf in topics.DEVICE_PUBLISH_LEAVES
+        ],
+    )
+
+
+def _signing_key(device: Device) -> bytes:
+    if not device.signing_key_encrypted:
+        raise DeviceError("Device has no credentials")
+    return bytes.fromhex(decrypt_secret(device.signing_key_encrypted))
+
+
+# ------------------------------------------------------------------ registry operations
+
+
+async def load_device(session: AsyncSession, org_id: str, device_id: str) -> Device | None:
+    """Org scoped in the query, never checked afterwards."""
+    return (
+        await session.execute(
+            sa.select(Device).where(Device.id == device_id, Device.org_id == org_id)
+        )
+    ).scalar_one_or_none()
+
+
+def validate_adapter_registration(kind: DeviceKind, address: str, config: dict[str, Any]) -> None:
+    adapter = get_adapter(kind)
+    if adapter is None:
+        raise DeviceError(f"{kind.value} devices are driven by the signed MQTT protocol")
+    from visionpilot_core.devices.adapters import AdapterConfigError
+
+    try:
+        adapter.validate_config(address, config)
+    except AdapterConfigError as exc:
+        raise DeviceError(str(exc)) from exc
+
+
+async def start_provisioning(
+    session: AsyncSession, device: Device, *, ttl_seconds: int
+) -> tuple[str, datetime]:
+    """Issue a one-time claim token. Only its hash is stored."""
+    if device.kind is not DeviceKind.RELAY:
+        raise DeviceError("Only own relay devices are provisioned")
+    if device.status is DeviceStatus.REVOKED:
+        raise DeviceError("Device is revoked")
+    token = "vpt_" + secrets.token_urlsafe(32)
+    device.provisioning_token_hash = sha256_hex(token)
+    device.provisioning_expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
+    await session.flush()
+    return token, device.provisioning_expires_at
+
+
+async def claim_device(
+    session: AsyncSession,
+    token: str,
+    *,
+    broker_url: str,
+    allowed: Callable[[Device], Awaitable[bool]] | None = None,
+) -> IssuedCredentials | None:
+    """Exchange a claim token for credentials, once. ``None`` for any invalid token.
+
+    The same answer for unknown, used and expired tokens, so the endpoint reveals nothing.
+    """
+    device = (
+        await session.execute(
+            sa.select(Device).where(Device.provisioning_token_hash == sha256_hex(token))
+        )
+    ).scalar_one_or_none()
+    if device is None or device.status is DeviceStatus.REVOKED:
+        return None
+    expires = device.provisioning_expires_at
+    if expires is None:
+        return None
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=UTC)
+    if expires <= datetime.now(UTC):
+        return None
+    if allowed is not None and not await allowed(device):
+        return None
+    # Consume before issuing, in the same transaction.
+    consumed = await session.execute(
+        sa.update(Device)
+        .where(Device.id == device.id, Device.provisioning_token_hash == sha256_hex(token))
+        .values(provisioning_token_hash=None, provisioning_expires_at=None)
+    )
+    if consumed.rowcount == 0:
+        return None
+    credentials = _issue_credentials(device, broker_url)
+    await audit.record(
+        session,
+        action="device.claimed",
+        target_type="device",
+        target_id=device.id,
+        org_id=device.org_id,
+    )
+    return credentials
+
+
+async def rotate_credentials(
+    session: AsyncSession, device: Device, *, broker_url: str
+) -> IssuedCredentials:
+    if device.kind is not DeviceKind.RELAY:
+        raise DeviceError("Only own relay devices have broker credentials")
+    if device.status is DeviceStatus.REVOKED:
+        raise DeviceError("Device is revoked")
+    device.provisioning_token_hash = None
+    device.provisioning_expires_at = None
+    credentials = _issue_credentials(device, broker_url)
+    # The old credentials are dead, so the device cannot be trusted as online until it
+    # reconnects with the new ones.
+    if device.status is DeviceStatus.ONLINE:
+        device.status = DeviceStatus.OFFLINE
+    await session.flush()
+    return credentials
+
+
+async def fail_open_commands(session: AsyncSession, device_id: str, reason: str) -> list[str]:
+    ids = (
+        (
+            await session.execute(
+                sa.select(DeviceCommand.command_id).where(
+                    DeviceCommand.device_id == device_id,
+                    DeviceCommand.status.in_([CommandStatus.PENDING, CommandStatus.SENT]),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if ids:
+        await session.execute(
+            sa.update(DeviceCommand)
+            .where(DeviceCommand.command_id.in_(ids))
+            .values(status=CommandStatus.FAILED, error=reason[:500])
+        )
+    return list(ids)
+
+
+async def revoke_device(session: AsyncSession, device: Device) -> list[str]:
+    """Wipe credentials, stop commands. Returns the command ids that were failed.
+
+    Removing the broker ACL entry is the operator's step (``make mosquitto-config`` then a
+    reload), because Mosquitto reads its password and ACL files, not the API's database.
+    """
+    device.status = DeviceStatus.REVOKED
+    device.revoked_at = datetime.now(UTC)
+    device.mqtt_password_hash = None
+    device.signing_key_encrypted = None
+    device.secret_encrypted = None
+    device.provisioning_token_hash = None
+    device.provisioning_expires_at = None
+    failed = await fail_open_commands(session, device.id, "Device revoked")
+    await session.execute(
+        sa.update(DeviceCommand).where(DeviceCommand.device_id == device.id).values(revert_at=None)
+    )
+    await session.flush()
+    return failed
+
+
+def device_safety(device: Device) -> DeviceSafety:
+    return DeviceSafety(
+        fail_safe_configured=device.fail_safe_configured,
+        max_on_seconds=device.max_on_seconds,
+        requires_confirmation=device.requires_confirmation,
+        revoked=device.status is DeviceStatus.REVOKED,
+    )
+
+
+async def validate_relay_action_config(
+    session: AsyncSession, org_id: str, config: dict[str, Any]
+) -> Device:
+    """Called when a RELAY trigger action is saved. Raises :class:`DeviceError`.
+
+    A PHYSICAL action cannot be attached to a device that has no fail-safe state, or to one
+    that belongs to another organisation (reported as not found).
+    """
+    device = await load_device(session, org_id, str(config.get("deviceId") or ""))
+    if device is None:
+        raise DeviceError("Device not found")
+    try:
+        check_tier_prerequisites(ActionTier.PHYSICAL, device_safety(device))
+    except SafetyError as exc:
+        raise DeviceError(str(exc)) from exc
+    return device
+
+
+async def device_requires_confirmation(session: AsyncSession, org_id: str, device_id: str) -> bool:
+    """Used by the orchestrator when planning. An unknown device asks for confirmation, which
+    is the safe direction; dispatch will then fail it permanently."""
+    value = (
+        await session.execute(
+            sa.select(Device.requires_confirmation).where(
+                Device.id == device_id, Device.org_id == org_id
+            )
+        )
+    ).scalar_one_or_none()
+    return True if value is None else bool(value)
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceStateView:
+    online: bool
+    on: bool | None
+    reported_at: datetime | None
+
+
+async def get_device_state(
+    session: AsyncSession, org_id: str, device_id: str
+) -> DeviceStateView | None:
+    """Latest known state, for use as a trigger condition ("only if the siren is off")."""
+    device = await load_device(session, org_id, device_id)
+    if device is None:
+        return None
+    return DeviceStateView(
+        online=device.status is DeviceStatus.ONLINE,
+        on=device.last_state_on,
+        reported_at=device.last_state_at,
+    )
+
+
+# ------------------------------------------------------------------ service
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
+
+
+class DeviceService:
+    """Binds the transport, flags and adapters. One per process; implements ``RelayDispatcher``."""
+
+    def __init__(
+        self,
+        transport: MqttTransport | None,
+        flags: FlagService,
+        *,
+        http_sender: HttpSender | None = None,
+        ack_timeout: float = 10.0,
+        command_ttl: int = protocol.DEFAULT_COMMAND_TTL_SECONDS,
+        heartbeat_seconds: int = 60,
+        missed_heartbeats: int = 3,
+    ) -> None:
+        self.transport = transport
+        self.flags = flags
+        self.http_sender = http_sender
+        self.ack_timeout = ack_timeout
+        self.command_ttl = command_ttl
+        self.heartbeat_seconds = heartbeat_seconds
+        self.missed_heartbeats = missed_heartbeats
+        self._waiters: dict[str, asyncio.Event] = {}
+        if transport is not None:
+            transport.set_handler(self.handle_message)
+
+    # ---------------------------------------------------------- flags
+
+    async def relay_commands_allowed(self, session: AsyncSession, org_id: str) -> bool:
+        ctx = EvalContext(org_id=org_id)
+        return await self.flags.is_enabled(
+            session, FLAG_RELAY_KILL, ctx
+        ) and await self.flags.is_enabled(session, FLAG_RELAY_ACTIONS, ctx)
+
+    # ---------------------------------------------------------- RelayDispatcher
+
+    async def dispatch(
+        self,
+        *,
+        org_id: str,
+        device_id: str,
+        state: bool,
+        duration_s: int | None,
+        command_id: str,
+        event_id: str | None,
+        actor_id: str | None = None,
+    ) -> RelayOutcome:
+        """Send one command and wait for the device to confirm it."""
+        try:
+            return await self._dispatch(
+                org_id=org_id,
+                device_id=device_id,
+                state=state,
+                duration_s=duration_s,
+                command_id=command_id,
+                event_id=event_id,
+                actor_id=actor_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - never let a device fault escape the orchestrator
+            log.exception("relay dispatch failed: %s", exc)
+            return RelayOutcome(False, command_id, f"Internal error: {type(exc).__name__}", True)
+
+    async def _dispatch(
+        self,
+        *,
+        org_id: str,
+        device_id: str,
+        state: bool,
+        duration_s: int | None,
+        command_id: str,
+        event_id: str | None,
+        actor_id: str | None,
+    ) -> RelayOutcome:
+        async with session_scope() as session:
+            # Turning off is always allowed: a kill switch must stop actuation, never leave an
+            # output stuck on.
+            if state and not await self.relay_commands_allowed(session, org_id):
+                return RelayOutcome(False, command_id, "Relay commands are disabled", False)
+
+            device = await load_device(session, org_id, device_id)
+            if device is None:
+                return RelayOutcome(False, command_id, "Device not found", False)
+            try:
+                if state:
+                    check_tier_prerequisites(ActionTier.PHYSICAL, device_safety(device))
+                duration = resolve_duration(state, duration_s, device.max_on_seconds)
+            except SafetyError as exc:
+                return RelayOutcome(False, command_id, str(exc), False)
+
+            existing = (
+                await session.execute(
+                    sa.select(DeviceCommand).where(DeviceCommand.command_id == command_id)
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                if existing.org_id != org_id or existing.device_id != device_id:
+                    return RelayOutcome(False, command_id, "Command id conflict", False)
+                if existing.status is CommandStatus.ACKED:
+                    return RelayOutcome(True, command_id)
+                if existing.status is CommandStatus.FAILED:
+                    return RelayOutcome(False, command_id, existing.error or "Failed", False)
+
+            unavailable = self._unavailable_reason(device)
+            if unavailable is not None:
+                await self._record_failure(
+                    session,
+                    existing,
+                    device,
+                    command_id,
+                    state,
+                    duration,
+                    event_id,
+                    actor_id,
+                    unavailable,
+                )
+                return RelayOutcome(False, command_id, unavailable, False)
+
+            now = datetime.now(UTC)
+            command = existing or DeviceCommand(
+                org_id=org_id,
+                device_id=device.id,
+                command_id=command_id,
+                desired_state=state,
+                duration_s=duration,
+                nonce="",
+                expires_at=now,
+                event_id=event_id,
+                actor_id=actor_id,
+            )
+            if existing is not None:
+                command.attempts += 1
+            envelope = None
+            if device.kind is DeviceKind.RELAY:
+                if self.transport is None:
+                    return RelayOutcome(False, command_id, "MQTT is not configured", False)
+                envelope = protocol.build_command(
+                    _signing_key(device),
+                    device_id=device.id,
+                    command_id=command_id,
+                    state=state,
+                    duration_s=duration,
+                    ttl_seconds=self.command_ttl,
+                    now=now,
+                )
+                command.nonce = envelope.nonce
+                command.expires_at = protocol.expiry_datetime(envelope)
+            else:
+                command.nonce = protocol.new_nonce()
+                command.expires_at = now + timedelta(seconds=self.command_ttl)
+            command.status = CommandStatus.SENT
+            command.error = None
+            session.add(command)
+            await session.commit()
+
+            if envelope is None:
+                return await self._drive_third_party(session, device, command, state, duration)
+
+            event = self._waiters.setdefault(command_id, asyncio.Event())
+            topic = topics.cmd_topic(device.org_id, device.id)
+            try:
+                await self.transport.publish(
+                    topic, protocol.canonical_json(envelope.model_dump(mode="json")), qos=1
+                )
+            except MqttUnavailable as exc:
+                self._waiters.pop(command_id, None)
+                command.status = CommandStatus.EXPIRED
+                command.error = f"Broker unavailable: {exc}"[:500]
+                await session.commit()
+                return RelayOutcome(False, command_id, "Message broker unavailable", True)
+
+        return await self._await_ack(command_id, event)
+
+    def _unavailable_reason(self, device: Device) -> str | None:
+        if device.status is DeviceStatus.REVOKED:
+            return "Device is revoked"
+        if device.status is DeviceStatus.UNPROVISIONED:
+            return "Device has not been activated yet"
+        if device.status is DeviceStatus.OFFLINE or device.status is DeviceStatus.ERROR:
+            return "Device is offline"
+        return None
+
+    async def _record_failure(  # noqa: PLR0913
+        self,
+        session: AsyncSession,
+        existing: DeviceCommand | None,
+        device: Device,
+        command_id: str,
+        state: bool,
+        duration: int | None,
+        event_id: str | None,
+        actor_id: str | None,
+        reason: str,
+    ) -> None:
+        command = existing or DeviceCommand(
+            org_id=device.org_id,
+            device_id=device.id,
+            command_id=command_id,
+            desired_state=state,
+            duration_s=duration,
+            nonce="",
+            expires_at=datetime.now(UTC),
+            event_id=event_id,
+            actor_id=actor_id,
+        )
+        command.status = CommandStatus.FAILED
+        command.error = reason
+        session.add(command)
+
+    async def _await_ack(self, command_id: str, event: asyncio.Event) -> RelayOutcome:
+        deadline = asyncio.get_running_loop().time() + self.ack_timeout
+        try:
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=min(remaining, 1.0))
+                except TimeoutError:
+                    pass
+                # The DB is the source of truth. Another replica may have taken the ack.
+                outcome = await self._outcome_from_db(command_id)
+                if outcome is not None:
+                    return outcome
+        finally:
+            self._waiters.pop(command_id, None)
+
+        async with session_scope() as session:
+            result = await session.execute(
+                sa.update(DeviceCommand)
+                .where(
+                    DeviceCommand.command_id == command_id,
+                    DeviceCommand.status == CommandStatus.SENT,
+                )
+                .values(status=CommandStatus.EXPIRED, error="No ack from device before timeout")
+            )
+        if result.rowcount == 0:
+            outcome = await self._outcome_from_db(command_id)
+            if outcome is not None:
+                return outcome
+        return RelayOutcome(False, command_id, "No ack from device before timeout", True)
+
+    async def _outcome_from_db(self, command_id: str) -> RelayOutcome | None:
+        async with session_scope() as session:
+            row = (
+                await session.execute(
+                    sa.select(DeviceCommand.status, DeviceCommand.error).where(
+                        DeviceCommand.command_id == command_id
+                    )
+                )
+            ).one_or_none()
+        if row is None:
+            return RelayOutcome(False, command_id, "Command vanished", False)
+        status, error = row
+        if status is CommandStatus.ACKED:
+            return RelayOutcome(True, command_id)
+        if status is CommandStatus.FAILED:
+            return RelayOutcome(False, command_id, error or "Device rejected the command", False)
+        return None
+
+    async def _drive_third_party(
+        self,
+        session: AsyncSession,
+        device: Device,
+        command: DeviceCommand,
+        state: bool,
+        duration: int | None,
+    ) -> RelayOutcome:
+        adapter = get_adapter(device.kind)
+        if adapter is None or self.http_sender is None:
+            command.status = CommandStatus.FAILED
+            command.error = "No adapter available for this device"
+            await session.commit()
+            return RelayOutcome(False, command.command_id, command.error, False)
+
+        secret = decrypt_secret(device.secret_encrypted) if device.secret_encrypted else None
+        result = await adapter.set_state(
+            self.http_sender, device.address, device.config or {}, secret, state, duration
+        )
+        now = datetime.now(UTC)
+        if result.ok:
+            command.status = CommandStatus.ACKED
+            command.acked_at = now
+            # Third-party devices cannot be trusted to turn themselves off, so the platform
+            # schedules the off command itself.
+            command.revert_at = now + timedelta(seconds=duration) if state and duration else None
+            if not state:
+                await session.execute(
+                    sa.update(DeviceCommand)
+                    .where(DeviceCommand.device_id == device.id)
+                    .values(revert_at=None)
+                )
+                command.revert_at = None
+            device.last_state_on = state
+            device.last_state_at = now
+            await session.commit()
+            return RelayOutcome(True, command.command_id)
+
+        command.status = CommandStatus.EXPIRED if result.retryable else CommandStatus.FAILED
+        command.error = (result.error or "Device error")[:500]
+        await session.commit()
+        return RelayOutcome(False, command.command_id, command.error, result.retryable)
+
+    # ---------------------------------------------------------- inbound
+
+    async def handle_message(self, topic: str, payload: bytes) -> None:
+        parsed = topics.parse_topic(topic)
+        if parsed is None:
+            return
+        try:
+            async with session_scope() as session:
+                device = await load_device(session, parsed.org_id, parsed.device_id)
+                if (
+                    device is None
+                    or device.kind is not DeviceKind.RELAY
+                    or device.status is DeviceStatus.REVOKED
+                    or not device.signing_key_encrypted
+                ):
+                    log.warning("ignoring %s message for unknown or revoked device", parsed.leaf)
+                    return
+                if parsed.leaf == topics.LWT:
+                    # The will is broker generated and cannot be signed. It can only move a
+                    # device towards offline, which is the safe direction.
+                    if payload.strip().lower() == b"offline":
+                        await self.set_offline(session, device, "Last will received")
+                    return
+                key = _signing_key(device)
+                if parsed.leaf == topics.ACK:
+                    ack = protocol.parse_report(protocol.AckMessage, payload)
+                    if ack is None or protocol.verify_report(
+                        key, ack, expected_device_id=device.id
+                    ):
+                        log.warning("rejected ack for %s", device.id)
+                        return
+                    await self._apply_ack(session, device, ack)
+                else:
+                    report = protocol.parse_report(protocol.StateReport, payload)
+                    if report is None or protocol.verify_report(
+                        key, report, expected_device_id=device.id
+                    ):
+                        log.warning("rejected %s report for %s", parsed.leaf, device.id)
+                        return
+                    await self._apply_report(session, device, report)
+        except Exception as exc:  # noqa: BLE001
+            log.error("device message handling failed on %s: %s", topic, exc)
+
+    async def _apply_ack(
+        self, session: AsyncSession, device: Device, ack: protocol.AckMessage
+    ) -> None:
+        command = (
+            await session.execute(
+                sa.select(DeviceCommand).where(
+                    DeviceCommand.command_id == ack.command_id,
+                    DeviceCommand.device_id == device.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if command is None or command.status is not CommandStatus.SENT:
+            # Late or duplicate ack: the first outcome stands.
+            return
+        if ack.status != "accepted":
+            command.status = CommandStatus.FAILED
+            command.error = f"Device rejected: {ack.reason or 'no reason given'}"[:500]
+        elif ack.state is None or ack.state != command.desired_state:
+            command.status = CommandStatus.FAILED
+            command.error = "Device state does not match the request"
+        else:
+            command.status = CommandStatus.ACKED
+            command.acked_at = datetime.now(UTC)
+            command.error = None
+        await session.commit()
+        waiter = self._waiters.get(command.command_id)
+        if waiter is not None:
+            waiter.set()
+
+    async def _apply_report(
+        self, session: AsyncSession, device: Device, report: protocol.StateReport
+    ) -> None:
+        now = datetime.now(UTC)
+        previous_status = device.status
+        previous_state = device.last_state_on
+        if not report.online:
+            await self.set_offline(session, device, "Device reported offline")
+            return
+        device.last_seen_at = now
+        device.status = DeviceStatus.ONLINE
+        if report.firmware_version:
+            device.firmware_version = report.firmware_version
+        device.last_state_on = report.relay_on
+        device.last_power_w = report.power_w
+        device.last_state_at = now
+
+        changed = previous_state != report.relay_on or previous_status is not DeviceStatus.ONLINE
+        if changed:
+            session.add(
+                DeviceStateLog(
+                    device_id=device.id,
+                    org_id=device.org_id,
+                    reported_state=report.relay_on,
+                    online=True,
+                    power_w=report.power_w,
+                    at=now,
+                )
+            )
+        if previous_status is DeviceStatus.UNPROVISIONED:
+            await audit.record(
+                session,
+                action="device.activated",
+                target_type="device",
+                target_id=device.id,
+                org_id=device.org_id,
+            )
+        await session.commit()
+
+    async def set_offline(self, session: AsyncSession, device: Device, reason: str) -> None:
+        if device.status is not DeviceStatus.ONLINE:
+            return
+        now = datetime.now(UTC)
+        device.status = DeviceStatus.OFFLINE
+        session.add(
+            DeviceStateLog(
+                device_id=device.id,
+                org_id=device.org_id,
+                reported_state=device.last_state_on,
+                online=False,
+                at=now,
+            )
+        )
+        failed = await fail_open_commands(session, device.id, "Device went offline")
+        # The alert: an audit entry that the notification layer and the console surface.
+        await audit.record(
+            session,
+            action="device.offline",
+            target_type="device",
+            target_id=device.id,
+            org_id=device.org_id,
+            metadata={"reason": reason, "failedCommands": len(failed)},
+        )
+        await session.commit()
+        for command_id in failed:
+            waiter = self._waiters.get(command_id)
+            if waiter is not None:
+                waiter.set()
+
+    # ---------------------------------------------------------- sweeps
+
+    async def mark_stale_devices(self) -> int:
+        """Offline after ``missed_heartbeats`` silent intervals, in case the will was lost."""
+        cutoff = datetime.now(UTC) - timedelta(
+            seconds=self.heartbeat_seconds * self.missed_heartbeats
+        )
+        count = 0
+        async with session_scope() as session:
+            stale = (
+                (
+                    await session.execute(
+                        sa.select(Device)
+                        .where(
+                            Device.kind == DeviceKind.RELAY,
+                            Device.status == DeviceStatus.ONLINE,
+                            Device.last_seen_at < cutoff,
+                        )
+                        .limit(500)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for device in stale:
+                await self.set_offline(session, device, "Missed heartbeats")
+                count += 1
+        return count
+
+    async def revert_third_party(self) -> int:
+        """Turn off third-party devices whose platform-side on-time has elapsed."""
+        now = datetime.now(UTC)
+        async with session_scope() as session:
+            due = (
+                await session.execute(
+                    sa.select(
+                        DeviceCommand.id,
+                        DeviceCommand.org_id,
+                        DeviceCommand.device_id,
+                        DeviceCommand.command_id,
+                    )
+                    .where(
+                        DeviceCommand.revert_at.is_not(None),
+                        DeviceCommand.revert_at <= now,
+                        DeviceCommand.status == CommandStatus.ACKED,
+                    )
+                    .limit(200)
+                )
+            ).all()
+            if due:
+                # Clear first: a failed off command is alerted, not retried forever.
+                await session.execute(
+                    sa.update(DeviceCommand)
+                    .where(DeviceCommand.id.in_([row[0] for row in due]))
+                    .values(revert_at=None)
+                )
+        reverted = 0
+        for _id, org_id, device_id, command_id in due:
+            outcome = await self.dispatch(
+                org_id=org_id,
+                device_id=device_id,
+                state=False,
+                duration_s=None,
+                command_id=f"rev_{command_id}"[:64],
+                event_id=None,
+            )
+            if outcome.ok:
+                reverted += 1
+            else:
+                log.error("auto-off failed for %s: %s", device_id, outcome.error)
+        return reverted

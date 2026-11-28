@@ -32,7 +32,9 @@ from visionpilot_core.enums import (
     ActionTier,
     ActionType,
     Capability,
+    CommandStatus,
     DeliveryStatus,
+    DeviceKind,
     DeviceStatus,
     DeviceTransport,
     EventStatus,
@@ -758,7 +760,11 @@ class Device(Base, TimestampMixin):
     """IoT targets. Modelled now so RELAY actions can reference them when built."""
 
     __tablename__ = "devices"
-    __table_args__ = (sa.Index("ix_devices_org", "org_id"),)
+    __table_args__ = (
+        sa.Index("ix_devices_org", "org_id"),
+        sa.Index("ix_devices_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_devices_status_seen", "status", "last_seen_at"),
+    )
 
     id: Mapped[str] = _id_column("dev")
     org_id: Mapped[str] = mapped_column(
@@ -789,4 +795,95 @@ class Device(Base, TimestampMixin):
 
     last_seen_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
+    kind: Mapped[DeviceKind] = mapped_column(
+        _enum(DeviceKind, "device_kind"),
+        default=DeviceKind.RELAY,
+        server_default=DeviceKind.RELAY.value,
+        nullable=False,
+    )
+    firmware_version: Mapped[str | None] = mapped_column(sa.String(40))
+
+    #: True once the installer has explicitly chosen the fail-safe state. ``fail_safe_state``
+    #: alone cannot say that, because its default (False) is also a valid choice. PHYSICAL
+    #: actions are refused on a device where this is false.
+    fail_safe_configured: Mapped[bool] = mapped_column(
+        default=False, server_default=sa.false(), nullable=False
+    )
+    #: Platform-side cap on any "on" duration. Own hardware enforces the same cap on-device.
+    max_on_seconds: Mapped[int] = mapped_column(default=300, server_default="300", nullable=False)
+
+    #: Mosquitto PBKDF2 hash of the broker password. The password itself is shown once.
+    mqtt_password_hash: Mapped[str | None] = mapped_column(sa.String(200))
+    #: Per-device HMAC key, AES-GCM encrypted. Needed server-side to sign commands.
+    signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    #: Third-party bearer token, password or header value, encrypted. Never returned.
+    secret_encrypted: Mapped[str | None] = mapped_column(sa.String(1000))
+    provisioning_token_hash: Mapped[str | None] = mapped_column(
+        sa.String(64), unique=True, index=True
+    )
+    provisioning_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    #: Latest reported output state, updated in place. History goes to ``DeviceStateLog``
+    #: only when the state changes.
+    last_state_on: Mapped[bool | None] = mapped_column()
+    last_power_w: Mapped[float | None] = mapped_column()
+    last_state_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
     org: Mapped[Organization] = relationship(back_populates="devices")
+
+
+class DeviceCommand(Base, TimestampMixin):
+    """One signed command to a device. ``command_id`` is the idempotency key."""
+
+    __tablename__ = "device_commands"
+    __table_args__ = (
+        sa.Index("ix_device_commands_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_device_commands_device_created_id", "device_id", "created_at", "id"),
+        sa.Index("ix_device_commands_status_expires", "status", "expires_at"),
+        sa.Index("ix_device_commands_revert", "revert_at"),
+    )
+
+    id: Mapped[str] = _id_column("dcm")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    device_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    command_id: Mapped[str] = mapped_column(sa.String(64), unique=True, nullable=False)
+    desired_state: Mapped[bool] = mapped_column(nullable=False)
+    duration_s: Mapped[int | None] = mapped_column()
+    status: Mapped[CommandStatus] = mapped_column(
+        _enum(CommandStatus, "command_status"), default=CommandStatus.PENDING, nullable=False
+    )
+    #: Nonce of the most recent send. A retry gets a fresh one.
+    nonce: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    attempts: Mapped[int] = mapped_column(default=1, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    event_id: Mapped[str | None] = mapped_column(sa.ForeignKey("events.id", ondelete="SET NULL"))
+    #: User who issued a manual test command. Null for trigger-driven commands.
+    actor_id: Mapped[str | None] = mapped_column(sa.String(32))
+    acked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(sa.String(500))
+    #: Third-party devices get no on-device timer we can trust, so the platform turns them off.
+    revert_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+class DeviceStateLog(Base):
+    """State history, written only when the reported state changes."""
+
+    __tablename__ = "device_state_log"
+    __table_args__ = (sa.Index("ix_device_state_log_device_at_id", "device_id", "at", "id"),)
+
+    id: Mapped[str] = _id_column("dsl")
+    device_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    reported_state: Mapped[bool | None] = mapped_column()
+    online: Mapped[bool] = mapped_column(default=True, nullable=False)
+    power_w: Mapped[float | None] = mapped_column()
+    at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=_now, nullable=False)

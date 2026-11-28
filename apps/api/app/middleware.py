@@ -134,7 +134,7 @@ class RateLimitConfig:
     write_window: float = 60.0
 
 
-_AUTH_PATH = re.compile(r"^/api/auth/(login|refresh)$")
+_AUTH_PATH = re.compile(r"^/api/(auth/(login|refresh)|devices/claim)$")
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 

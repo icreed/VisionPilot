@@ -19,7 +19,10 @@ from visionpilot_core.enums import (
     ActionTier,
     ActionType,
     Capability,
+    CommandStatus,
     DeliveryStatus,
+    DeviceKind,
+    DeviceStatus,
     EventStatus,
     FeedbackVerdict,
     MediaKind,
@@ -473,6 +476,101 @@ class ReadyResponse(CamelModel):
     status: str
     checks: dict[str, ReadyCheck]
     pipeline: dict[str, int | None]
+
+
+# ---------------------------------------------------------------- devices
+
+
+class DeviceCreate(CamelModel):
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    kind: DeviceKind = DeviceKind.RELAY
+    #: Third-party devices only: public https URL (base URL, or a template for WEBHOOK).
+    address: Annotated[str | None, Field(max_length=300)] = None
+    #: Adapter settings, for example ``{"entity_id": "switch.siren"}`` or webhook method and body.
+    config: dict[str, Any] = Field(default_factory=dict)
+    #: Third-party token, password or header value. Write-only, stored encrypted.
+    secret: Annotated[str | None, Field(max_length=500)] = None
+    #: What the output does on power or connection loss. Required before any action can use
+    #: the device; ``None`` means the installer has not decided yet.
+    fail_safe_state: bool | None = None
+    max_on_seconds: Annotated[int, Field(ge=1, le=3600)] = 300
+    requires_confirmation: bool = False
+    #: Third-party setup must state that the installer checked what the switch controls.
+    confirm_target: bool = False
+
+
+class DeviceUpdate(CamelModel):
+    name: Annotated[str | None, Field(min_length=1, max_length=120)] = None
+    fail_safe_state: bool | None = None
+    max_on_seconds: Annotated[int | None, Field(ge=1, le=3600)] = None
+    requires_confirmation: bool | None = None
+
+
+class DeviceOut(CamelModel):
+    id: str
+    name: str
+    kind: DeviceKind
+    status: DeviceStatus
+    #: ``own`` for our relay, ``third_party`` for adapters (lower trust, no signed ack).
+    trust_tier: str
+    #: Address with any query string removed, since it can carry tokens.
+    address: str
+    fail_safe_state: bool
+    fail_safe_configured: bool
+    max_on_seconds: int
+    requires_confirmation: bool
+    firmware_version: str | None = None
+    has_credentials: bool
+    last_seen_at: datetime | None = None
+    last_state_on: bool | None = None
+    last_power_w: float | None = None
+    last_state_at: datetime | None = None
+    created_at: datetime
+    #: Shown by the UI next to the device.
+    notice: str
+
+
+class DeviceProvisionOut(CamelModel):
+    token: str
+    expires_at: datetime
+
+
+class DeviceClaimRequest(CamelModel):
+    token: Annotated[str, Field(min_length=20, max_length=200)]
+
+
+class DeviceCommandRequest(CamelModel):
+    state: bool
+    duration_seconds: Annotated[int | None, Field(ge=1, le=3600)] = None
+
+
+class DeviceCommandOut(CamelModel):
+    id: str
+    command_id: str
+    device_id: str
+    desired_state: bool
+    duration_s: int | None = None
+    status: CommandStatus
+    attempts: int
+    expires_at: datetime
+    event_id: str | None = None
+    acked_at: datetime | None = None
+    error: str | None = None
+    created_at: datetime
+
+
+class DeviceTestOut(CamelModel):
+    ok: bool
+    error: str | None = None
+    command: DeviceCommandOut | None = None
+
+
+class DeviceStateOut(CamelModel):
+    id: str
+    reported_state: bool | None = None
+    online: bool
+    power_w: float | None = None
+    at: datetime
 
 
 # Resolve the forward references declared above.

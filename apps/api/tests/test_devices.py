@@ -1,0 +1,1172 @@
+"""Device platform: routes, provisioning, signed command flow, safety gating, presence."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+import sqlalchemy as sa
+from httpx import AsyncClient
+from visionpilot_core.actions.relay import set_relay_dispatcher
+from visionpilot_core.crypto import decrypt_secret
+from visionpilot_core.devices import protocol, topics
+from visionpilot_core.devices.adapters import HttpRequest, HttpResponse, UnsafeTarget
+from visionpilot_core.enums import (
+    ActionTier,
+    ActionType,
+    CommandStatus,
+    DeliveryStatus,
+    DeviceStatus,
+    EventStatus,
+    PipelineStage,
+)
+
+from app.models import (
+    ActionDelivery,
+    AuditLog,
+    Device,
+    DeviceCommand,
+    DeviceStateLog,
+    Event,
+    Trigger,
+    TriggerAction,
+)
+from app.services.devices import DeviceService, get_device_state, mosquitto_password_hash
+from app.services.flags import ensure_defaults
+from app.services.mosquitto_export import render_acl, render_passwd
+from app.services.mqtt import FakeTransport, Published
+from app.services.orchestrator import ActionOrchestrator
+from app.services.safefetch import ResponseTooLarge, safe_request
+
+# ------------------------------------------------------------------ harness
+
+
+class SimulatedDevice:
+    """Plays the firmware: verifies commands the way the device does and replies signed."""
+
+    def __init__(self, transport: FakeTransport, org_id: str, device_id: str, key: bytes) -> None:
+        self.transport = transport
+        self.org_id = org_id
+        self.device_id = device_id
+        self.key = key
+        self.nonces = protocol.NonceWindow()
+        self.acks: dict[str, protocol.AckMessage] = {}
+        self.relay_on = False
+        self.actuations = 0
+        #: ack | silent | reject | wrong_state
+        self.behaviour = "ack"
+        self.rejections: list[protocol.Rejection] = []
+        transport.hooks.append(self._on_publish)
+
+    def topic(self, leaf: str) -> str:
+        return topics.topic(self.org_id, self.device_id, leaf)
+
+    async def _on_publish(self, message: Published) -> None:
+        if message.topic != self.topic(topics.CMD):
+            return
+        envelope = protocol.parse_command(message.payload)
+        assert envelope is not None
+        if envelope.command_id in self.acks:
+            # Idempotent: repeat the earlier ack, never actuate again.
+            await self._send(self.acks[envelope.command_id])
+            return
+        rejection = protocol.verify_command(
+            self.key, envelope, expected_device_id=self.device_id, nonces=self.nonces
+        )
+        if rejection is not None:
+            self.rejections.append(rejection)
+            return
+        if self.behaviour == "silent":
+            return
+        params = protocol.command_params(envelope)
+        accepted = self.behaviour != "reject"
+        if accepted:
+            self.relay_on = params.state
+            self.actuations += 1
+        reported = (not params.state) if self.behaviour == "wrong_state" else self.relay_on
+        ack = protocol.build_ack(
+            self.key,
+            device_id=self.device_id,
+            command_id=envelope.command_id,
+            accepted=accepted,
+            state=reported,
+            reason=None if accepted else "rate_limited",
+        )
+        self.acks[envelope.command_id] = ack
+        await self._send(ack)
+
+    async def _send(self, ack: protocol.AckMessage) -> None:
+        await self.transport.inject(self.topic(topics.ACK), ack.model_dump_json().encode())
+
+    async def heartbeat(self, **extra) -> None:  # noqa: ANN003
+        report = protocol.build_state_report(
+            self.key, device_id=self.device_id, relay_on=self.relay_on, **extra
+        )
+        await self.transport.inject(self.topic(topics.HEARTBEAT), report.model_dump_json().encode())
+
+
+class Env:
+    def __init__(self, client: AsyncClient, transport: FakeTransport, service: DeviceService):
+        self.client = client
+        self.transport = transport
+        self.service = service
+
+    @property
+    def commands(self) -> list[Published]:
+        return [m for m in self.transport.published if m.topic.endswith("/cmd")]
+
+
+class FakeHttp:
+    def __init__(self) -> None:
+        self.requests: list[HttpRequest] = []
+        self.response = HttpResponse(200, b"{}")
+        self.blocked = False
+
+    async def __call__(self, request: HttpRequest) -> HttpResponse:
+        if self.blocked:
+            raise UnsafeTarget("blocked")
+        self.requests.append(request)
+        return self.response
+
+
+@pytest.fixture
+async def env(client: AsyncClient, session_factory):  # noqa: ANN001, ANN201
+    app = client._app  # type: ignore[attr-defined]
+    async with session_factory() as session:
+        await ensure_defaults(session)
+        await session.execute(
+            sa.text(
+                "UPDATE feature_flags SET enabled = 1 "
+                "WHERE key IN ('feature.devices', 'feature.relay_actions')"
+            )
+        )
+        await session.commit()
+    app.state.flags.invalidate()
+    transport = FakeTransport()
+    http = FakeHttp()
+    service = DeviceService(
+        transport, app.state.flags, http_sender=http, ack_timeout=0.4, command_ttl=30
+    )
+    app.state.devices = service
+    set_relay_dispatcher(service)
+    e = Env(client, transport, service)
+    e.http = http  # type: ignore[attr-defined]
+    yield e
+    set_relay_dispatcher(None)
+
+
+async def _create(env: Env, headers: dict, name: str = "Siren", **overrides) -> dict:  # noqa: ANN003
+    body = {"name": name, "failSafeState": False, "maxOnSeconds": 60, **overrides}
+    response = await env.client.post("/api/devices", headers=headers, json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def _provision(env: Env, headers: dict, device: dict, seeded: dict) -> SimulatedDevice:
+    token = (
+        await env.client.post(f"/api/devices/{device['id']}/provision", headers=headers)
+    ).json()["token"]
+    claimed = await env.client.post("/api/devices/claim", json={"token": token})
+    assert claimed.status_code == 200, claimed.text
+    creds = claimed.json()
+    sim = SimulatedDevice(
+        env.transport, seeded["org_id"], device["id"], bytes.fromhex(creds["signingKey"])
+    )
+    sim.creds = creds  # type: ignore[attr-defined]
+    return sim
+
+
+async def _online_device(env: Env, headers: dict, seeded: dict, **overrides) -> SimulatedDevice:  # noqa: ANN003
+    device = await _create(env, headers, **overrides)
+    sim = await _provision(env, headers, device, seeded)
+    await sim.heartbeat()
+    return sim
+
+
+# ------------------------------------------------------------------ flag and isolation
+
+
+class TestFlagAndIsolation:
+    async def test_routes_are_404_while_the_flag_is_off(
+        self, client: AsyncClient, seeded: dict, auth
+    ) -> None:
+        headers = await auth(seeded["owner_email"])
+        assert (await client.get("/api/devices", headers=headers)).status_code == 404
+
+    async def test_members_read_but_cannot_write(self, env: Env, seeded: dict, auth) -> None:
+        member = await auth(seeded["member_email"])
+        assert (await env.client.get("/api/devices", headers=member)).status_code == 200
+        response = await env.client.post("/api/devices", headers=member, json={"name": "x"})
+        assert response.status_code == 403
+
+    async def test_other_org_cannot_see_or_touch_a_device(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        intruder = await auth(seeded["intruder_email"])
+        device = await _create(env, owner)
+        for method, path in (
+            ("GET", ""),
+            ("POST", "/provision"),
+            ("POST", "/rotate-credentials"),
+            ("POST", "/revoke"),
+            ("GET", "/commands"),
+            ("GET", "/states"),
+        ):
+            response = await env.client.request(
+                method, f"/api/devices/{device['id']}{path}", headers=intruder
+            )
+            assert response.status_code == 404, (method, path)
+        listing = await env.client.get("/api/devices", headers=intruder)
+        assert listing.json()["items"] == []
+
+    async def test_list_is_keyset_paginated(self, env: Env, seeded: dict, auth) -> None:
+        owner = await auth(seeded["owner_email"])
+        for i in range(5):
+            await _create(env, owner, name=f"d{i}")
+        seen: list[str] = []
+        cursor = None
+        for _ in range(5):
+            params = {"limit": 2, **({"cursor": cursor} if cursor else {})}
+            page = (await env.client.get("/api/devices", headers=owner, params=params)).json()
+            seen += [d["id"] for d in page["items"]]
+            cursor = page["nextCursor"]
+            if cursor is None:
+                break
+        assert len(seen) == 5 and len(set(seen)) == 5
+        bad = await env.client.get("/api/devices", headers=owner, params={"cursor": "x.y"})
+        assert bad.status_code == 400
+
+
+# ------------------------------------------------------------------ provisioning
+
+
+class TestProvisioning:
+    async def test_new_own_device_is_unprovisioned_with_a_cmd_topic(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        device = await _create(env, owner)
+        assert device["status"] == "UNPROVISIONED"
+        assert device["address"] == f"vp/{seeded['org_id']}/{device['id']}/cmd"
+        assert device["trustTier"] == "own"
+        assert "dry contact" in device["notice"]
+        assert device["hasCredentials"] is False
+
+    async def test_token_is_one_time_and_credentials_are_stored_hashed(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        device = await _create(env, owner)
+        token = (
+            await env.client.post(f"/api/devices/{device['id']}/provision", headers=owner)
+        ).json()["token"]
+
+        first = await env.client.post("/api/devices/claim", json={"token": token})
+        assert first.status_code == 200
+        creds = first.json()
+        assert creds["mqttUsername"] == device["id"]
+        assert creds["commandTopic"] == device["address"]
+        second = await env.client.post("/api/devices/claim", json={"token": token})
+        assert second.status_code == 404
+
+        async with session_factory() as session:
+            row = (
+                await session.execute(sa.select(Device).where(Device.id == device["id"]))
+            ).scalar_one()
+        assert row.mqtt_password_hash.startswith("$7$101$")
+        assert creds["mqttPassword"] not in row.mqtt_password_hash
+        assert creds["signingKey"] not in row.signing_key_encrypted
+        assert decrypt_secret(row.signing_key_encrypted) == creds["signingKey"]
+        assert row.provisioning_token_hash is None
+        # Nothing secret comes back from the read endpoints.
+        shown = (await env.client.get(f"/api/devices/{device['id']}", headers=owner)).text
+        assert creds["mqttPassword"] not in shown and creds["signingKey"] not in shown
+
+    async def test_unknown_expired_and_garbage_tokens_get_the_same_answer(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        device = await _create(env, owner)
+        token = (
+            await env.client.post(f"/api/devices/{device['id']}/provision", headers=owner)
+        ).json()["token"]
+        async with session_factory() as session:
+            await session.execute(
+                sa.update(Device)
+                .where(Device.id == device["id"])
+                .values(provisioning_expires_at=datetime.now(UTC) - timedelta(seconds=1))
+            )
+            await session.commit()
+        responses = [
+            await env.client.post("/api/devices/claim", json={"token": t})
+            for t in (token, "vpt_" + "x" * 40)
+        ]
+        assert {r.status_code for r in responses} == {404}
+        assert len({r.text for r in responses}) == 1
+
+    async def test_first_signed_heartbeat_activates_the_device(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        device = await _create(env, owner)
+        sim = await _provision(env, owner, device, seeded)
+        assert (await env.client.get(f"/api/devices/{device['id']}", headers=owner)).json()[
+            "status"
+        ] == "UNPROVISIONED"
+        await sim.heartbeat(firmware_version="1.0.3", power_w=2.5)
+        shown = (await env.client.get(f"/api/devices/{device['id']}", headers=owner)).json()
+        assert shown["status"] == "ONLINE"
+        assert shown["firmwareVersion"] == "1.0.3"
+        assert shown["lastPowerW"] == 2.5
+        async with session_factory() as session:
+            audited = (
+                (
+                    await session.execute(
+                        sa.select(AuditLog.action).where(AuditLog.target_id == device["id"])
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert "device.activated" in audited
+
+    async def test_forged_and_misrouted_reports_are_ignored(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        device = await _create(env, owner)
+        sim = await _provision(env, owner, device, seeded)
+        good = protocol.build_state_report(sim.key, device_id=device["id"], relay_on=False)
+        forged = good.model_copy(update={"relay_on": True})
+        wrong_key = protocol.build_state_report(bytes(32), device_id=device["id"], relay_on=False)
+        for payload in (forged, wrong_key):
+            await env.transport.inject(sim.topic("hb"), payload.model_dump_json().encode())
+        await env.transport.inject(sim.topic("hb"), b"not json")
+        # Right device id, wrong org segment: must not resolve to this device.
+        await env.transport.inject(
+            topics.topic(seeded["other_org_id"], device["id"], "hb"),
+            good.model_dump_json().encode(),
+        )
+        status = (await env.client.get(f"/api/devices/{device['id']}", headers=owner)).json()
+        assert status["status"] == "UNPROVISIONED"
+
+    async def test_rotation_invalidates_the_old_key(self, env: Env, seeded: dict, auth) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        rotated = await env.client.post(
+            f"/api/devices/{sim.device_id}/rotate-credentials", headers=owner
+        )
+        assert rotated.status_code == 200
+        new_key = bytes.fromhex(rotated.json()["signingKey"])
+        assert new_key != sim.key
+        await sim.heartbeat()  # signed with the old key
+        status = (await env.client.get(f"/api/devices/{sim.device_id}", headers=owner)).json()
+        assert status["status"] == "OFFLINE"
+        sim.key = new_key
+        await sim.heartbeat()
+        status = (await env.client.get(f"/api/devices/{sim.device_id}", headers=owner)).json()
+        assert status["status"] == "ONLINE"
+
+    async def test_revoke_wipes_credentials_and_fails_commands(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        sim.behaviour = "silent"
+        task = asyncio.create_task(
+            env.service.dispatch(
+                org_id=seeded["org_id"],
+                device_id=sim.device_id,
+                state=True,
+                duration_s=10,
+                command_id="cmd_revoke_test_1",
+                event_id=None,
+            )
+        )
+        await asyncio.sleep(0.1)
+        assert (
+            await env.client.post(f"/api/devices/{sim.device_id}/revoke", headers=owner)
+        ).status_code == 200
+        outcome = await task
+        assert not outcome.ok and not outcome.retryable
+        async with session_factory() as session:
+            row = (
+                await session.execute(sa.select(Device).where(Device.id == sim.device_id))
+            ).scalar_one()
+        assert row.status is DeviceStatus.REVOKED
+        assert row.mqtt_password_hash is None and row.signing_key_encrypted is None
+        await sim.heartbeat()  # ignored: revoked
+        again = await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=sim.device_id,
+            state=True,
+            duration_s=10,
+            command_id="cmd_revoke_test_2",
+            event_id=None,
+        )
+        assert not again.ok and "revoked" in (again.error or "").lower()
+        token = await env.client.post(f"/api/devices/{sim.device_id}/provision", headers=owner)
+        assert token.status_code == 400
+
+
+# ------------------------------------------------------------------ command flow
+
+
+class TestCommandFlow:
+    async def test_manual_command_is_signed_acked_and_audited(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        response = await env.client.post(
+            f"/api/devices/{sim.device_id}/test",
+            headers=owner,
+            json={"state": True, "durationSeconds": 20},
+        )
+        body = response.json()
+        assert response.status_code == 200 and body["ok"] is True
+        assert body["command"]["status"] == "ACKED"
+        assert sim.relay_on and sim.actuations == 1
+
+        [published] = env.commands
+        assert published.topic == f"vp/{seeded['org_id']}/{sim.device_id}/cmd"
+        assert published.qos == 1
+        envelope = protocol.parse_command(published.payload)
+        assert envelope is not None
+        assert protocol.verify_command(sim.key, envelope, expected_device_id=sim.device_id) is None
+        assert envelope.params == {"state": True, "duration_s": 20}
+
+        async with session_factory() as session:
+            actions = (await session.execute(sa.select(AuditLog.action))).scalars().all()
+        assert "device.test_command" in actions
+
+        history = (
+            await env.client.get(f"/api/devices/{sim.device_id}/commands", headers=owner)
+        ).json()
+        assert [c["status"] for c in history["items"]] == ["ACKED"]
+
+    async def test_duration_is_capped_by_the_device_maximum(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded, maxOnSeconds=45)
+        await env.client.post(
+            f"/api/devices/{sim.device_id}/test",
+            headers=owner,
+            json={"state": True, "durationSeconds": 900},
+        )
+        envelope = protocol.parse_command(env.commands[0].payload)
+        assert envelope is not None and envelope.params["duration_s"] == 45
+
+    async def test_on_without_duration_is_refused(self, env: Env, seeded: dict, auth) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        body = (
+            await env.client.post(
+                f"/api/devices/{sim.device_id}/test", headers=owner, json={"state": True}
+            )
+        ).json()
+        assert body["ok"] is False and "duration" in body["error"]
+        assert env.commands == []
+
+    async def test_offline_and_unactivated_devices_fail_without_queueing(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        device = await _create(env, owner)  # never activated
+        body = (
+            await env.client.post(
+                f"/api/devices/{device['id']}/test",
+                headers=owner,
+                json={"state": True, "durationSeconds": 5},
+            )
+        ).json()
+        assert body["ok"] is False
+        assert body["command"]["status"] == "FAILED"
+        assert env.commands == []
+
+    async def test_no_ack_expires_the_command_and_a_retry_reuses_the_command_id(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        sim.behaviour = "silent"
+        kwargs = {
+            "org_id": seeded["org_id"],
+            "device_id": sim.device_id,
+            "state": True,
+            "duration_s": 10,
+            "command_id": "cmd_timeout_retry_1",
+            "event_id": None,
+        }
+        first = await env.service.dispatch(**kwargs)
+        assert not first.ok and first.retryable
+        async with session_factory() as session:
+            row = (await session.execute(sa.select(DeviceCommand))).scalar_one()
+        assert row.status is CommandStatus.EXPIRED
+
+        sim.behaviour = "ack"
+        second = await env.service.dispatch(**kwargs)
+        assert second.ok
+        assert sim.actuations == 1
+        envelopes = [protocol.parse_command(m.payload) for m in env.commands]
+        assert len(envelopes) == 2
+        assert envelopes[0].command_id == envelopes[1].command_id  # type: ignore[union-attr]
+        assert envelopes[0].nonce != envelopes[1].nonce  # type: ignore[union-attr]
+        async with session_factory() as session:
+            row = (await session.execute(sa.select(DeviceCommand))).scalar_one()
+        assert row.attempts == 2 and row.status is CommandStatus.ACKED
+
+    async def test_repeated_command_id_returns_the_earlier_result_without_publishing(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        kwargs = {
+            "org_id": seeded["org_id"],
+            "device_id": sim.device_id,
+            "state": True,
+            "duration_s": 10,
+            "command_id": "cmd_idempotent_1",
+            "event_id": None,
+        }
+        assert (await env.service.dispatch(**kwargs)).ok
+        assert (await env.service.dispatch(**kwargs)).ok
+        assert len(env.commands) == 1 and sim.actuations == 1
+
+    async def test_rejection_is_permanent(self, env: Env, seeded: dict, auth) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        sim.behaviour = "reject"
+        outcome = await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=sim.device_id,
+            state=True,
+            duration_s=10,
+            command_id="cmd_rejected_1",
+            event_id=None,
+        )
+        assert not outcome.ok and not outcome.retryable
+        assert "rate_limited" in (outcome.error or "")
+
+    async def test_mismatched_reported_state_is_a_failure(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        sim.behaviour = "wrong_state"
+        outcome = await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=sim.device_id,
+            state=True,
+            duration_s=10,
+            command_id="cmd_mismatch_1",
+            event_id=None,
+        )
+        assert not outcome.ok and not outcome.retryable
+        assert "does not match" in (outcome.error or "")
+
+    async def test_forged_ack_is_ignored(self, env: Env, seeded: dict, auth) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        sim.behaviour = "silent"
+
+        async def forge() -> None:
+            await asyncio.sleep(0.1)
+            ack = protocol.build_ack(
+                bytes(32),
+                device_id=sim.device_id,
+                command_id="cmd_forged_ack_1",
+                accepted=True,
+                state=True,
+            )
+            await env.transport.inject(sim.topic("ack"), ack.model_dump_json().encode())
+
+        forger = asyncio.create_task(forge())
+        outcome = await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=sim.device_id,
+            state=True,
+            duration_s=10,
+            command_id="cmd_forged_ack_1",
+            event_id=None,
+        )
+        await forger
+        assert not outcome.ok and outcome.retryable
+
+    async def test_kill_switch_blocks_on_but_never_off(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        async with session_factory() as session:
+            await session.execute(
+                sa.text("UPDATE feature_flags SET enabled = 0 WHERE key = 'kill.relay_commands'")
+            )
+            await session.commit()
+        env.service.flags.invalidate()
+        base = {
+            "org_id": seeded["org_id"],
+            "device_id": sim.device_id,
+            "duration_s": 10,
+            "event_id": None,
+        }
+        blocked = await env.service.dispatch(state=True, command_id="cmd_killed_on_1", **base)
+        assert not blocked.ok and not blocked.retryable and env.commands == []
+        off = await env.service.dispatch(state=False, command_id="cmd_killed_off_1", **base)
+        assert off.ok
+
+    async def test_feature_flag_off_blocks_relay_commands(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        async with session_factory() as session:
+            await session.execute(
+                sa.text("UPDATE feature_flags SET enabled = 0 WHERE key = 'feature.relay_actions'")
+            )
+            await session.commit()
+        env.service.flags.invalidate()
+        outcome = await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=sim.device_id,
+            state=True,
+            duration_s=10,
+            command_id="cmd_flag_off_1",
+            event_id=None,
+        )
+        assert not outcome.ok and env.commands == []
+
+    async def test_no_broker_fails_cleanly(self, env: Env, seeded: dict, auth) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        env.transport.connected = False
+        outcome = await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=sim.device_id,
+            state=True,
+            duration_s=10,
+            command_id="cmd_nobroker_1",
+            event_id=None,
+        )
+        assert not outcome.ok and outcome.retryable
+
+    async def test_unsafe_device_cannot_receive_an_on_command(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        device = await _create(env, owner, failSafeState=None)
+        sim = await _provision(env, owner, device, seeded)
+        await sim.heartbeat()
+        outcome = await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=device["id"],
+            state=True,
+            duration_s=10,
+            command_id="cmd_nofailsafe_1",
+            event_id=None,
+        )
+        assert not outcome.ok and "fail-safe" in (outcome.error or "")
+        assert env.commands == []
+
+
+# ------------------------------------------------------------------ presence
+
+
+class TestPresence:
+    async def test_heartbeat_updates_state_in_place_and_history_only_on_change(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        for _ in range(4):
+            await sim.heartbeat()
+        sim.relay_on = True
+        await sim.heartbeat()
+        await sim.heartbeat()
+        async with session_factory() as session:
+            states = (
+                (await session.execute(sa.select(DeviceStateLog).order_by(DeviceStateLog.at)))
+                .scalars()
+                .all()
+            )
+        # Activation, then the off to on change. Repeated identical reports add nothing.
+        assert [s.reported_state for s in states] == [False, True]
+        listing = (
+            await env.client.get(f"/api/devices/{sim.device_id}/states", headers=owner)
+        ).json()
+        assert len(listing["items"]) == 2
+
+    async def test_last_will_marks_offline_and_fails_pending_commands(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        sim.behaviour = "silent"
+        task = asyncio.create_task(
+            env.service.dispatch(
+                org_id=seeded["org_id"],
+                device_id=sim.device_id,
+                state=True,
+                duration_s=10,
+                command_id="cmd_lwt_pending_1",
+                event_id=None,
+            )
+        )
+        await asyncio.sleep(0.1)
+        await env.transport.inject(sim.topic("lwt"), b"offline")
+        outcome = await task
+        assert not outcome.ok and not outcome.retryable
+        status = (await env.client.get(f"/api/devices/{sim.device_id}", headers=owner)).json()
+        assert status["status"] == "OFFLINE"
+        async with session_factory() as session:
+            actions = (await session.execute(sa.select(AuditLog.action))).scalars().all()
+        assert "device.offline" in actions
+
+    async def test_missed_heartbeats_sweep(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        fresh = await _online_device(env, owner, seeded, name="fresh")
+        stale = await _online_device(env, owner, seeded, name="stale")
+        async with session_factory() as session:
+            await session.execute(
+                sa.update(Device)
+                .where(Device.id == stale.device_id)
+                .values(last_seen_at=datetime.now(UTC) - timedelta(seconds=60 * 3 + 30))
+            )
+            await session.commit()
+        assert await env.service.mark_stale_devices() == 1
+        async with session_factory() as session:
+            rows = {
+                d.id: d.status for d in (await session.execute(sa.select(Device))).scalars().all()
+            }
+        assert rows[stale.device_id] is DeviceStatus.OFFLINE
+        assert rows[fresh.device_id] is DeviceStatus.ONLINE
+        # Coming back online is reported by the next signed heartbeat.
+        await stale.heartbeat()
+        status = (await env.client.get(f"/api/devices/{stale.device_id}", headers=owner)).json()
+        assert status["status"] == "ONLINE"
+
+    async def test_state_helper_for_trigger_conditions(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        async with session_factory() as session:
+            view = await get_device_state(session, seeded["org_id"], sim.device_id)
+            assert view is not None and view.online and view.on is False
+            assert await get_device_state(session, seeded["other_org_id"], sim.device_id) is None
+
+
+# ------------------------------------------------------------------ trigger actions
+
+
+async def _trigger(env: Env, owner: dict, seeded: dict) -> str:
+    created = await env.client.post(
+        "/api/triggers",
+        headers=owner,
+        json={
+            "sourceId": seeded["source_id"],
+            "name": "Intrusion",
+            "presetId": "person_in_zone",
+            "zoneIds": [],
+        },
+    )
+    return created.json()["id"]
+
+
+class TestRelayTriggerActions:
+    async def test_physical_action_needs_a_fail_safe_state(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        trigger_id = await _trigger(env, owner, seeded)
+        undecided = await _create(env, owner, name="undecided", failSafeState=None)
+        refused = await env.client.post(
+            f"/api/triggers/{trigger_id}/actions",
+            headers=owner,
+            json={"type": "RELAY", "config": {"deviceId": undecided["id"], "durationSeconds": 5}},
+        )
+        assert refused.status_code == 400
+        assert "fail-safe" in refused.json()["detail"]
+
+        # Choosing a fail-safe state is what unlocks it.
+        await env.client.patch(
+            f"/api/devices/{undecided['id']}", headers=owner, json={"failSafeState": False}
+        )
+        accepted = await env.client.post(
+            f"/api/triggers/{trigger_id}/actions",
+            headers=owner,
+            json={
+                "type": "RELAY",
+                "config": {"deviceId": undecided["id"], "durationSeconds": 5},
+                "includeThumbnail": False,
+            },
+        )
+        assert accepted.status_code == 201, accepted.text
+        assert accepted.json()["tier"] == "PHYSICAL"
+
+    async def test_action_cannot_target_another_orgs_device(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        intruder = await auth(seeded["intruder_email"])
+        foreign = await _create(env, intruder, name="theirs")
+        trigger_id = await _trigger(env, owner, seeded)
+        response = await env.client.post(
+            f"/api/triggers/{trigger_id}/actions",
+            headers=owner,
+            json={"type": "RELAY", "config": {"deviceId": foreign["id"], "durationSeconds": 5}},
+        )
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Device not found"
+
+    async def _event_with_relay_action(
+        self,
+        session_factory,
+        seeded: dict,
+        device_id: str,  # noqa: ANN001
+    ) -> str:
+        async with session_factory() as session:
+            trigger = Trigger(
+                org_id=seeded["org_id"],
+                source_id=seeded["source_id"],
+                name="t",
+                preset_id="person_in_zone",
+                config={},
+            )
+            session.add(trigger)
+            await session.flush()
+            session.add(
+                TriggerAction(
+                    trigger_id=trigger.id,
+                    type=ActionType.RELAY,
+                    tier=ActionTier.PHYSICAL,
+                    config={"deviceId": device_id, "state": True, "durationSeconds": 15},
+                    include_thumbnail=False,
+                    escalate_after_seconds=None,
+                )
+            )
+            event = Event(
+                org_id=seeded["org_id"],
+                source_id=seeded["source_id"],
+                trigger_id=trigger.id,
+                status=EventStatus.CONFIRMED,
+                stage=PipelineStage.STAGE_2_SPECIALIST,
+                confidence=0.9,
+                summary="person at gate",
+                captured_at=datetime.now(UTC),
+                dedup_key="k1",
+            )
+            session.add(event)
+            await session.commit()
+            return event.id
+
+    async def test_trigger_creates_a_delivery_that_is_delivered_only_after_ack(
+        self, env: Env, seeded: dict, auth, session_factory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("NOTIFICATIONS_DRY_RUN", "false")
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        event_id = await self._event_with_relay_action(session_factory, seeded, sim.device_id)
+        orchestrator = ActionOrchestrator()
+
+        async with session_factory() as session:
+            assert await orchestrator.plan_deliveries(session, event_id) == 1
+            await session.commit()
+        async with session_factory() as session:
+            await orchestrator.execute_pending(session, event_id)
+            await session.commit()
+
+        async with session_factory() as session:
+            delivery = (await session.execute(sa.select(ActionDelivery))).scalar_one()
+            command = (await session.execute(sa.select(DeviceCommand))).scalar_one()
+        assert delivery.status is DeliveryStatus.DELIVERED
+        assert command.status is CommandStatus.ACKED and command.event_id == event_id
+        [published] = env.commands
+        envelope = protocol.parse_command(published.payload)
+        assert envelope is not None
+        assert protocol.verify_command(sim.key, envelope, expected_device_id=sim.device_id) is None
+        assert envelope.params == {"state": True, "duration_s": 15}
+
+    async def test_silent_device_leaves_the_delivery_pending_for_retry(
+        self, env: Env, seeded: dict, auth, session_factory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("NOTIFICATIONS_DRY_RUN", "false")
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        sim.behaviour = "silent"
+        event_id = await self._event_with_relay_action(session_factory, seeded, sim.device_id)
+        orchestrator = ActionOrchestrator()
+        async with session_factory() as session:
+            await orchestrator.plan_deliveries(session, event_id)
+            await session.commit()
+        async with session_factory() as session:
+            await orchestrator.execute_pending(session, event_id)
+            await session.commit()
+        async with session_factory() as session:
+            delivery = (await session.execute(sa.select(ActionDelivery))).scalar_one()
+        assert delivery.status is DeliveryStatus.PENDING
+        assert delivery.next_attempt_at is not None
+        assert "ack" in (delivery.error or "")
+
+    async def test_device_requiring_confirmation_waits_for_a_human(
+        self, env: Env, seeded: dict, auth, session_factory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("NOTIFICATIONS_DRY_RUN", "false")
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded, requiresConfirmation=True)
+        event_id = await self._event_with_relay_action(session_factory, seeded, sim.device_id)
+        orchestrator = ActionOrchestrator()
+        async with session_factory() as session:
+            await orchestrator.plan_deliveries(session, event_id)
+            await session.commit()
+        async with session_factory() as session:
+            await orchestrator.execute_pending(session, event_id)
+            await session.commit()
+            delivery = (await session.execute(sa.select(ActionDelivery))).scalar_one()
+        assert delivery.status is DeliveryStatus.AWAITING_CONFIRMATION
+        assert env.commands == []
+
+        async with session_factory() as session:
+            user_id = (
+                await session.execute(
+                    sa.text("SELECT id FROM users WHERE email = :e"), {"e": seeded["owner_email"]}
+                )
+            ).scalar_one()
+            assert await orchestrator.confirm_delivery(
+                session, delivery.id, user_id=user_id, org_id=seeded["org_id"]
+            )
+            await session.commit()
+        async with session_factory() as session:
+            delivery = (await session.execute(sa.select(ActionDelivery))).scalar_one()
+        assert delivery.status is DeliveryStatus.DELIVERED
+        assert len(env.commands) == 1
+
+
+# ------------------------------------------------------------------ third party
+
+
+PUBLIC = "https://8.8.8.8"
+
+
+class TestThirdPartyDevices:
+    async def _register(self, env: Env, owner: dict, **overrides):  # noqa: ANN003, ANN202
+        body = {
+            "name": "Plug",
+            "kind": "HOME_ASSISTANT",
+            "address": PUBLIC,
+            "config": {"entity_id": "switch.siren"},
+            "secret": "long-lived-token",
+            "failSafeState": False,
+            "confirmTarget": True,
+            **overrides,
+        }
+        return await env.client.post("/api/devices", headers=owner, json=body)
+
+    async def test_registration_stores_the_secret_encrypted_and_never_returns_it(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        response = await self._register(env, owner)
+        assert response.status_code == 201, response.text
+        assert "long-lived-token" not in response.text
+        assert response.json()["trustTier"] == "third_party"
+        assert "lower trust" in response.json()["notice"]
+        async with session_factory() as session:
+            row = (await session.execute(sa.select(Device))).scalar_one()
+        assert row.secret_encrypted and "long-lived-token" not in row.secret_encrypted
+        assert decrypt_secret(row.secret_encrypted) == "long-lived-token"
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "https://127.0.0.1",
+            "https://169.254.169.254/latest",
+            "https://10.0.0.5",
+            "https://192.168.1.20",
+            "https://[::1]",
+            "http://8.8.8.8",
+            "https://user:pw@8.8.8.8",
+        ],
+    )
+    async def test_internal_and_unsafe_addresses_are_rejected(
+        self, env: Env, seeded: dict, auth, address: str
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        response = await self._register(env, owner, address=address)
+        assert response.status_code == 400, address
+
+    async def test_target_confirmation_is_required(self, env: Env, seeded: dict, auth) -> None:
+        owner = await auth(seeded["owner_email"])
+        response = await self._register(env, owner, confirmTarget=False)
+        assert response.status_code == 400
+        assert "confirmTarget" in response.json()["detail"]
+
+    async def test_command_goes_through_the_adapter_and_is_scheduled_to_revert(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        device = (await self._register(env, owner)).json()
+        body = (
+            await env.client.post(
+                f"/api/devices/{device['id']}/test",
+                headers=owner,
+                json={"state": True, "durationSeconds": 120},
+            )
+        ).json()
+        assert body["ok"], body
+        request = env.http.requests[0]  # type: ignore[attr-defined]
+        assert request.url == f"{PUBLIC}/api/services/switch/turn_on"
+        assert request.headers["Authorization"] == "Bearer long-lived-token"
+        assert env.commands == []  # nothing on MQTT
+
+        async with session_factory() as session:
+            command = (await session.execute(sa.select(DeviceCommand))).scalar_one()
+            assert command.revert_at is not None
+            await session.execute(
+                sa.update(DeviceCommand).values(revert_at=datetime.now(UTC) - timedelta(seconds=1))
+            )
+            await session.commit()
+
+        assert await env.service.revert_third_party() == 1
+        assert env.http.requests[-1].url.endswith("/turn_off")  # type: ignore[attr-defined]
+        async with session_factory() as session:
+            commands = (await session.execute(sa.select(DeviceCommand))).scalars().all()
+        assert all(c.revert_at is None for c in commands)
+
+    async def test_guard_refusal_at_send_time_is_permanent(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        device = (await self._register(env, owner)).json()
+        env.http.blocked = True  # type: ignore[attr-defined]
+        outcome = await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=device["id"],
+            state=True,
+            duration_s=10,
+            command_id="cmd_blocked_1",
+            event_id=None,
+        )
+        assert not outcome.ok and not outcome.retryable
+
+    async def test_http_5xx_is_retryable(self, env: Env, seeded: dict, auth) -> None:
+        owner = await auth(seeded["owner_email"])
+        device = (await self._register(env, owner)).json()
+        env.http.response = HttpResponse(503)  # type: ignore[attr-defined]
+        outcome = await env.service.dispatch(
+            org_id=seeded["org_id"],
+            device_id=device["id"],
+            state=True,
+            duration_s=10,
+            command_id="cmd_5xx_1",
+            event_id=None,
+        )
+        assert not outcome.ok and outcome.retryable
+
+    async def test_webhook_query_string_is_hidden_in_responses(
+        self, env: Env, seeded: dict, auth
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        response = await self._register(
+            env,
+            owner,
+            kind="WEBHOOK",
+            address=f"{PUBLIC}/hook?token=abc123&s={{{{state}}}}",
+            config={},
+            secret=None,
+        )
+        assert response.status_code == 201, response.text
+        assert "abc123" not in response.text
+
+
+# ------------------------------------------------------------------ safe fetch
+
+
+class TestSafeFetch:
+    async def test_connects_to_the_vetted_ip_with_the_original_host(self) -> None:
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, content=b"ok")
+
+        async def resolver(_host: str, _port: int) -> list[str]:
+            return ["8.8.4.4"]
+
+        response = await safe_request(
+            HttpRequest("GET", "https://device.example.com/a?b=1", {"Host": "evil.internal"}),
+            resolver=resolver,
+            transport=httpx.MockTransport(handler),
+        )
+        assert response.status == 200 and response.body == b"ok"
+        assert seen[0].url.host == "8.8.4.4"
+        assert seen[0].headers["host"] == "device.example.com"
+        assert seen[0].url.query == b"b=1"
+
+    async def test_refuses_names_that_resolve_internally(self) -> None:
+        async def resolver(_host: str, _port: int) -> list[str]:
+            return ["8.8.8.8", "10.0.0.1"]
+
+        with pytest.raises(UnsafeTarget):
+            await safe_request(
+                HttpRequest("GET", "https://rebind.example.com/"),
+                resolver=resolver,
+                transport=httpx.MockTransport(lambda _r: httpx.Response(200)),
+            )
+
+    async def test_redirects_are_not_followed(self) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(302, headers={"location": "http://169.254.169.254/"})
+
+        response = await safe_request(
+            HttpRequest("GET", "https://8.8.8.8/"), transport=httpx.MockTransport(handler)
+        )
+        assert response.status == 302
+
+    async def test_response_size_is_capped(self) -> None:
+        with pytest.raises(ResponseTooLarge):
+            await safe_request(
+                HttpRequest("GET", "https://8.8.8.8/"),
+                max_bytes=10,
+                transport=httpx.MockTransport(lambda _r: httpx.Response(200, content=b"x" * 100)),
+            )
+
+
+# ------------------------------------------------------------------ broker files
+
+
+class TestBrokerFiles:
+    def test_password_hash_format(self) -> None:
+        hashed = mosquitto_password_hash("pw", salt=bytes(12))
+        scheme, iterations, salt, digest = hashed.strip("$").split("$")
+        assert (scheme, iterations) == ("7", "101")
+        assert salt == "AAAAAAAAAAAAAAAA" and len(digest) == 88
+
+    async def test_acl_and_passwd_are_least_privilege_and_skip_revoked(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        live = await _online_device(env, owner, seeded, name="live")
+        dead = await _online_device(env, owner, seeded, name="dead")
+        await env.client.post(f"/api/devices/{dead.device_id}/revoke", headers=owner)
+        async with session_factory() as session:
+            rows = [
+                d
+                for d in (await session.execute(sa.select(Device))).scalars().all()
+                if d.status is not DeviceStatus.REVOKED and d.mqtt_password_hash
+            ]
+        passwd = render_passwd("vp_platform", "platform-pw", rows)
+        acl = render_acl("vp_platform", rows)
+        assert f"{live.device_id}:$7$" in passwd and dead.device_id not in passwd
+        assert dead.device_id not in acl
+        assert f"topic read vp/{seeded['org_id']}/{live.device_id}/cmd" in acl
+        assert "topic write vp/+/+/cmd" in acl  # platform only
+        device_block = acl.split(f"user {live.device_id}")[1].split("user ")[0]
+        assert "+" not in device_block and "#" not in device_block
+        assert "platform-pw" not in passwd

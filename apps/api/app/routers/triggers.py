@@ -37,7 +37,7 @@ from ..schemas import (
     TriggerUpdate,
     ZoneOut,
 )
-from ..services import audit
+from ..services import audit, devices
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +133,18 @@ def _validate_preset_config(preset_id: str, raw: Any) -> dict[str, Any]:
         raise _validation_error(exc, "Invalid preset configuration") from exc
 
 
+async def _check_relay_device(
+    session: SessionDep, org_id: str, action_type: ActionType, config: dict[str, Any]
+) -> None:
+    """A RELAY action must point at a device in this org that has a fail-safe state."""
+    if action_type is not ActionType.RELAY:
+        return
+    try:
+        await devices.validate_relay_action_config(session, org_id, config)
+    except devices.DeviceError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
 def _validate_action_config(action_type: ActionType, raw: Any) -> dict[str, Any]:
     try:
         handler = require_action_handler(action_type)
@@ -140,7 +152,8 @@ def _validate_action_config(action_type: ActionType, raw: Any) -> dict[str, Any]
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                f'The "{action_type.value}" action is not available yet. Implemented: EMAIL, SMS.'
+                f'The "{action_type.value}" action is not available yet. '
+                "Implemented: EMAIL, SMS, RELAY."
             ),
         ) from exc
     try:
@@ -486,6 +499,7 @@ async def add_action(
         ) from None
 
     config = _validate_action_config(body.type, body.config)
+    await _check_relay_device(session, user.org_id, body.type, config)
 
     if body.include_clip and not handler.supports_clip:
         raise HTTPException(
@@ -570,6 +584,7 @@ async def update_action(
 
     if body.config is not None:
         action.config = _validate_action_config(action.type, body.config)
+        await _check_relay_device(session, user.org_id, action.type, action.config)
     for field in ("include_thumbnail", "include_clip", "enabled", "position"):
         value = getattr(body, field)
         if value is not None:
