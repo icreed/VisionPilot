@@ -30,6 +30,7 @@ from visionpilot_core.constants import CLIP_URL_TTL_SECONDS, SIGNED_URL_TTL_SECO
 from visionpilot_core.dedup import backoff_delay_seconds, build_idempotency_key
 from visionpilot_core.enums import ActionType, DeliveryStatus, MediaKind, MediaStatus
 from visionpilot_core.presets import get_preset
+from visionpilot_core.telemetry import ACTION_OUTCOMES
 
 from ..config import get_settings
 from ..db import rowcount
@@ -236,6 +237,7 @@ class ActionOrchestrator:
             delivery.status = DeliveryStatus.FAILED
             delivery.error = f"No handler for {action.type.value}"
             await session.flush()
+            ACTION_OUTCOMES.inc(action=action.type.value, status=delivery.status.value)
             return
 
         ctx = await self._build_context(delivery.event, action)
@@ -253,6 +255,7 @@ class ActionOrchestrator:
                 else datetime.now(UTC) + timedelta(seconds=backoff_delay_seconds(attempts))
             )
             await session.flush()
+            ACTION_OUTCOMES.inc(action=action.type.value, status=delivery.status.value)
             log.error("delivery %s raised: %s", delivery_id, exc)
             return
 
@@ -264,6 +267,7 @@ class ActionOrchestrator:
             delivery.provider_message_id = result.provider_message_id
             delivery.error = None
             await session.flush()
+            ACTION_OUTCOMES.inc(action=action.type.value, status=delivery.status.value)
             return
 
         exhausted = attempts >= delivery.max_attempts
@@ -279,6 +283,7 @@ class ActionOrchestrator:
             else datetime.now(UTC) + timedelta(seconds=backoff_delay_seconds(attempts))
         )
         await session.flush()
+        ACTION_OUTCOMES.inc(action=action.type.value, status=delivery.status.value)
 
         log.warning(
             "delivery %s (%s -> %s) failed: %s%s",

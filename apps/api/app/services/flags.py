@@ -226,6 +226,16 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         enabled=False,
     ),
     _feature(
+        "feature.metrics",
+        "Prometheus metrics at /metrics (also needs METRICS_TOKEN or METRICS_ALLOWED_NETWORKS)",
+        enabled=False,
+    ),
+    _feature(
+        "feature.tracing",
+        "OpenTelemetry spans (also needs OTEL_EXPORTER_OTLP_ENDPOINT and the tracing extra)",
+        enabled=False,
+    ),
+    _feature(
         "feature.consent_notices",
         "Recording consent and signage warnings when adding cameras",
         enabled=True,

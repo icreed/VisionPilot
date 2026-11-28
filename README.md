@@ -109,6 +109,8 @@ is exercisable with no hardware. Notifications default to **dry run**, logged, n
 ```bash
 make verify         # lint + Python suites + frontend typecheck and build
 make test-py        # Python only
+make test-pg        # Postgres-only tests: DATABASE_URL=postgresql+asyncpg://... (CI runs this)
+make loadtest-check # syntax check of tools/loadtest
 ```
 
 Where the weight sits:
@@ -175,7 +177,9 @@ Known gaps, named so they are not mistaken for oversights:
 1. **Verify against real Postgres.** The suites run on SQLite in CI. The schema uses
    `JSON().with_variant(JSONB, "postgresql")` so the shape is identical, but JSONB behaviour, the
    VARCHAR `CHECK` constraints, and concurrent-transaction semantics are only exercised on real
-   Postgres. Run `make infra && make db-upgrade && make test-py` against it before trusting them.
+   Postgres. Run `DATABASE_URL=postgresql+asyncpg://visionpilot:visionpilot@localhost:5432/visionpilot make infra db-upgrade test-pg`
+   (the CI `postgres` job does the same). The `pg` tests cover JSONB, constraints and concurrent
+   transactions; the other suites still use SQLite.
 2. **Web session hardening.** Built in phase 5: refresh token in a `__Host-` httpOnly cookie via
    Next route handlers, access token in memory, Socket.IO tickets. Not yet run in a browser; see
    docs/VERIFICATION.md.

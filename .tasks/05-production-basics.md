@@ -2,6 +2,8 @@
 
 Phase 5. Required before real customers. Sources: ROADMAP.md phase 5, FEATURES.md, SECURITY.md, COMPLIANCE.md. The admin console is tracked in 00-cross-cutting (X-12 to X-16).
 
+Phase status: every item is built behind a flag or as files, and each Status line says what was and was not run. Still unchecked: P5-09 and P5-31 (earlier partial work), P5-26 (tracing coverage), P5-29 (Postgres CI never run) and P5-30 (counsel review).
+
 ## Accounts
 
 - [x] **P5-01** Invites. Source: FEATURES.md, Accounts.
@@ -99,16 +101,21 @@ Phase 5. Required before real customers. Sources: ROADMAP.md phase 5, FEATURES.m
 
 ## Operations
 
-- [ ] **P5-25** Metrics. Source: FEATURES.md, Operations.
+- [x] **P5-25** Metrics. Source: FEATURES.md, Operations.
   - Accept: Prometheus endpoint with request rate and latency, queue depth, VLM latency, action outcomes, MQTT connections.
+  - Status: built behind `feature.metrics`. Tested: text format, flag 404, 403 without token or network, bearer token and network allow list, route template labels (no raw paths). `vp_mqtt_connected` is the platform bridge state; a count of device connections needs broker stats (`$SYS`) and is not built. VLM latency is recorded in the inference worker and served from its `METRICS_PORT`. Not scraped by a real Prometheus.
 - [ ] **P5-26** Tracing. Source: FEATURES.md, Operations.
   - Accept: OpenTelemetry across API, ingest, inference and workers, event id as attribute.
-- [ ] **P5-27** Deployment config. Source: FEATURES.md, Operations.
+  - Status: partly built behind `feature.tracing`, so this stays unchecked. `telemetry.span` is a no-op without `OTEL_EXPORTER_OTLP_ENDPOINT` and the `tracing` extra (tested); the event id attribute is tested with a fake tracer. Spans exist for event delivery, action execution and inference batches; ingest sources, sweeps and trace propagation across Redis are not instrumented. No export to a real collector was run.
+- [x] **P5-27** Deployment config. Source: FEATURES.md, Operations.
   - Accept: production compose or Kubernetes manifests, env templates, health and readiness probes, migration job.
-- [ ] **P5-28** Load testing. Source: FEATURES.md, Operations; SCALABILITY.md, Load test plan.
+  - Status: built: `docker-compose.prod.yml`, `deploy/env.production.example`, `deploy/k8s/`, `deploy/README.md`. Tested only by parsing the YAML and checking probes, the migration job and that no secret values appear. Not applied with Docker or a cluster. Images run as root today, so the manifests do not set `runAsNonRoot`. The web app has no image.
+- [x] **P5-28** Load testing. Source: FEATURES.md, Operations; SCALABILITY.md, Load test plan.
   - Accept: scripted scenarios for sessions, ingest, MQTT heartbeats, command round trip, event burst, webhooks, soak and failover, with pass criteria set before the run.
+  - Status: built: `tools/loadtest/` and `criteria.json`, mirrored in SCALABILITY.md and checked by a test. The helpers are unit tested and the scripts compile. No scenario has run; the numbers in SCALABILITY.md are still assumptions until it does.
 - [ ] **P5-29** Postgres test run. Source: FEATURES.md, Operations.
   - Accept: CI job runs the suite on real Postgres covering JSONB, CHECK constraints and concurrent transactions.
+  - Status: written, never run, so this stays unchecked. `make test-pg` and the `postgres` job in `.github/workflows/ci.yml` run migrations and the `pg` marked tests (skipped on SQLite). Only the migrated schema is exercised: the whole suite is not run on Postgres because the fixtures build SQLite databases. Finding: enum columns are `native_enum=False` but SQLAlchemy 2 does not create the CHECK constraint, so the migrations have none; an xfail test records this. The CHECK test that does run proves the driver error path on a temporary table.
 
 ## Compliance readiness
 

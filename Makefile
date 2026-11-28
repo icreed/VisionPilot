@@ -95,6 +95,15 @@ test: test-py ## Run all tests
 test-py: ## Run the Python suites
 	$(PY) -m pytest $(CORE) $(API) $(INGEST) $(INFERENCE) $(CONNECTOR) -q
 
+test-pg: ## Run the Postgres-only tests: DATABASE_URL=postgresql+asyncpg://... (after `make db-upgrade`)
+	@case "$$DATABASE_URL" in postgresql*) ;; *) echo "DATABASE_URL must point at Postgres"; exit 2;; esac
+	cd $(API) && ../../$(VENV)/bin/alembic upgrade head
+	$(PY) -m pytest $(API) -m pg -q
+
+loadtest-check: ## Syntax-check the load test scripts (they need a staging environment to run)
+	$(PY) -m py_compile tools/loadtest/*.py
+	@for f in tools/loadtest/*.js; do node --check "$$f" 2>/dev/null || echo "skipped (no node): $$f"; done
+
 firmware-test: ## Host C++ tests for the firmware logic, plus the Python cross-check
 	@mkdir -p $(FW_BUILD)
 	g++ -std=c++17 -Wall -Wextra -Werror -o $(FW_BUILD)/host_tests $(FIRMWARE)/test/test_main.cpp $(FW_SRCS)

@@ -227,6 +227,10 @@ class Settings(BaseSettings):
     #: Proxy addresses or CIDRs whose X-Forwarded-For is believed. Empty means the header is
     #: ignored and the socket peer is the client IP.
     TRUSTED_PROXIES: list[str] = Field(default_factory=list)
+    #: ``GET /metrics`` (behind ``feature.metrics``) answers only a bearer token equal to this
+    #: value, or a client inside ``METRICS_ALLOWED_NETWORKS``. With neither set it answers 403.
+    METRICS_TOKEN: str = ""
+    METRICS_ALLOWED_NETWORKS: list[str] = Field(default_factory=list)
     #: Failed logins for one account from one client IP before that pair is throttled. The
     #: wait is progressive: the pair waits ``LOGIN_LOCKOUT_BASE_SECONDS`` after this many
     #: failures, 15 times as long after twice as many, and ``LOGIN_LOCKOUT_MAX_SECONDS`` after
@@ -260,6 +264,23 @@ class Settings(BaseSettings):
     def _media_secret_strength(cls, value: str) -> str:
         if value and len(value) < MEDIAMTX_SECRET_MIN_LENGTH:
             raise ValueError(f"must be empty or at least {MEDIAMTX_SECRET_MIN_LENGTH} characters")
+        return value
+
+    @field_validator("METRICS_ALLOWED_NETWORKS")
+    @classmethod
+    def _metrics_networks_are_specific(cls, value: list[str]) -> list[str]:
+        for entry in value:
+            text = entry.strip()
+            if not text:
+                continue
+            try:
+                network = ipaddress.ip_network(text, strict=False)
+            except ValueError as exc:
+                raise ValueError(
+                    f"METRICS_ALLOWED_NETWORKS entry {text!r} is not an address or CIDR"
+                ) from exc
+            if network.prefixlen == 0:
+                raise ValueError("METRICS_ALLOWED_NETWORKS must not allow every address")
         return value
 
     @field_validator("TRUSTED_PROXIES")

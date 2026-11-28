@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from visionpilot_core import Bus
 from visionpilot_core.actions.relay import set_relay_dispatcher
 from visionpilot_core.actions.runtime import set_action_runtime
+from visionpilot_core.telemetry import init_tracing
 
 from .clientip import parse_networks
 from .config import get_settings
@@ -24,6 +25,7 @@ from .db import dispose_engine, session_scope
 from .logging_filters import install_redaction
 from .middleware import (
     BodySizeLimitMiddleware,
+    MetricsMiddleware,
     RateLimitConfig,
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
@@ -49,6 +51,7 @@ from .routers import (
     flags,
     health,
     invites,
+    metrics,
     notifications,
     oncall,
     privacy_masks,
@@ -175,6 +178,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if settings.MQTT_SYNC_DIR and settings.MQTT_PASSWORD
         else None
     )
+    try:
+        if await broker_flag("feature.tracing"):
+            init_tracing("visionpilot-api")
+    except Exception as exc:  # noqa: BLE001 - tracing must never block startup
+        log.warning("tracing not initialised: %s", exc)
     set_relay_dispatcher(device_service)
     action_runtime = ActionRuntimeService(app.state.flags, safe_request)
     app.state.action_runtime = action_runtime
@@ -471,6 +479,8 @@ def create_app() -> FastAPI:
         expose_headers=["Retry-After"],
         max_age=600,
     )
+    # Outermost, so 413 and 429 answers are counted too.
+    app.add_middleware(MetricsMiddleware)
 
     for router in (
         health.router,
@@ -511,6 +521,9 @@ def create_app() -> FastAPI:
         admin_compliance.router,
     ):
         app.include_router(router, prefix="/api")
+
+    # Scrape endpoint at the root, where Prometheus expects it. Flag, token and network gated.
+    app.include_router(metrics.router)
 
     # Public API: its own app (own OpenAPI and docs at /api/public/docs) sharing flags and limits.
     public_app = public_v1.build_public_app()

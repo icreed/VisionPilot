@@ -175,5 +175,7 @@ All default off except `feature.consent_notices`. Editable in the admin flags pa
 | `feature.retention_settings` | `/api/compliance/retention` |
 | `feature.privacy_masking` | `/api/sources/{id}/masks` editing. Existing masks keep applying when off |
 | `feature.consent_notices` | Consent and signage notice in the camera wizard and Data and privacy page |
+| `feature.metrics` | `GET /metrics` (default off; also needs `METRICS_TOKEN` or `METRICS_ALLOWED_NETWORKS`) |
+| `feature.tracing` | OpenTelemetry init in the API at startup (default off; also needs `OTEL_EXPORTER_OTLP_ENDPOINT` and the `tracing` extra) |
 
 Plan limits editable at `/api/admin/plans` accept three extra keys besides the usage metrics: `public_api_rpm`, `media_retention_max_days` and `event_retention_max_days`.

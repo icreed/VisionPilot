@@ -1,0 +1,30 @@
+# One migration run per release. Apply this and wait for it before rolling out the Deployments:
+#   kubectl -n visionpilot delete job visionpilot-migrate --ignore-not-found
+#   kubectl apply -f migrate-job.yaml && kubectl -n visionpilot wait --for=condition=complete job/visionpilot-migrate --timeout=10m
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: visionpilot-migrate
+  namespace: visionpilot
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: visionpilot-api:latest # pin to the release tag
+          command: ["alembic", "upgrade", "head"]
+          envFrom:
+            - configMapRef:
+                name: visionpilot-config
+            - secretRef:
+                name: visionpilot-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}

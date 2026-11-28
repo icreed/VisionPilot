@@ -65,11 +65,13 @@ Built (flags `feature.metering`, `feature.quotas`, `feature.billing`, `feature.c
 
 ## Operations
 
-- **Metrics.** Prometheus endpoint (request rate and latency, queue depth, VLM latency, action outcomes, MQTT connections).
-- **Tracing.** OpenTelemetry across API, ingest, inference and workers, with the event id as a trace attribute.
-- **Deployment config.** Production compose or Kubernetes manifests, environment templates, health and readiness probes, migration job.
-- **Load testing.** Scripted scenarios, see SCALABILITY.md.
-- **Postgres test run.** CI job runs the suite against real Postgres to cover JSONB, CHECK constraints and concurrent transactions.
+Built, with nothing run against real infrastructure (see VERIFICATION.md):
+
+- **Metrics** (`feature.metrics`, default off). `GET /metrics` in the Prometheus text format: `vp_http_requests_total` and `vp_http_request_duration_seconds` by route template, `vp_queue_depth` per Redis stream, `vp_vlm_latency_seconds` and `vp_vlm_calls_total` (inference worker), `vp_action_outcomes_total` by action type and status, `vp_mqtt_connected` (the platform bridge, not the broker client count). 404 while the flag is off, then 403 unless the caller sends `Authorization: Bearer $METRICS_TOKEN` or comes from `METRICS_ALLOWED_NETWORKS`. Workers expose their own registry on `METRICS_PORT` (loopback by default). No `prometheus_client` dependency.
+- **Tracing** (`feature.tracing`, default off). OpenTelemetry spans through `visionpilot_core.telemetry.span`, with the event id as `vp.event_id`. Active only with `OTEL_EXPORTER_OTLP_ENDPOINT` set and the `tracing` extra installed (`pip install visionpilot-api[tracing]`); otherwise a no-op. Spans cover event delivery and action execution in the API and each inference batch. Sweeps and ingest sources are not instrumented yet. The API reads the flag at startup, so changing it needs a restart.
+- **Deployment config.** `docker-compose.prod.yml` (migrate service, health checks, optional `bundled-data` profile), `deploy/env.production.example`, `deploy/k8s/` (namespace, config map, API and worker deployments, probes, migration job, network policy) and `deploy/README.md`. No secret values anywhere.
+- **Load testing.** `tools/loadtest/` with a runner for sessions, ingest, MQTT heartbeats, command round trip, event burst, webhooks, soak and failover, a k6 sessions script and `criteria.json`. Pass criteria are in SCALABILITY.md.
+- **Postgres test run.** `make test-pg` and the `postgres` job in `.github/workflows/ci.yml` run `alembic upgrade head` and the `pg` marked tests (JSONB column types and operators, constraint errors, concurrent row locks and inserts) on a Postgres service. Those tests skip on SQLite. The rest of the suite still runs on SQLite.
 
 ## Rules engine
 

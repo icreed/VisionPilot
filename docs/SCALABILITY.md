@@ -98,16 +98,20 @@ Quotas protect the platform and the margin. Limits on cameras, frame rate, VLM c
 
 Tooling: k6 for HTTP and WebSocket, a custom MQTT load generator (or `emqtt-bench`) for devices, a frame replay tool for ingest. Run against a production-like staging environment with Postgres, never SQLite.
 
-| Scenario | Target |
+Scripts live in `tools/loadtest/` (`run.py` for every scenario, `sessions.k6.js` for the HTTP one). The pass criteria below were fixed before any run and live in `tools/loadtest/criteria.json`, which the runner reads. A test checks that this table and the file agree. Change a number only with a written reason added here.
+
+| Scenario (`run.py` name) | Pass criteria |
 |---|---|
-| Login and list events with cursor paging | 30k concurrent sessions, p95 under 300 ms |
-| Ingest frames | 6,250 frames/s sustained for 30 min, no loss |
-| MQTT heartbeats | 150k connections, 2,500 msg/s, p99 broker latency under 200 ms |
-| Command round trip (command, ack, state) | p95 under 2 s |
-| Event burst (storm at one site, and a regional outage recovery) | queues drain within 10 min |
-| Webhook delivery | 100/s with receiver failures, retries behave |
-| Soak | 24 hours, memory and connection counts flat |
-| Failover | kill primary DB, Redis, one API node and one broker node, verify recovery |
+| `sessions`: login and list events with cursor paging | `concurrent_sessions` >= 30000, `list_events_p95_ms` <= 300, `error_rate` <= 0.001 |
+| `ingest`: frames into `vp:candidates` | `frames_per_second` >= 6250 for `duration_seconds` >= 1800, `lost_frames` <= 0 |
+| `mqtt`: heartbeats through the broker | `connections` >= 150000, `messages_per_second` >= 2500, `broker_latency_p99_ms` <= 200 |
+| `command`: command, ack, state | `round_trip_p95_ms` <= 2000, `failed_commands` <= 0 |
+| `burst`: event storm and regional recovery | `drain_seconds` <= 600, `lost_events` <= 0 |
+| `webhooks`: receiver failing at least 10% of requests | `deliveries_per_second` >= 100, `delivered_eventually_ratio` >= 0.99, no duplicates beyond the retry policy |
+| `soak`: 24 hours | `memory_growth_ratio` <= 1.1, `connection_growth_ratio` <= 1.05 (end versus start) |
+| `failover`: kill one component at a time | database <= 120 s, Redis <= 60 s, API node <= 30 s, broker node <= 60 s to `/api/health/ready` ok; `lost_acknowledged_writes` <= 0 |
+
+Tooling: k6 for HTTP, `run.py` for Redis, MQTT, webhooks, soak and failover (the MQTT scenario measures broker latency with synthetic `vp/loadtest/...` topics, so the broker ACL must allow them). One process cannot hold 150k connections, so run many load generators and sum their results. `run.py` exits non-zero when a criterion is missed or not measured. Metrics from `/metrics` (`feature.metrics`) show the bottleneck during a run. See `tools/loadtest/README.md`.
 
 Each run records the result, bottleneck and the capacity numbers that replace the assumptions above. Pass criteria are set before the run.
 

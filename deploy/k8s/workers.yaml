@@ -1,0 +1,62 @@
+# Ingest and inference have no HTTP port. Liveness is the process itself (restartPolicy). Their
+# metrics, if wanted, are on METRICS_PORT bound to the pod address and reachable only from the
+# monitoring namespace (see network-policy.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: visionpilot-ingest
+  namespace: visionpilot
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: visionpilot-ingest}
+  template:
+    metadata:
+      labels: {app: visionpilot-ingest}
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: ingest
+          image: visionpilot-ingest:latest # pin to the release tag
+          envFrom:
+            - configMapRef:
+                name: visionpilot-config
+            - secretRef:
+                name: visionpilot-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
+            limits: {memory: 2Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: visionpilot-inference
+  namespace: visionpilot
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: visionpilot-inference}
+  template:
+    metadata:
+      labels: {app: visionpilot-inference}
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: inference
+          image: visionpilot-inference:latest # pin to the release tag
+          envFrom:
+            - configMapRef:
+                name: visionpilot-config
+            - secretRef:
+                name: visionpilot-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: "1", memory: 1Gi}
+            limits: {memory: 4Gi}

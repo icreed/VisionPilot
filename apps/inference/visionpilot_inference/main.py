@@ -8,6 +8,8 @@ import logging
 import signal
 import sys
 
+from visionpilot_core.telemetry import init_tracing, serve_metrics_from_env
+
 from .config import settings
 from .worker import InferenceWorker
 
@@ -21,6 +23,8 @@ def run() -> None:
         stream=sys.stdout,
     )
 
+    init_tracing("visionpilot-inference")
+    serve_metrics_from_env()
     worker = InferenceWorker()
 
     async def main() -> None:

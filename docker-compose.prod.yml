@@ -1,0 +1,119 @@
+# Production-shaped single host deployment. Not for local development (use docker-compose.yml).
+#
+#   cp deploy/env.production.example .env.production   # then fill in every value
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d
+#
+# The compose file reads secrets from the environment file only. Nothing secret is stored here.
+# Postgres, Redis and S3 are expected to be managed services. For a trial on one machine, add
+# `--profile bundled-data` to run Postgres and Redis next to the app (no backups, no HA).
+#
+# Migrations run once in the `migrate` service and the API waits for it to finish, so two API
+# replicas never migrate at the same time.
+
+x-app-env: &app-env
+  ENVIRONMENT: production
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
+  REDIS_URL: ${REDIS_URL:?set REDIS_URL}
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+  CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?set CREDENTIAL_ENCRYPTION_KEY}
+  S3_ENDPOINT: ${S3_ENDPOINT:?set S3_ENDPOINT}
+  S3_REGION: ${S3_REGION:-auto}
+  S3_BUCKET: ${S3_BUCKET:?set S3_BUCKET}
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY}
+
+services:
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    image: visionpilot-api:${VP_TAG:-latest}
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-env
+    restart: "no"
+
+  api:
+    image: visionpilot-api:${VP_TAG:-latest}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      RUN_BACKGROUND_WORKERS: ${RUN_BACKGROUND_WORKERS:-true}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-[]}
+      CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS}
+      NOTIFICATIONS_DRY_RUN: ${NOTIFICATIONS_DRY_RUN:-true}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      METRICS_ALLOWED_NETWORKS: ${METRICS_ALLOWED_NETWORKS:-[]}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    ports:
+      - "127.0.0.1:4000:4000" # put a TLS terminating proxy in front; never publish this directly
+    healthcheck:
+      # Liveness only. Readiness (database and Redis) is /api/health/ready, used by the proxy.
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:4000/api/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  ingest:
+    build:
+      context: .
+      dockerfile: apps/ingest/Dockerfile
+    image: visionpilot-ingest:${VP_TAG:-latest}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      REPLICA_INDEX: "0"
+      REPLICA_COUNT: "1"
+      METRICS_PORT: ${INGEST_METRICS_PORT:-}
+
+  inference:
+    build:
+      context: .
+      dockerfile: apps/inference/Dockerfile
+    image: visionpilot-inference:${VP_TAG:-latest}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      INFERENCE_DEVICE: ${INFERENCE_DEVICE:-cpu}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      METRICS_PORT: ${INFERENCE_METRICS_PORT:-}
+
+  postgres:
+    profiles: ["bundled-data"]
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-visionpilot}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    profiles: ["bundled-data"]
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+
+volumes:
+  pgdata:
+  redisdata:

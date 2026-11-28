@@ -25,6 +25,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Optional OpenTelemetry export. Without it, tracing is a no-op.
+tracing = [
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-exporter-otlp-proto-http>=1.27",
+]
 dev = [
     "ruff>=0.8",
     "mypy>=1.13",
@@ -49,6 +54,7 @@ visionpilot-core = { path = "../../packages/core", editable = true }
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["pg: needs real Postgres via DATABASE_URL (make test-pg); skipped on SQLite"]
 
 [tool.mypy]
 python_version = "3.11"

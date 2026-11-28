@@ -33,6 +33,7 @@ from visionpilot_core import (
     VlmVerdict,
     overlaps_any_zone,
 )
+from visionpilot_core.telemetry import VLM_CALLS, VLM_LATENCY
 
 from .providers import ProviderError
 from .router import ModelRouter
@@ -125,9 +126,12 @@ class Cascade:
         if stage3 is not None and not vlm_allowed:
             outcome.errors.append("Stage 3 skipped: vlm_calls quota reached")
         elif stage3 is not None and self._stage3_gate_open(trigger, stage3, outcome):
+            vlm_started = time.perf_counter()
             verdict, binding_id, error = await self._stage3(
                 trigger, frame_jpeg, stage3, outcome.usage
             )
+            VLM_LATENCY.observe(time.perf_counter() - vlm_started)
+            VLM_CALLS.inc(outcome="ok" if verdict is not None else "error")
             outcome.binding_ids["VISION_LANGUAGE"] = binding_id
             if verdict is not None:
                 outcome.vlm = verdict

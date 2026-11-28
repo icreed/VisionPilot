@@ -61,6 +61,8 @@ Cross-cutting requirements that apply to every phase:
 
 ## Phase 5: Production basics
 
+Status: built behind feature flags and tested on SQLite with fakes. Open: counsel review (P5-30), tracing coverage and export (P5-26), and the first real Postgres CI run (P5-29). Nothing in this phase has run against real infrastructure, see VERIFICATION.md. Admin console activity management is tracked separately.
+
 | Item | Status |
 |---|---|
 | Accounts: invites, password reset, email verification, two-factor | built behind `feature.invites`, `feature.password_reset`, `feature.email_verification`, `feature.two_factor`; tested on SQLite with a fake mailer; SMTP, authenticator apps and browsers not tried |
@@ -72,7 +74,7 @@ Cross-cutting requirements that apply to every phase:
 | Plans and limits: metering, quotas, billing, per-tenant model cost tracking | built behind `feature.metering`, `feature.quotas`, `feature.billing`, `feature.cost_tracking`; tested on SQLite with a fake billing provider and locally signed webhooks; Stripe, Postgres partitions and the web pages not run |
 | Public API: API keys, outbound webhooks, rate limits | built behind `feature.public_api`, `feature.outbound_webhooks`, `feature.public_api_rate_limits`; tested on SQLite with an injected sender and in-process rate limiter; no real receiver, Redis limiter or browser |
 | Compliance: tenant export and deletion, retention settings UI, privacy masking and blur zones, consent notices, disclosure page | built behind `feature.tenant_export`, `feature.tenant_deletion`, `feature.retention_settings`, `feature.privacy_masking`, `feature.consent_notices`; tested on SQLite with in-memory storage and synthetic frames; real object store, Postgres cascades, ffmpeg and browsers not run; legal documents are drafts for counsel |
-| Operations: metrics, tracing, deployment config, load testing, Postgres test run | planned |
+| Operations: metrics, tracing, deployment config, load testing, Postgres test run | built behind `feature.metrics` and `feature.tracing`; metrics output, the endpoint gate and the tracing no-op tested on SQLite; compose and Kubernetes manifests, the CI workflow and load scripts only syntax checked; nothing ran against Prometheus, an OTel collector, Docker, a cluster, k6 or real Postgres |
 | Admin console with per-feature user activity management | planned |
 
 ## Phase 6: Differentiators

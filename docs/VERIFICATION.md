@@ -114,6 +114,21 @@ What ran: SQLite tests with in-memory storage, an injected webhook sender, local
 - [ ] Web pages `/settings/developers`, `/settings/data`, `/admin/compliance`, `/cameras/{id}/masks`, `/security` and the camera wizard notice were type-checked and built only. Click through key creation (secret shown once), webhook rotation, export download, deletion scheduling and cancel, and drawing masks.
 - [ ] `security.txt` and the `/security` page contain placeholder contact, domain and expiry values. Replace them and check `https://<domain>/.well-known/security.txt` is served as `text/plain`.
 
+## Operations (phase 5)
+
+Tested here: metrics text rendering and escaping, the `/metrics` flag, token and network gate, route template labels, the tracing no-op and the `vp.event_id` attribute (fake tracer), YAML and JSON syntax of every manifest and the CI workflow, probe and migration job presence, no secret values in templates, load test helpers and criteria agreement with SCALABILITY.md, a single alembic head. Not tested, because none of it exists here:
+
+- [ ] Prometheus: scrape `/metrics` with the token or from an allowed network after turning on `feature.metrics`. Confirm the series, that `route` stays a template under a scanner, and that `vp_queue_depth` moves under load. Scrape a worker with `METRICS_PORT` set and confirm `vp_vlm_latency_seconds` fills when Stage 3 runs.
+- [ ] Behind a proxy: confirm `TRUSTED_PROXIES` makes `METRICS_ALLOWED_NETWORKS` see the real scraper address and that a forged `X-Forwarded-For` from outside does not.
+- [ ] `vp_mqtt_connected` goes to 1 with a real broker and back to 0 when the broker stops. Device connection counts need broker `$SYS` stats and are not built.
+- [ ] OpenTelemetry: install `visionpilot-api[tracing]` in the image, set `OTEL_EXPORTER_OTLP_ENDPOINT`, turn on `feature.tracing`, restart, and look for `event.deliver`, `event.execute_actions` and `inference.batch` spans carrying `vp.event_id` in the collector. Workers read `OTEL_EXPORTER_OTLP_ENDPOINT` only (they do not read the flag). Check that tracing off costs nothing.
+- [ ] `docker compose -f docker-compose.prod.yml --env-file .env.production config`, then `up`: the `migrate` service completes first, `api` health check passes, and a missing required variable stops startup.
+- [ ] Kubernetes: `kubectl apply --dry-run=server -k deploy/k8s`, run `migrate-job.yaml`, roll out, kill a pod and watch readiness. Confirm the network policy namespace labels match the cluster. The images run as root, so no `runAsNonRoot` is set.
+- [ ] CI: push the branch and confirm the `python`, `postgres` and `web` jobs run. The workflow has never executed. The `postgres` job must run `alembic upgrade head` on an empty database, which has not been tried on Postgres for the newest migrations.
+- [ ] Postgres tests: `DATABASE_URL=postgresql+asyncpg://... make test-pg`. Expect the xfail `test_enum_columns_have_check_constraints` to xfail: enum columns declared `native_enum=False` have no CHECK constraint because SQLAlchemy 2 defaults `create_constraint` to False and the migrations do not add one. Decide whether to add real CHECKs (a migration) or fix the wording in README and conftest. The full suite is not run on Postgres because the fixtures build SQLite databases.
+- [ ] Load tests: every scenario in `tools/loadtest/run.py` and `sessions.k6.js` against staging. None has run, so every number in SCALABILITY.md is still an assumption. The ingest and burst scenarios need a seeded tenant, a real frame key, and running consumers. The failover scenario needs an operator to break each component.
+- [ ] The one skipped test in `make test-py` (`test_hog_detector_runs_and_finds_nothing_in_a_flat_image` in the connector tests) is skipped by design when the installed OpenCV has no `HOGDescriptor`. It is an environment condition, not a pending feature, and it should run in an environment with full OpenCV.
+
 ## Camera sources and ingest
 
 - [ ] ffmpeg: MJPEG and HLS URL sources through the egress proxy, including a redirect to a private address (expect refusal).
@@ -148,4 +163,5 @@ What ran: SQLite tests with in-memory storage, an injected webhook sender, local
 | P4 UI and evaluator load | Needs a browser, Postgres and Redis. |
 | P5-14 to P5-17 on Postgres and Stripe | No Postgres, Redis or processor account here. See the section above. |
 | P5-18 to P5-24, P5-30 on real infrastructure | No receiver, Redis, object store, Postgres, ffmpeg or browser here. See the section above. Legal documents are drafts and need counsel. |
-| Phases 5 (remaining items) and 6 | Out of scope for this task. |
+| P5-26 tracing, P5-29 Postgres CI run | Written and syntax checked; never executed (no collector, no CI runner, no Postgres). P5-25, P5-27, P5-28 are ticked on existing, statically tested artefacts only. See the operations section above. |
+| Phase 6 | Out of scope for this task. |

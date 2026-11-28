@@ -46,6 +46,7 @@ from visionpilot_core.enums import EventStatus, MediaKind, MediaStatus
 from visionpilot_core.presets import PresetContext, UnknownPresetError, require_preset
 from visionpilot_core.schedule import is_within_schedule
 from visionpilot_core.state import RedisPresetState
+from visionpilot_core.telemetry import span
 
 from ..config import get_settings
 from ..db import session_scope
@@ -430,9 +431,11 @@ class EventConsumer(_Loop):
 
         # 7. Dispatch.
         async with session_scope() as session:
-            await self.orchestrator.plan_deliveries(session, event_id)
+            with span("event.deliver", event_id=event_id):
+                await self.orchestrator.plan_deliveries(session, event_id)
         async with session_scope() as session:
-            await self.orchestrator.execute_pending(session, event_id)
+            with span("event.execute_actions", event_id=event_id):
+                await self.orchestrator.execute_pending(session, event_id)
 
         log.info(
             'event %s confirmed: "%s" (%.0f%%, %s)',

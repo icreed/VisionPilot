@@ -36,6 +36,7 @@ from visionpilot_core import (
     TriggerBundle,
     TriggerBundleEntry,
 )
+from visionpilot_core.telemetry import span
 
 from .cascade import (
     Cascade,
@@ -237,6 +238,10 @@ class InferenceWorker:
         return blocked
 
     async def _process_batch(self, jobs: list[_Job]) -> None:
+        with span("inference.batch", frames=len(jobs)):
+            await self._process_batch_inner(jobs)
+
+    async def _process_batch_inner(self, jobs: list[_Job]) -> None:
         if not jobs:
             return
 
