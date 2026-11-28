@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -310,10 +311,11 @@ class TestActions:
 
     def test_sms_body_reserves_room_for_the_link(self) -> None:
         """Losing the tail of a sentence beats losing the link to the camera."""
-        from visionpilot_core.actions.sms import _render_body
+        from visionpilot_core.actions.sms import SmsConfig, _render_body
 
         handler = require_action_handler("SMS")
         config = handler.parse_config({"recipients": ["+2348012345678"]})
+        assert isinstance(config, SmsConfig)
         ctx = _action_context(summary="x" * 400)
         body = _render_body(ctx, config)
         assert ctx.event_url in body
@@ -421,7 +423,13 @@ def test_frame_signature_binds_body_source_and_time() -> None:
     key = b"k" * 32
     body = b"\xff\xd8abc"
     sig = proto.frame_signature(key, connector_id="c", source_id="s", ts=100, body=body)
-    ok = dict(connector_id="c", source_id="s", ts=100, signature=sig, body=body)
+    ok: dict[str, Any] = {
+        "connector_id": "c",
+        "source_id": "s",
+        "ts": 100,
+        "signature": sig,
+        "body": body,
+    }
     from datetime import UTC, datetime
 
     now = datetime.fromtimestamp(100, tz=UTC)

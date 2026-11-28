@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import sqlalchemy as sa
 from conftest import TEST_KEY
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from visionpilot_core import connector as proto
 from visionpilot_core.crypto import decrypt_secret
 
@@ -291,7 +291,7 @@ class TestPagination:
 
 
 class TestConnectorSources:
-    async def _create(self, client, headers, **body) -> object:  # noqa: ANN001, ANN003
+    async def _create(self, client, headers, **body) -> Response:  # noqa: ANN001, ANN003
         payload = {
             "name": "Dock",
             "kind": "CONNECTOR",

@@ -356,7 +356,7 @@ class FakeCloud:
 class TestAgent:
     async def test_keeps_last_assignment_when_cloud_is_down(self) -> None:
         cloud = FakeCloud(fail=False)
-        agent = Agent(cloud, StateQueue(), ["rtsp_relay"])
+        agent = Agent(cloud, StateQueue(), ["rtsp_relay"])  # type: ignore[arg-type]
         await agent.tick()
         assert agent.online and agent.sources == [SOURCE]
         cloud.fail = True

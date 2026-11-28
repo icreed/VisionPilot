@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -38,7 +39,7 @@ from visionpilot_core.webpush import (
 
 
 def make_ctx(**overrides) -> ActionContext:  # noqa: ANN003
-    values = {
+    values: dict[str, Any] = {
         "event_id": "evt_1",
         "org_id": "org_1",
         "trigger_id": "trg_1",
@@ -199,7 +200,7 @@ async def test_webhook_flag_off_and_dry_run(runtime: FakeRuntime) -> None:
 def test_push_targets() -> None:
     handler = PushActionHandler()
     assert handler.resolve_targets(PushConfig()) == ["*"]
-    assert handler.resolve_targets(PushConfig(userIds=["b", "a", "a"])) == ["a", "b"]
+    assert handler.resolve_targets(PushConfig(user_ids=["b", "a", "a"])) == ["a", "b"]
 
 
 async def test_push_outcomes(runtime: FakeRuntime) -> None:
@@ -228,15 +229,15 @@ def test_voice_config_validation() -> None:
     with pytest.raises(ValidationError):
         VoiceConfig(recipients=["0801"])
     with pytest.raises(ValidationError):
-        VoiceConfig(recipients=["+2348012345678"], quietHoursStart=22)
+        VoiceConfig(recipients=["+2348012345678"], quiet_hours_start=22)
     with pytest.raises(ValidationError):
         VoiceConfig(recipients=["+2348012345678"], language="xx")
-    config = VoiceConfig(recipients=["+2348012345678"], quietHoursStart=22, quietHoursEnd=6)
+    config = VoiceConfig(recipients=["+2348012345678"], quiet_hours_start=22, quiet_hours_end=6)
     assert config.quiet_hours_start == 22
 
 
 def test_quiet_hours_wrap_midnight_in_local_time() -> None:
-    config = VoiceConfig(recipients=["+2348012345678"], quietHoursStart=22, quietHoursEnd=6)
+    config = VoiceConfig(recipients=["+2348012345678"], quiet_hours_start=22, quiet_hours_end=6)
     assert in_quiet_hours(config, datetime(2026, 9, 23, 23, 0, tzinfo=UTC), "UTC")
     assert in_quiet_hours(config, datetime(2026, 9, 23, 5, 59, tzinfo=UTC), "UTC")
     assert not in_quiet_hours(config, datetime(2026, 9, 23, 12, 0, tzinfo=UTC), "UTC")
@@ -249,7 +250,7 @@ def test_quiet_hours_wrap_midnight_in_local_time() -> None:
 
 async def test_voice_guards_in_order(runtime: FakeRuntime, monkeypatch: pytest.MonkeyPatch) -> None:
     handler = VoiceActionHandler()
-    config = VoiceConfig(recipients=["+2348012345678"], quietHoursStart=22, quietHoursEnd=6)
+    config = VoiceConfig(recipients=["+2348012345678"], quiet_hours_start=22, quiet_hours_end=6)
     target = "+2348012345678"
     noon = datetime(2026, 9, 23, 12, 0, tzinfo=UTC)
     night = datetime(2026, 9, 23, 23, 0, tzinfo=UTC)

@@ -16,6 +16,8 @@ import logging
 import os
 import signal
 import sys
+from collections.abc import Awaitable
+from typing import cast
 
 from visionpilot_core import (
     Bus,
@@ -73,7 +75,11 @@ class IngestSupervisor:
     async def reconcile(self) -> None:
         """Bring running tasks in line with the active source set."""
         try:
-            active: set[str] = set(await self.bus.client.smembers(RedisKeys.ACTIVE_SOURCES))
+            active: set[str] = set(
+                await cast(
+                    "Awaitable[set[str]]", self.bus.client.smembers(RedisKeys.ACTIVE_SOURCES)
+                )
+            )
         except Exception as exc:  # noqa: BLE001
             log.error("could not read active sources: %s", exc)
             return

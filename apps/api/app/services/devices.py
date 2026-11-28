@@ -43,7 +43,7 @@ from visionpilot_core.enums import ActionTier, CommandStatus, DeviceKind, Device
 from ..db import rowcount, session_scope
 from ..models import Device, DeviceCommand, DeviceStateLog
 from . import audit, connectors, rules_engine
-from .device_certs import CertIssuer, IssuedCertificate
+from .device_certs import CertIssuer, IssuedCertificate, revoked_entry
 from .flags import EvalContext, FlagService
 from .mqtt import MqttTransport, MqttUnavailable
 
@@ -268,7 +268,7 @@ async def rotate_credentials(
     device.provisioning_expires_at = None
     credentials = _issue_credentials(device, broker_url)
     _retire_certificate(device)
-    device.mqtt_disconnect_pending = True
+    _request_disconnect(device)
     # The old credentials are dead, so the device cannot be trusted as online until it
     # reconnects with the new ones.
     if device.status is DeviceStatus.ONLINE:
@@ -277,12 +277,18 @@ async def rotate_credentials(
     return credentials
 
 
+def _request_disconnect(device: Device) -> None:
+    """Ask the broker sync to close the live connection. The version tells it which request."""
+    device.mqtt_disconnect_pending = True
+    device.mqtt_disconnect_version = (device.mqtt_disconnect_version or 0) + 1
+
+
 def _retire_certificate(device: Device) -> None:
     """Move the current certificate's serial to the revoked list (the CRL source)."""
     if device.mqtt_cert_serial:
         device.mqtt_revoked_cert_serials = [
             *device.mqtt_revoked_cert_serials,
-            device.mqtt_cert_serial,
+            revoked_entry(device.mqtt_cert_serial, device.mqtt_cert_expires_at),
         ]
     device.mqtt_cert_serial = None
     device.mqtt_cert_fingerprint = None
@@ -339,7 +345,7 @@ async def issue_certificate(
     device.mqtt_cert_fingerprint = issued.fingerprint
     device.mqtt_cert_serial = issued.serial
     device.mqtt_cert_expires_at = issued.expires_at
-    device.mqtt_disconnect_pending = True
+    _request_disconnect(device)
     signing_key: str | None = None
     if not device.signing_key_encrypted:
         signing_key = secrets.token_hex(32)
@@ -393,7 +399,8 @@ async def revoke_device(session: AsyncSession, device: Device) -> list[str]:
     device.revoked_at = datetime.now(UTC)
     device.mqtt_password_hash = None
     _retire_certificate(device)
-    device.mqtt_disconnect_pending = device.kind is DeviceKind.RELAY
+    if device.kind is DeviceKind.RELAY:
+        _request_disconnect(device)
     device.signing_key_encrypted = None
     device.previous_signing_key_encrypted = None
     device.previous_key_expires_at = None
@@ -537,8 +544,9 @@ async def third_party_rate_exceeded(
 ) -> str | None:
     """Reason when this device already took its quota of on-commands, else ``None``.
 
-    Counts stored commands, so the limit holds across replicas and restarts. Commands that
-    failed before reaching the device do not count.
+    Counts stored commands, so the limit survives restarts. The caller holds a lock on the device
+    row until its own command is stored, which serializes replicas. Commands that failed before
+    reaching the device do not count.
     """
     config = dict(device.config or {})
     for window, key, default, label in (
@@ -677,6 +685,11 @@ class DeviceService:
                     session, FLAG_THIRD_PARTY_RATE, EvalContext(org_id=org_id)
                 )
             ):
+                # Row lock until this session commits the stored command, so two replicas
+                # cannot both pass the count (a no-op on SQLite, which has one writer).
+                await session.execute(
+                    sa.select(Device.id).where(Device.id == device.id).with_for_update()
+                )
                 limited = await third_party_rate_exceeded(
                     session, device, datetime.now(UTC), exclude_command_id=command_id
                 )

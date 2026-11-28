@@ -926,6 +926,11 @@ class Device(Base, TimestampMixin):
     mqtt_disconnect_pending: Mapped[bool] = mapped_column(
         default=False, server_default=sa.false(), nullable=False
     )
+    #: Bumped on every disconnect request. The sync clears the flag only if it still matches the
+    #: version it disconnected, so a later rotation is not lost.
+    mqtt_disconnect_version: Mapped[int] = mapped_column(
+        default=0, server_default="0", nullable=False
+    )
     #: Per-device HMAC key, AES-GCM encrypted. Needed server-side to sign commands.
     signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
     #: Bumped on every key rotation. Part of what a connector's sealed copy is bound to.

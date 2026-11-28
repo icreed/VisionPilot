@@ -1561,7 +1561,7 @@ class TestClientCertificatesAndLiveDisconnect:
         body = response.json()
         cert = x509.load_pem_x509_certificate(body["certificate"].encode())
         assert cert.subject.rfc4514_string() == f"CN={device['id']}"
-        assert cert.verify_directly_issued_by(ca) is None
+        cert.verify_directly_issued_by(ca)  # raises when the CA did not issue it
         assert "PRIVATE KEY" in body["privateKey"]
         assert body["signingKey"]
 
@@ -1660,6 +1660,82 @@ class TestClientCertificatesAndLiveDisconnect:
         again = await sync.sync()
         assert again is not None and again.disconnected == 0
         assert len(control.disconnected) == 3
+
+    async def test_expired_revoked_serials_are_pruned_from_row_and_crl(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+        from app.services.device_certs import revoked_entry
+        from app.services.mosquitto_export import _prune_revoked_serials
+
+        owner, sync, _control, _ca, _out = await self._setup(
+            env, seeded, auth, tmp_path, monkeypatch, session_factory
+        )
+        device = await _create(env, owner)
+        now = datetime.now(UTC)
+        live = revoked_entry("0a01", now + timedelta(days=30))
+        gone = revoked_entry("0a02", now - timedelta(days=3))
+        legacy = "0a03"
+        async with session_factory() as session:
+            await session.execute(
+                sa.update(Device)
+                .where(Device.id == device["id"])
+                .values(mqtt_revoked_cert_serials=[live, gone, legacy])
+            )
+            await session.commit()
+        assert await _prune_revoked_serials(now) == 1
+        async with session_factory() as session:
+            row = (
+                await session.execute(sa.select(Device).where(Device.id == device["id"]))
+            ).scalar_one()
+            assert row.mqtt_revoked_cert_serials == [live, legacy]
+
+    async def test_reissue_records_the_certificate_expiry_with_the_revoked_serial(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+        from app.services.device_certs import parse_revoked_entry
+
+        owner, _sync, _control, _ca, _out = await self._setup(
+            env, seeded, auth, tmp_path, monkeypatch, session_factory
+        )
+        device = await _create(env, owner)
+        first = (
+            await env.client.post(f"/api/devices/{device['id']}/issue-certificate", headers=owner)
+        ).json()
+        await env.client.post(f"/api/devices/{device['id']}/issue-certificate", headers=owner)
+        async with session_factory() as session:
+            row = (
+                await session.execute(sa.select(Device).where(Device.id == device["id"]))
+            ).scalar_one()
+        serial, expires = parse_revoked_entry(row.mqtt_revoked_cert_serials[0])
+        assert serial == first["serial"] and expires is not None and expires > datetime.now(UTC)
+
+    async def test_newer_rotation_during_a_disconnect_is_not_cleared(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+        from app.services import mosquitto_export
+
+        owner, sync, control, _ca, _out = await self._setup(
+            env, seeded, auth, tmp_path, monkeypatch, session_factory
+        )
+        device = await _create(env, owner)
+        await env.client.post(f"/api/devices/{device['id']}/issue-certificate", headers=owner)
+        original = control.disconnect
+
+        async def disconnect_then_rotate(device_id: str) -> bool:
+            ok = await original(device_id)
+            # A rotation lands after the pending list was read and before the flag is cleared.
+            await env.client.post(f"/api/devices/{device['id']}/issue-certificate", headers=owner)
+            return ok
+
+        monkeypatch.setattr(control, "disconnect", disconnect_then_rotate)
+        first = await sync.sync()
+        assert first is not None and first.disconnected == 1
+        pending = await mosquitto_export._load_pending_disconnects()
+        assert [item[0] for item in pending] == [device["id"]]
+        monkeypatch.setattr(control, "disconnect", original)
+        again = await sync.sync()
+        assert again is not None and again.disconnected == 1
+        assert await mosquitto_export._load_pending_disconnects() == []
 
     async def test_failed_disconnect_stays_pending_and_is_retried(
         self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
@@ -1885,6 +1961,23 @@ class TestThirdPartyRateLimits:
         device = await self._device(env, owner, maxOnPerMinute=1)
         assert (await self._on(env, seeded, device["id"], 1)).ok
         assert (await self._on(env, seeded, device["id"], 1)).ok
+
+    async def test_rate_check_takes_a_row_lock_on_the_device(
+        self, env: Env, seeded: dict, auth, session_factory, monkeypatch
+    ) -> None:
+        await _flag_on(session_factory, env, "feature.third_party_rate_limits")
+        owner = await auth(seeded["owner_email"])
+        device = await self._device(env, owner, maxOnPerMinute=5)
+        locked: list[bool] = []
+        original = sa.Select.with_for_update
+
+        def spy(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+            locked.append(True)
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(sa.Select, "with_for_update", spy)
+        assert (await self._on(env, seeded, device["id"], 1)).ok
+        assert locked
 
 
 class TestOfflineNotification:

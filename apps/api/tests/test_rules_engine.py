@@ -1203,6 +1203,72 @@ class TestWorkerLease:
         assert held == set()
 
 
+class TestLeaseRenewal:
+    async def test_long_tick_renews_between_orgs_and_stops_when_lost(
+        self, rules_on, seeded: dict, auth, session_factory
+    ) -> None:
+        calls: list[tuple[str, int]] = []
+        alive = {"ok": True}
+
+        async def lease(name: str, ttl: int) -> bool:
+            return True
+
+        async def renew(name: str, ttl: int) -> bool:
+            calls.append((name, ttl))
+            return alive["ok"]
+
+        worker = rules_engine.RulesWorker(
+            rules_on.client._app.state.flags,  # noqa: SLF001
+            lease=lease,
+            renew=renew,
+        )
+        owner = await auth(seeded["owner_email"])
+        await rules_on.client.post(
+            "/api/rules", headers=owner, json={"name": "r", "expression": "true"}
+        )
+        await worker.tick()
+        assert calls == [("rules-evaluator", rules_engine.WORKER_LEASE_TTL_SECONDS)]
+        alive["ok"] = False
+        assert (await worker.tick())["firings"] == 0
+
+    async def test_owner_token_lease_cannot_be_released_or_renewed_by_a_stale_holder(self) -> None:
+        from app.services.leases import InMemoryLease
+
+        lease = InMemoryLease()
+        first = await lease.acquire("rules-evaluator", 10)
+        assert first is not None
+        assert await lease.acquire("rules-evaluator", 10) is None
+        assert await lease.renew("rules-evaluator", first, 10)
+        # The first holder's lease lapses and a second replica takes over.
+        lease._held["rules-evaluator"] = (first, 0.0)  # noqa: SLF001
+        second = await lease.acquire("rules-evaluator", 10)
+        assert second is not None and second != first
+        assert not await lease.renew("rules-evaluator", first, 10)
+        await lease.release("rules-evaluator", first)  # stale token, must not delete
+        assert await lease.acquire("rules-evaluator", 10) is None
+        await lease.release("rules-evaluator", second)
+        assert await lease.acquire("rules-evaluator", 10) is not None
+
+    async def test_redis_lease_uses_token_compare_scripts(self) -> None:
+        from app.services.leases import RedisLease
+
+        class Client:
+            def __init__(self) -> None:
+                self.evals: list[tuple] = []
+
+            async def eval(self, script, numkeys, *args):  # noqa: ANN001, ANN002, ANN202
+                self.evals.append((script, args))
+                return 1
+
+        client = Client()
+        lease = RedisLease(client)
+        await lease.release("n", "tok")
+        assert await lease.renew("n", "tok", 10)
+        assert "'get', KEYS[1]) == ARGV[1]" in client.evals[0][0]
+        assert client.evals[0][1] == ("vp:lease:n", "tok")
+        assert client.evals[1][1] == ("vp:lease:n", "tok", "10")
+
+
 class TestDebounceKeepsFinalState:
     async def test_last_history_row_matches_the_sensor_after_a_flap(
         self, rules_on, seeded: dict, auth, session_factory, monkeypatch

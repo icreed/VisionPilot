@@ -316,7 +316,21 @@ S = TypeVar("S", ConnectorHeartbeat, CommandPoll, StateBatch, DeviceKeysRequest)
 R = TypeVar("R", HeartbeatReply, CommandPollReply, StateReceipt, DeviceKeysReply)
 
 
-def sign_request(key: bytes, request: S) -> S:
+M = TypeVar(
+    "M",
+    ConnectorHeartbeat,
+    CommandPoll,
+    StateBatch,
+    DeviceKeysRequest,
+    HeartbeatReply,
+    CommandPollReply,
+    StateReceipt,
+    DeviceKeysReply,
+)
+
+
+def sign_request(key: bytes, request: M) -> M:
+    """Sign a connector request, or a cloud reply (tests and the cloud sign replies too)."""
     return sign_message(key, request)
 
 

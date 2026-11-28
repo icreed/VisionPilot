@@ -11,6 +11,7 @@ import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from visionpilot_core.devices import protocol
@@ -60,7 +61,7 @@ def test_command_vectors_decide_like_the_platform() -> None:
 
 @pytest.mark.parametrize("group", ["acks", "states"])
 def test_device_reports_verify(group: str) -> None:
-    model = protocol.AckMessage if group == "acks" else protocol.StateReport
+    model: type[Any] = protocol.AckMessage if group == "acks" else protocol.StateReport
     for case in VECTORS[group]:
         report = protocol.parse_report(model, case["expected"])
         assert report is not None

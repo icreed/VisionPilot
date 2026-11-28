@@ -165,11 +165,12 @@ class EgressProxy:
                 method, host, port, upstream_head = parse_request_head(raw)
                 ip = await resolve_public(host, port, self._resolver)
                 try:
-                    upstream_reader, upstream_writer = await asyncio.wait_for(
+                    upstream_reader, connected = await asyncio.wait_for(
                         self._connect(ip, port), timeout=CONNECT_TIMEOUT_SECONDS
                     )
                 except (OSError, TimeoutError):
                     raise Refused(502, "connect failed") from None
+                upstream_writer = connected
                 if method == "CONNECT":
                     writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     await writer.drain()

@@ -41,7 +41,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import sqlalchemy as sa
@@ -52,7 +52,13 @@ from ..config import get_settings
 from ..db import session_scope
 from ..models import Device
 from .broker_control import BrokerControl
-from .device_certs import CertIssuer, FileCaIssuer, crl_is_current
+from .device_certs import (
+    CertIssuer,
+    FileCaIssuer,
+    crl_is_current,
+    parse_revoked_entry,
+    revoked_entry_expired,
+)
 from .devices import mosquitto_password_hash
 from .leases import Lease
 
@@ -109,8 +115,36 @@ async def _load_rows() -> list[Device]:
         )
 
 
+async def _prune_revoked_serials(now: datetime | None = None) -> int:
+    """Drop serials of certificates that have expired. The broker rejects those by expiry."""
+    now = now or datetime.now(UTC)
+    removed = 0
+    async with session_scope() as session:
+        ids = (
+            (await session.execute(sa.select(Device.id).where(Device.kind == DeviceKind.RELAY)))
+            .scalars()
+            .all()
+        )
+        for device_id in ids:
+            # Row lock, so a rotation appending a serial at the same time is not overwritten.
+            device = (
+                await session.execute(
+                    sa.select(Device).where(Device.id == device_id).with_for_update()
+                )
+            ).scalar_one_or_none()
+            if device is None:
+                continue
+            entries = list(device.mqtt_revoked_cert_serials or [])
+            kept = [entry for entry in entries if not revoked_entry_expired(entry, now)]
+            if len(kept) != len(entries):
+                device.mqtt_revoked_cert_serials = kept
+                removed += len(entries) - len(kept)
+    return removed
+
+
 async def _load_revoked_serials() -> list[str]:
     """Every certificate serial that must be on the CRL, sorted for a stable output."""
+    await _prune_revoked_serials()
     async with session_scope() as session:
         lists = (
             (
@@ -123,28 +157,30 @@ async def _load_revoked_serials() -> list[str]:
             .scalars()
             .all()
         )
-    return sorted({serial for serials in lists for serial in (serials or [])})
+    return sorted({parse_revoked_entry(entry)[0] for entries in lists for entry in (entries or [])})
 
 
-async def _load_pending_disconnects() -> list[str]:
+async def _load_pending_disconnects() -> list[tuple[str, int]]:
     async with session_scope() as session:
-        return list(
-            (
+        return [
+            (row[0], row[1])
+            for row in (
                 await session.execute(
-                    sa.select(Device.id)
+                    sa.select(Device.id, Device.mqtt_disconnect_version)
                     .where(Device.mqtt_disconnect_pending.is_(True))
                     .order_by(Device.id)
                 )
-            )
-            .scalars()
-            .all()
-        )
+            ).all()
+        ]
 
 
-async def _clear_pending_disconnect(device_id: str) -> None:
+async def _clear_pending_disconnect(device_id: str, version: int) -> None:
+    """Clear the flag only when no newer disconnect was requested since ``version`` was read."""
     async with session_scope() as session:
         await session.execute(
-            sa.update(Device).where(Device.id == device_id).values(mqtt_disconnect_pending=False)
+            sa.update(Device)
+            .where(Device.id == device_id, Device.mqtt_disconnect_version == version)
+            .values(mqtt_disconnect_pending=False)
         )
 
 
@@ -326,6 +362,10 @@ class BrokerSync:
         try:
             rows = await _load_rows()
             serials = await _load_revoked_serials()
+            if self.issuer is None and (serials or any(d.mqtt_cert_fingerprint for d in rows)):
+                # Without the device CA this replica cannot refresh crl.pem. An expired CRL makes
+                # the broker refuse every certificate client, so this must not go unnoticed.
+                log.error("certificate devices exist but this replica has no device CA: CRL stale")
             changed = await asyncio.to_thread(write_files, self.out_dir, rows, serials, self.issuer)
             verified = await asyncio.to_thread(
                 files_match, self.out_dir, rows, serials, self.issuer
@@ -355,9 +395,9 @@ class BrokerSync:
         if self.control is None or not await self.flag(FLAG_DISCONNECT):
             return 0
         closed = 0
-        for device_id in await _load_pending_disconnects():
+        for device_id, version in await _load_pending_disconnects():
             if await self.control.disconnect(device_id):
-                await _clear_pending_disconnect(device_id)
+                await _clear_pending_disconnect(device_id, version)
                 closed += 1
             else:
                 self._dirty = True

@@ -8,7 +8,7 @@ high-consequence action's tier — rather than toward coverage of happy paths.
 from __future__ import annotations
 
 import pytest
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 
 
 class TestHealth:
@@ -270,7 +270,7 @@ class TestZones:
 
 
 class TestTriggers:
-    async def _create(self, client: AsyncClient, headers: dict, **overrides) -> object:
+    async def _create(self, client: AsyncClient, headers: dict, **overrides) -> Response:
         payload = {
             "sourceId": overrides.pop("source_id"),
             "name": "After-hours intrusion",

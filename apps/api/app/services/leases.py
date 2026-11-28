@@ -18,6 +18,13 @@ end
 return 0
 """
 
+_RENEW_LUA = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+  return redis.call('expire', KEYS[1], ARGV[2])
+end
+return 0
+"""
+
 
 class Lease(Protocol):
     async def acquire(self, name: str, ttl_seconds: int) -> str | None:
@@ -25,6 +32,10 @@ class Lease(Protocol):
         ...
 
     async def release(self, name: str, token: str) -> None: ...
+
+    async def renew(self, name: str, token: str, ttl_seconds: int) -> bool:
+        """Extend the lease while ``token`` still owns it. False once it was lost."""
+        ...
 
     async def bump(self, name: str) -> None:
         """Record that something changed, so the lease holder knows to run again."""
@@ -51,6 +62,13 @@ class InMemoryLease:
         if held is not None and held[0] == token:
             del self._held[name]
 
+    async def renew(self, name: str, token: str, ttl_seconds: int) -> bool:
+        held = self._held.get(name)
+        if held is None or held[0] != token or held[1] <= time.monotonic():
+            return False
+        self._held[name] = (token, time.monotonic() + ttl_seconds)
+        return True
+
     async def bump(self, name: str) -> None:
         self._gen[name] = self._gen.get(name, 0) + 1
 
@@ -70,6 +88,12 @@ class RedisLease:
 
     async def release(self, name: str, token: str) -> None:
         await self._client.eval(_RELEASE_LUA, 1, f"{self._prefix}:{name}", token)
+
+    async def renew(self, name: str, token: str, ttl_seconds: int) -> bool:
+        result = await self._client.eval(
+            _RENEW_LUA, 1, f"{self._prefix}:{name}", token, str(ttl_seconds)
+        )
+        return bool(result)
 
     async def bump(self, name: str) -> None:
         await self._client.incr(f"{self._prefix}:{name}:gen")

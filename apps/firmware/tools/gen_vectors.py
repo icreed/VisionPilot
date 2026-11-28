@@ -11,6 +11,7 @@ import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from visionpilot_core.devices import protocol
 
@@ -139,7 +140,7 @@ def build() -> dict:
     add("unexpected field", json.dumps(extra), "malformed")
 
     acks = []
-    for kwargs in (
+    ack_cases: tuple[dict[str, Any], ...] = (
         {"command_id": "cmd-on-0001", "accepted": True, "state": True, "reason": None},
         {
             "command_id": "cmd-on-0002",
@@ -148,7 +149,8 @@ def build() -> dict:
             "reason": "rate_limit_minute",
         },
         {"command_id": "cmd-on-0003", "accepted": False, "state": None, "reason": 'bad "reason" é'},
-    ):
+    )
+    for kwargs in ack_cases:
         ack = protocol.build_ack(key, device_id=DEVICE, now=NOW_DT, **kwargs)
         acks.append(
             {
@@ -158,7 +160,7 @@ def build() -> dict:
         )
 
     states = []
-    for kwargs in (
+    state_cases: tuple[dict[str, Any], ...] = (
         {
             "relay_on": True,
             "online": True,
@@ -209,7 +211,8 @@ def build() -> dict:
                 "link_silent_s": 7,
             },
         },
-    ):
+    )
+    for kwargs in state_cases:
         report = protocol.build_state_report(key, device_id=DEVICE, now=NOW_DT, **kwargs)
         states.append(
             {

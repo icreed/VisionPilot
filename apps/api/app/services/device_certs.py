@@ -129,6 +129,31 @@ class FileCaIssuer:
         )
 
 
+#: A revoked serial stays on the CRL this long past the certificate's own expiry, for clock skew.
+REVOKED_PRUNE_GRACE = timedelta(days=1)
+
+
+def revoked_entry(serial: str, expires_at: datetime | None) -> str:
+    """``serial@unix_expiry``. Without an expiry the bare serial is kept (never pruned)."""
+    if expires_at is None:
+        return serial
+    return f"{serial}@{int(expires_at.timestamp())}"
+
+
+def parse_revoked_entry(entry: str) -> tuple[str, datetime | None]:
+    serial, _, raw = entry.partition("@")
+    try:
+        return serial, datetime.fromtimestamp(int(raw), UTC) if raw else None
+    except (ValueError, OverflowError, OSError):
+        return serial, None
+
+
+def revoked_entry_expired(entry: str, now: datetime) -> bool:
+    """True once the certificate has expired, so the broker rejects it without the CRL."""
+    _, expires = parse_revoked_entry(entry)
+    return expires is not None and expires + REVOKED_PRUNE_GRACE < now
+
+
 def crl_is_current(path: Path, serials: list[str], *, now: datetime | None = None) -> bool:
     """True when the CRL on disk lists exactly ``serials`` and is not close to expiring."""
     now = now or datetime.now(UTC)

@@ -76,7 +76,8 @@ SENSOR_HISTORY_MIN_GAP_SECONDS = 5
 #: Seconds between evaluator ticks. main.py schedules the job with this value.
 WORKER_TICK_SECONDS = 15
 #: Lifetime of the cross-replica lease the evaluator takes each tick. It must stay below the tick
-#: interval, so a lease that is not released (a crash) still expires before the next tick.
+#: interval, so a lease that is not released (a crash) still expires before the next tick. A long
+#: tick keeps the lease by renewing it before each org.
 WORKER_LEASE_TTL_SECONDS = 10
 assert WORKER_LEASE_TTL_SECONDS < WORKER_TICK_SECONDS
 
@@ -460,6 +461,7 @@ class RulesWorker:
         realtime=None,  # noqa: ANN001
         lease=None,  # noqa: ANN001
         release=None,  # noqa: ANN001
+        renew=None,  # noqa: ANN001
         orchestrator=None,  # noqa: ANN001
     ) -> None:
         self.flags = flags
@@ -468,6 +470,9 @@ class RulesWorker:
         self.orchestrator = orchestrator
         #: Optional ``async (name) -> None`` that frees the lease once the tick is done.
         self.release = release
+        #: Optional ``async (name, ttl_seconds) -> bool`` that extends the lease between orgs, so
+        #: a tick longer than the TTL keeps it. False means it was lost and the tick stops.
+        self.renew = renew
         #: Optional ``async (name, ttl_seconds) -> bool``. With several API replicas it makes
         #: exactly one of them evaluate per tick, so firings are not duplicated.
         self.lease = lease
@@ -519,6 +524,9 @@ class RulesWorker:
                 break
             after = org_ids[-1]
             for org_id in org_ids:
+                if not await self._renew_lease():
+                    log.error("rules evaluator lease lost mid tick, stopping")
+                    return stats
                 dispatch: list[str] = []
                 try:
                     async with session_scope() as session:
@@ -538,6 +546,15 @@ class RulesWorker:
             if len(org_ids) < WORKER_BATCH_ORGS:
                 break
         return stats
+
+    async def _renew_lease(self) -> bool:
+        if self.lease is None or self.renew is None:
+            return True
+        try:
+            return bool(await self.renew("rules-evaluator", WORKER_LEASE_TTL_SECONDS))
+        except Exception as exc:  # noqa: BLE001
+            log.error("rules evaluator lease renew failed: %s", exc)
+            return False
 
     async def dispatch_events(self, event_ids: list[str]) -> None:
         """Plan and send the deliveries of events created by standalone firings.

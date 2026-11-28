@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import sqlalchemy as sa
 from fastapi import Depends
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 
 from app.clientip import parse_networks, resolve_client_ip
 from app.deps import require_flag
@@ -158,7 +158,7 @@ class TestPagination:
 # ------------------------------------------------------------------ feature flags
 
 
-async def _set_flag(client, headers, key, **body) -> object:  # noqa: ANN001
+async def _set_flag(client, headers, key, **body) -> Response:  # noqa: ANN001
     return await client.patch(
         f"/api/admin/flags/{key}", json={"reason": "test", **body}, headers=headers
     )

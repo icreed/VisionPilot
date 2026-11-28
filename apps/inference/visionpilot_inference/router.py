@@ -77,11 +77,11 @@ class ModelRouter:
         # checkpoint takes effect without a restart. Unchanged bindings keep their loaded
         # model — reloading every model on any routing change would stall the fleet.
         if previous is not None:
-            live = {e.bindingId: (e.modelRef, e.provider) for e in routing.entries}
+            live = {e.binding_id: (e.model_ref, e.provider) for e in routing.entries}
             for binding_id in list(self._instances):
                 entry = live.get(binding_id)
                 stale = entry is None or any(
-                    e.bindingId == binding_id and (e.modelRef, e.provider) != entry
+                    e.binding_id == binding_id and (e.model_ref, e.provider) != entry
                     for e in previous.entries
                 )
                 if stale:
@@ -127,15 +127,15 @@ class ModelRouter:
                 f"(preset {preset_id!r}); an admin must bind one"
             )
 
-        instance = self._instances.get(entry.bindingId)
+        instance = self._instances.get(entry.binding_id)
         if instance is None:
             instance = self._build(entry)
-            self._instances[entry.bindingId] = instance
+            self._instances[entry.binding_id] = instance
 
         return ResolvedModel(
-            binding_id=entry.bindingId,
+            binding_id=entry.binding_id,
             provider_name=entry.provider,
-            model_ref=entry.modelRef,
+            model_ref=entry.model_ref,
             params=entry.params,
             instance=instance,
         )
@@ -143,15 +143,15 @@ class ModelRouter:
     def _build(self, entry: ModelRoutingEntry) -> Any:
         provider = entry.provider
         if provider == "INTERNAL_YOLO":
-            return YoloObjectDetector(entry.modelRef)
+            return YoloObjectDetector(entry.model_ref)
         if provider == "INTERNAL_POSE":
-            return YoloPoseEstimator(entry.modelRef)
+            return YoloPoseEstimator(entry.model_ref)
         if provider == "VLM_ANTHROPIC":
-            return AnthropicVlm(entry.modelRef)
+            return AnthropicVlm(entry.model_ref)
         if provider == "VLM_OPENAI":
-            return OpenAiVlm(entry.modelRef)
+            return OpenAiVlm(entry.model_ref)
         if provider == "VLM_GOOGLE":
-            return GoogleVlm(entry.modelRef)
+            return GoogleVlm(entry.model_ref)
         raise ProviderError(f"unknown provider {provider!r}")
 
     @property

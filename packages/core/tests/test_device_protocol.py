@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -44,7 +45,7 @@ NOW = datetime(2026, 9, 21, 12, 0, 0, tzinfo=UTC)
 
 
 def _command(**overrides) -> protocol.CommandEnvelope:  # noqa: ANN003
-    args = {
+    args: dict[str, Any] = {
         "device_id": "dev_1",
         "command_id": "cmd_12345678",
         "state": True,
@@ -324,7 +325,7 @@ class TestAdapters:
         assert result.retryable is retryable
 
     async def test_blocked_target_is_permanent(self) -> None:
-        async def blocked(_request: HttpRequest) -> HttpResponse:
+        async def blocked(request: HttpRequest) -> HttpResponse:
             raise UnsafeTarget("target resolves to a non-public address")
 
         result = await WebhookAdapter().set_state(
@@ -333,7 +334,7 @@ class TestAdapters:
         assert not result.ok and not result.retryable
 
     async def test_network_error_is_retryable(self) -> None:
-        async def broken(_request: HttpRequest) -> HttpResponse:
+        async def broken(request: HttpRequest) -> HttpResponse:
             raise ConnectionError("down")
 
         result = await WebhookAdapter().set_state(

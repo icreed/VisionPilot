@@ -155,9 +155,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     action_runtime = ActionRuntimeService(app.state.flags, safe_request)
     app.state.action_runtime = action_runtime
     set_action_runtime(action_runtime)
-    device_service.notifier = lambda org_id, message: action_runtime.push_send(
-        org_id, "*", message
-    )
+    device_service.notifier = lambda org_id, message: action_runtime.push_send(org_id, "*", message)
     if transport is not None:
         try:
             await transport.start()
@@ -236,17 +234,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_instances=1,
         )
 
+        # Owner token per lease, so a tick that outlives its TTL cannot delete the lease the next
+        # replica took over (a plain DEL would).
+        evaluator_lease = RedisLease(bus.client)
+        evaluator_tokens: dict[str, str] = {}
+
         async def rules_lease(name: str, ttl: int) -> bool:
-            return bool(await bus.client.set(f"vp:lease:{name}", 1, nx=True, ex=ttl))
+            token = await evaluator_lease.acquire(name, ttl)
+            if token is None:
+                return False
+            evaluator_tokens[name] = token
+            return True
 
         async def rules_release(name: str) -> None:
-            await bus.client.delete(f"vp:lease:{name}")
+            token = evaluator_tokens.pop(name, None)
+            if token is not None:
+                await evaluator_lease.release(name, token)
+
+        async def rules_renew(name: str, ttl: int) -> bool:
+            token = evaluator_tokens.get(name)
+            return token is not None and await evaluator_lease.renew(name, token, ttl)
 
         rules_worker = RulesWorker(
             app.state.flags,
             realtime,
             lease=rules_lease,
             release=rules_release,
+            renew=rules_renew,
             orchestrator=orchestrator,
         )
         scheduler.add_job(

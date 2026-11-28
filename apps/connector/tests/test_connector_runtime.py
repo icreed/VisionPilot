@@ -480,8 +480,8 @@ class TestAiomqttGateway:
         gateway = AiomqttGateway(
             "mqtt://h",
             ORG,
-            module=module,
-            reconnect_seconds=0.01,  # type: ignore[arg-type]
+            module=module,  # type: ignore[arg-type]
+            reconnect_seconds=0.01,
         )
         await gateway.start()
         await asyncio.sleep(0.2)

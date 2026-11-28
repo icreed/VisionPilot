@@ -105,9 +105,12 @@ class Settings(BaseSettings):
     #: Rewrite and verify the files at least this often even with no claim, rotate or revoke.
     MQTT_SYNC_RECONCILE_SECONDS: int = 60
     #: Argument list that closes one client's live broker connection, with ``{client_id}``
-    #: substituted, for example ``["mosquitto_ctrl","-u","admin","-P","...","dynsec",
-    #: "disableClient","{client_id}"]``. Empty means revoked devices stay connected until they
-    #: next reconnect (the platform still ignores their signed messages).
+    #: substituted: a script that calls EMQX's kick API (``DELETE /api/v5/clients/{id}``), or
+    #: ``mosquitto_ctrl ... dynsec disableClient`` only if clients live in the dynamic-security
+    #: plugin. dynsec does not know clients from the ``passwd`` file (the command fails and the
+    #: sync retries), and ``disableClient`` persists, so it also blocks a rotated credential until
+    #: re-enabled. Empty means revoked devices stay connected until they next reconnect (the
+    #: platform still ignores their signed messages).
     MQTT_DISCONNECT_COMMAND: list[str] = Field(default_factory=list)
     #: CA that signs per-device client certificates and the broker's CRL. Keep it separate from
     #: the CA of the broker's server certificate. Empty disables certificate issuing.
