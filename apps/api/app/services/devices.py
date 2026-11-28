@@ -280,7 +280,8 @@ async def rotate_credentials(
 def _request_disconnect(device: Device) -> None:
     """Ask the broker sync to close the live connection. The version tells it which request."""
     device.mqtt_disconnect_pending = True
-    device.mqtt_disconnect_version = (device.mqtt_disconnect_version or 0) + 1
+    # An SQL expression, so two concurrent writers each add one instead of writing the same value.
+    device.mqtt_disconnect_version = sa.func.coalesce(Device.mqtt_disconnect_version, 0) + 1
 
 
 def _retire_certificate(device: Device) -> None:

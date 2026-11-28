@@ -116,16 +116,27 @@ async def _load_rows() -> list[Device]:
 
 
 async def _prune_revoked_serials(now: datetime | None = None) -> int:
-    """Drop serials of certificates that have expired. The broker rejects those by expiry."""
+    """Drop serials of certificates that have expired. The broker rejects those by expiry.
+
+    Reads ids and lists without locks, then locks and commits one device at a time, and only
+    for devices that actually hold an expired entry.
+    """
     now = now or datetime.now(UTC)
-    removed = 0
     async with session_scope() as session:
-        ids = (
-            (await session.execute(sa.select(Device.id).where(Device.kind == DeviceKind.RELAY)))
-            .scalars()
-            .all()
-        )
-        for device_id in ids:
+        candidates = [
+            device_id
+            for device_id, entries in (
+                await session.execute(
+                    sa.select(Device.id, Device.mqtt_revoked_cert_serials).where(
+                        Device.kind == DeviceKind.RELAY
+                    )
+                )
+            ).all()
+            if any(revoked_entry_expired(entry, now) for entry in (entries or []))
+        ]
+    removed = 0
+    for device_id in candidates:
+        async with session_scope() as session:
             # Row lock, so a rotation appending a serial at the same time is not overwritten.
             device = (
                 await session.execute(
@@ -144,7 +155,6 @@ async def _prune_revoked_serials(now: datetime | None = None) -> int:
 
 async def _load_revoked_serials() -> list[str]:
     """Every certificate serial that must be on the CRL, sorted for a stable output."""
-    await _prune_revoked_serials()
     async with session_scope() as session:
         lists = (
             (
@@ -360,6 +370,10 @@ class BrokerSync:
         # Read the counter before the registry, so a change that lands mid-sync triggers a rerun.
         self._seen_generation = await self._generation()
         try:
+            try:
+                await _prune_revoked_serials()
+            except Exception as exc:  # noqa: BLE001 - pruning is housekeeping, never blocks sync
+                log.warning("revoked serial prune failed: %s", type(exc).__name__)
             rows = await _load_rows()
             serials = await _load_revoked_serials()
             if self.issuer is None and (serials or any(d.mqtt_cert_fingerprint for d in rows)):

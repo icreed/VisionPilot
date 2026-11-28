@@ -1689,6 +1689,61 @@ class TestClientCertificatesAndLiveDisconnect:
             ).scalar_one()
             assert row.mqtt_revoked_cert_serials == [live, legacy]
 
+    async def test_prune_skips_clean_devices_and_export_load_is_read_only(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+        from app.services.device_certs import revoked_entry
+        from app.services.mosquitto_export import _load_revoked_serials, _prune_revoked_serials
+
+        owner, sync, _control, _ca, _out = await self._setup(
+            env, seeded, auth, tmp_path, monkeypatch, session_factory
+        )
+        device = await _create(env, owner)
+        now = datetime.now(UTC)
+        gone = revoked_entry("0b02", now - timedelta(days=3))
+        async with session_factory() as session:
+            await session.execute(
+                sa.update(Device)
+                .where(Device.id == device["id"])
+                .values(mqtt_revoked_cert_serials=[gone])
+            )
+            await session.commit()
+        # The loader (also used by the manual export) reports and never writes.
+        assert await _load_revoked_serials() == ["0b02"]
+        async with session_factory() as session:
+            row = (
+                await session.execute(sa.select(Device).where(Device.id == device["id"]))
+            ).scalar_one()
+            assert row.mqtt_revoked_cert_serials == [gone]
+        # The sync prunes it.
+        await sync.sync()
+        async with session_factory() as session:
+            row = (
+                await session.execute(sa.select(Device).where(Device.id == device["id"]))
+            ).scalar_one()
+            assert row.mqtt_revoked_cert_serials == []
+        assert await _prune_revoked_serials(now) == 0
+
+    async def test_disconnect_version_increments_in_sql(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        from app.services.devices import _request_disconnect
+
+        owner = await auth(seeded["owner_email"])
+        device = await _create(env, owner)
+        async with session_factory() as a, session_factory() as b:
+            da = (await a.execute(sa.select(Device).where(Device.id == device["id"]))).scalar_one()
+            db = (await b.execute(sa.select(Device).where(Device.id == device["id"]))).scalar_one()
+            _request_disconnect(da)
+            await a.commit()
+            _request_disconnect(db)
+            await b.commit()
+        async with session_factory() as session:
+            row = (
+                await session.execute(sa.select(Device).where(Device.id == device["id"]))
+            ).scalar_one()
+            assert row.mqtt_disconnect_version == 2
+
     async def test_reissue_records_the_certificate_expiry_with_the_revoked_serial(
         self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
     ) -> None:

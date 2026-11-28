@@ -1231,6 +1231,60 @@ class TestLeaseRenewal:
         alive["ok"] = False
         assert (await worker.tick())["firings"] == 0
 
+    async def test_heartbeat_renews_during_slow_work_and_flags_loss(
+        self, rules_on, seeded: dict, auth, session_factory, monkeypatch
+    ) -> None:
+        import asyncio
+
+        calls: list[int] = []
+        alive = {"ok": True}
+
+        async def lease(name: str, ttl: int) -> bool:
+            return True
+
+        async def renew(name: str, ttl: int) -> bool:
+            calls.append(ttl)
+            return alive["ok"]
+
+        worker = rules_engine.RulesWorker(
+            rules_on.client._app.state.flags,  # noqa: SLF001
+            lease=lease,
+            renew=renew,
+        )
+        worker.heartbeat_seconds = 0.01
+
+        async def slow_tick(now):  # noqa: ANN001, ANN202
+            await asyncio.sleep(0.1)
+            return {"lost": int(worker._lease_lost)}  # noqa: SLF001
+
+        monkeypatch.setattr(worker, "_tick", slow_tick)
+        assert (await worker.tick()) == {"lost": 0}
+        assert len(calls) >= 3
+        alive["ok"] = False
+        assert (await worker.tick()) == {"lost": 1}
+
+    async def test_dispatch_stops_when_lease_is_lost(self) -> None:
+        planned: list[str] = []
+
+        class Orchestrator:
+            async def plan_deliveries(self, session, event_id):  # noqa: ANN001, ANN201
+                planned.append(event_id)
+
+            async def execute_pending(self, session, event_id):  # noqa: ANN001, ANN201
+                return None
+
+        async def renew(name: str, ttl: int) -> bool:
+            return False
+
+        async def lease(name: str, ttl: int) -> bool:
+            return True
+
+        worker = rules_engine.RulesWorker(
+            None, lease=lease, renew=renew, orchestrator=Orchestrator()  # type: ignore[arg-type]
+        )
+        await worker.dispatch_events(["e1", "e2"])
+        assert planned == []
+
     async def test_owner_token_lease_cannot_be_released_or_renewed_by_a_stale_holder(self) -> None:
         from app.services.leases import InMemoryLease
 

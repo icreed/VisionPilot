@@ -12,6 +12,7 @@ event history is fetched only when a compiled expression says it needs it.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from dataclasses import dataclass
@@ -477,6 +478,10 @@ class RulesWorker:
         #: exactly one of them evaluate per tick, so firings are not duplicated.
         self.lease = lease
         self._running = False
+        #: Seconds between background renewals while a tick runs. Slow org work or event
+        #: dispatch cannot outlive the TTL, since the heartbeat keeps extending it.
+        self.heartbeat_seconds: float = WORKER_LEASE_TTL_SECONDS / 3
+        self._lease_lost = False
 
     async def tick(self, now: datetime | None = None) -> dict[str, int]:
         if self._running:
@@ -490,10 +495,19 @@ class RulesWorker:
                 log.error("rules evaluator lease unavailable: %s", exc)
                 return {}
         self._running = True
+        self._lease_lost = False
+        heartbeat = (
+            asyncio.create_task(self._heartbeat())
+            if self.lease is not None and self.renew is not None
+            else None
+        )
         try:
             return await self._tick(now or datetime.now(UTC))
         finally:
             self._running = False
+            if heartbeat is not None:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)
             if self.lease is not None and self.release is not None:
                 try:
                     await self.release("rules-evaluator")
@@ -547,9 +561,19 @@ class RulesWorker:
                 break
         return stats
 
+    async def _heartbeat(self) -> None:
+        """Renew the lease in the background until the tick ends or the lease is lost."""
+        while True:
+            await asyncio.sleep(self.heartbeat_seconds)
+            if not await self._renew_lease():
+                self._lease_lost = True
+                return
+
     async def _renew_lease(self) -> bool:
         if self.lease is None or self.renew is None:
             return True
+        if self._lease_lost:
+            return False
         try:
             return bool(await self.renew("rules-evaluator", WORKER_LEASE_TTL_SECONDS))
         except Exception as exc:  # noqa: BLE001
@@ -565,6 +589,9 @@ class RulesWorker:
         if not event_ids or self.orchestrator is None:
             return
         for event_id in event_ids:
+            if not await self._renew_lease():
+                log.error("rules evaluator lease lost during event dispatch, stopping")
+                return
             try:
                 async with session_scope() as session:
                     await self.orchestrator.plan_deliveries(session, event_id)
