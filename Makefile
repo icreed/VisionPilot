@@ -13,6 +13,7 @@ CORE      := packages/core
 API       := apps/api
 INGEST    := apps/ingest
 INFERENCE := apps/inference
+CONNECTOR := apps/connector
 WEB       := apps/web
 FIRMWARE  := apps/firmware
 FW_BUILD  := $(FIRMWARE)/build
@@ -36,7 +37,7 @@ $(VENV):
 
 install: $(VENV) ## Install Python packages (editable) without the heavy ML extras
 	$(PIP) install -q --upgrade pip
-	$(PIP) install -q -e $(CORE) -e $(API) -e $(INGEST) -e $(INFERENCE)
+	$(PIP) install -q -e $(CORE) -e $(API) -e $(INGEST) -e $(INFERENCE) -e $(CONNECTOR)
 	$(PIP) install -q "ruff>=0.8" "mypy>=1.13" "pytest>=8.3" "pytest-asyncio>=0.24" \
 	                  "aiosqlite>=0.20" "httpx>=0.27"
 	@echo "Python packages installed. Run 'make install-models' for torch + ultralytics."
@@ -92,7 +93,7 @@ dev-inference: ## Run the inference worker (needs the models extra)
 test: test-py ## Run all tests
 
 test-py: ## Run the Python suites
-	$(PY) -m pytest $(CORE) $(API) $(INGEST) $(INFERENCE) -q
+	$(PY) -m pytest $(CORE) $(API) $(INGEST) $(INFERENCE) $(CONNECTOR) -q
 
 firmware-test: ## Host C++ tests for the firmware logic, plus the Python cross-check
 	@mkdir -p $(FW_BUILD)
@@ -108,11 +109,11 @@ test-web: ## Typecheck and build the frontend
 	pnpm --filter @visionpilot/web build
 
 lint: ## Lint Python (including the firmware tools and tests)
-	$(VENV)/bin/ruff check $(CORE) $(API) $(INGEST) $(INFERENCE) $(FIRMWARE)
+	$(VENV)/bin/ruff check $(CORE) $(API) $(INGEST) $(INFERENCE) $(CONNECTOR) $(FIRMWARE)
 
 fmt: ## Format Python
-	$(VENV)/bin/ruff format $(CORE) $(API) $(INGEST) $(INFERENCE)
-	$(VENV)/bin/ruff check --fix $(CORE) $(API) $(INGEST) $(INFERENCE)
+	$(VENV)/bin/ruff format $(CORE) $(API) $(INGEST) $(INFERENCE) $(CONNECTOR)
+	$(VENV)/bin/ruff check --fix $(CORE) $(API) $(INGEST) $(INFERENCE) $(CONNECTOR)
 
 typecheck: ## Type-check Python
 	$(VENV)/bin/mypy $(CORE)/visionpilot_core $(API)/app

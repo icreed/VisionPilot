@@ -45,9 +45,9 @@ Cross-cutting requirements that apply to every phase:
 | Item | Status |
 |---|---|
 | Connector and edge agent source kinds (abstraction) | built |
-| Connector packaging (`apps/connector`) | planned |
-| RTSP relay | planned |
-| BLE gateway and local MQTT gateway | planned |
+| Connector packaging (`apps/connector`), claim and signed heartbeat routes | built, behind `feature.connector`, tested with fakes, not run on a mini PC |
+| RTSP relay | logic and ffmpeg command built, tested with a fake runner; not run against ffmpeg or a camera; no cloud receive path for relayed frames yet |
+| BLE gateway and local MQTT gateway | interfaces and bridging logic built, tested with fakes; no real BLE adapter or broker client |
 | Edge inference on the connector | planned |
 
 ## Phase 4: Rules engine

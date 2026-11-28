@@ -92,6 +92,17 @@ Commands to devices are never plain MQTT messages that anyone with broker access
 - The device sends an ack, then reports state. The cloud marks an action successful only after the reported state matches. A timeout is a failure, retried according to the action reliability rules (ARCHITECTURE.md section 7).
 - The device layer enforces safety independently of the cloud: max on-time, auto-revert, manual override and rate limit (HARDWARE.md). A compromised cloud cannot hold a relay on forever.
 
+## On-site connector
+
+- Outbound only. The connector has no listen address, and the container publishes no ports.
+- Registration: an admin creates the connector and gets a random token (SHA-256 stored, 24 hour expiry, single use through one conditional UPDATE). `/api/connectors/claim` returns the HMAC signing key once; it is stored AES-GCM encrypted and the API never returns it again. Claim is rate limited per client address and answers 404 for every invalid token.
+- Heartbeat: signed with the connector key using the device protocol's canonical JSON and HMAC-SHA256. The timestamp must be within 120 s of the server clock and strictly newer than the last accepted one, so a captured heartbeat cannot be replayed. Bad signature, unknown id, revoked connector, stale and replayed heartbeats all answer one 401. The reply is signed too and carries the camera URLs (LAN addresses, possibly with credentials); the connector refuses an unsigned or foreign reply.
+- Revoke wipes the key and is terminal. The signing key is HMAC, so it is a shared secret; the Ed25519 upgrade noted under signed device commands applies here too.
+- Commands: the connector forwards a command only after `verify_command` with the device's own key (signature, device id, expiry, nonce). Unknown devices and failures are dropped. Commands are never queued, and the offline queue accepts device state only (topic leaf check plus a refusal of command-shaped payloads), so nothing replays after an outage.
+- Relay: a failing mask hook drops the frame instead of uploading it unmasked. The shipped main loop does not yet load a mask, so privacy masking (P5-24) must be wired before frames are uploaded.
+- The credential file on the site box is written with mode 0600. The connector API endpoints are not exercised against a live deployment.
+- Not built: the cloud to connector command channel, the cloud endpoint that receives relayed frames, persistence of the offline queue.
+
 ## MQTT security
 
 - TLS 1.2 or higher on every listener, no plaintext port exposed. Server certificate validated by the device against a pinned CA.

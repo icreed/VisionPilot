@@ -37,12 +37,14 @@ log = logging.getLogger(__name__)
 BROWSER_FLAG = "feature.browser_camera"
 HTTP_FLAG = "feature.http_cameras"
 ONVIF_FLAG = "feature.onvif_discovery"
+CONNECTOR_FLAG = "feature.connector"
 
 #: Flag that must be on before a source of this kind can be created.
 KIND_FLAGS: dict[SourceKind, str] = {
     SourceKind.BROWSER_CAMERA: BROWSER_FLAG,
     SourceKind.HTTP_MJPEG: HTTP_FLAG,
     SourceKind.HLS: HTTP_FLAG,
+    SourceKind.CONNECTOR: CONNECTOR_FLAG,
 }
 
 RTSP_KINDS = frozenset({SourceKind.RTSP_DIRECT, SourceKind.CONNECTOR, SourceKind.EDGE_AGENT})

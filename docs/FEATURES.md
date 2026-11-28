@@ -99,4 +99,4 @@ EMAIL, SMS, WEBHOOK, PUSH and VOICE are handlers in the registry. WEBHOOK, PUSH 
 
 ## Connector and third-party devices
 
-The connector provides an RTSP relay and a BLE and local MQTT gateway. Shelly, Tasmota, Home Assistant and generic webhooks are supported alongside the platform's own relay. Matter and Zigbee come later.
+The connector (`apps/connector`, behind `feature.connector`) provides an RTSP relay and a BLE and local MQTT gateway. Admins register a connector, exchange its one-time token on the site box, then manage it from the connectors list (status, last heartbeat, queue depth, revoke). A `CONNECTOR` camera source is assigned to a connector and is pulled from the LAN by it. See [HARDWARE.md](HARDWARE.md) for what is and is not verified. Shelly, Tasmota, Home Assistant and generic webhooks are supported alongside the platform's own relay. Matter and Zigbee come later.

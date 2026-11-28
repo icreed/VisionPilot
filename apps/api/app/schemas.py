@@ -20,6 +20,7 @@ from visionpilot_core.enums import (
     ActionType,
     Capability,
     CommandStatus,
+    ConnectorStatus,
     DeliveryStatus,
     DeviceKind,
     DeviceStatus,
@@ -114,6 +115,8 @@ class SourceCreate(CamelModel):
     stream_url: Annotated[str, Field(min_length=1, max_length=500)] | None = None
     location: Annotated[str, Field(max_length=200)] | None = None
     kind: SourceKind = SourceKind.RTSP_DIRECT
+    #: Required for CONNECTOR, rejected for every other kind.
+    connector_id: Annotated[str, Field(min_length=1, max_length=32)] | None = None
     timezone: str = "UTC"
     sample_fps: Annotated[float, Field(ge=0.2, le=30)] = 3.0
     burst_fps: Annotated[float, Field(ge=0.2, le=30)] = 10.0
@@ -128,6 +131,8 @@ class SourceCreate(CamelModel):
         """
         from .services.camera_sources import check_url_syntax
 
+        if (self.kind is SourceKind.CONNECTOR) != (self.connector_id is not None):
+            raise ValueError("connectorId is required for, and only allowed on, CONNECTOR sources")
         if self.kind is SourceKind.BROWSER_CAMERA:
             if self.stream_url is not None:
                 raise ValueError("A browser camera has no stream URL")
@@ -160,6 +165,8 @@ class SourceOut(CamelModel):
     kind: SourceKind
     status: SourceStatus
     redacted_url: str
+    #: Set for CONNECTOR sources.
+    connector_id: str | None = None
     width: int | None
     height: int | None
     sample_fps: float
@@ -596,3 +603,37 @@ class DeviceStateOut(CamelModel):
 # Resolve the forward references declared above.
 SourceDetailOut.model_rebuild()
 DeliveryOut.model_rebuild()
+
+
+# ---------------------------------------------------------------- connectors
+
+
+class ConnectorCreate(CamelModel):
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+
+
+class ConnectorOut(CamelModel):
+    """No credential material. ``online`` is derived from the last heartbeat."""
+
+    id: str
+    name: str
+    status: ConnectorStatus
+    online: bool
+    version: str | None
+    queue_depth: int
+    capabilities: list[str]
+    last_heartbeat_at: datetime | None
+    claimed_at: datetime | None
+    created_at: datetime
+
+
+class ConnectorCreatedOut(CamelModel):
+    """The registration token is shown once and expires."""
+
+    connector: ConnectorOut
+    token: str
+    expires_at: datetime
+
+
+class ConnectorClaimRequest(CamelModel):
+    token: Annotated[str, Field(min_length=20, max_length=200)]

@@ -32,6 +32,7 @@ from ..schemas import (
 )
 from ..services import audit
 from ..services import camera_sources as cams
+from ..services import connectors as connectors_service
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +89,7 @@ def _source_out(source: CameraSource, trigger_count: int = 0) -> SourceOut:
         kind=source.kind,
         status=source.status,
         redacted_url=source.redacted_url,
+        connector_id=source.connector_id,
         width=source.width,
         height=source.height,
         sample_fps=source.sample_fps,
@@ -244,11 +246,17 @@ async def create_source(
         if body.kind in cams.HTTP_KINDS:
             await _check_public_http(stream_url)
 
+    if body.kind is SourceKind.CONNECTOR:
+        assert body.connector_id is not None  # enforced by SourceCreate
+        if not await connectors_service.usable_connector(session, user.org_id, body.connector_id):
+            raise _unprocessable("Connector not found or revoked")
+
     source = CameraSource(
         org_id=user.org_id,
         name=body.name,
         location=body.location,
         kind=body.kind,
+        connector_id=body.connector_id,
         status=SourceStatus.PENDING,
         encrypted_url=encrypt_secret(stream_url, settings.CREDENTIAL_ENCRYPTION_KEY),
         redacted_url=redacted,

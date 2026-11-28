@@ -28,12 +28,12 @@ from visionpilot_core.contracts import (
     ZoneRef,
 )
 from visionpilot_core.crypto import SecretDecryptionError, decrypt_secret
-from visionpilot_core.enums import Capability, SourceStatus
+from visionpilot_core.enums import Capability, SourceKind, SourceStatus
 from visionpilot_core.presets import UnknownPresetError, require_preset
 
 from ..config import get_settings
 from ..db import session_scope
-from ..models import CameraSource, ModelBinding
+from ..models import CameraSource, ModelBinding, Trigger
 
 log = logging.getLogger(__name__)
 
@@ -55,12 +55,18 @@ class TriggerCache:
                     sa.select(CameraSource)
                     .where(CameraSource.id == source_id)
                     .options(
-                        selectinload(CameraSource.triggers).selectinload("zones"),
+                        selectinload(CameraSource.triggers).selectinload(Trigger.zones),
                     )
                 )
             ).scalar_one_or_none()
 
-            if source is None or source.status is SourceStatus.DISABLED:
+            # A CONNECTOR source is pulled from the customer LAN by the connector, never by
+            # cloud ingest, so it gets no bundle (and its LAN URL is never decrypted here).
+            if (
+                source is None
+                or source.status is SourceStatus.DISABLED
+                or source.kind is SourceKind.CONNECTOR
+            ):
                 await self.bus.client.delete(RedisKeys.trigger_bundle(source_id))
                 await self.bus.client.srem(RedisKeys.ACTIVE_SOURCES, source_id)
                 return
@@ -170,7 +176,8 @@ class TriggerCache:
                 (
                     await session.execute(
                         sa.select(CameraSource.id).where(
-                            CameraSource.status != SourceStatus.DISABLED
+                            CameraSource.status != SourceStatus.DISABLED,
+                            CameraSource.kind != SourceKind.CONNECTOR,
                         )
                     )
                 )

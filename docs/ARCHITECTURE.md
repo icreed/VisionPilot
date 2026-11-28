@@ -79,6 +79,8 @@ a `StreamSource` abstraction with three implementations:
 | `CONNECTOR` | Small Docker container on customer LAN; pulls local RTSP, relays out over TLS. **No ML.** | The realistic default for MVP |
 | `EDGE_AGENT` | Connector + local Stage 0/1, uploads only candidates | Phase 2; large sites, bandwidth savings |
 
+`CONNECTOR` sources need `feature.connector` and a `connector_id`. Cloud ingest never gets a bundle for them: the stream URL (a LAN address, possibly with credentials) is returned only in the signed heartbeat reply to the owning connector, and the connector pulls the camera locally. The cloud side that receives frames the connector selects is not built.
+
 Only `RTSP_DIRECT` is wired in this build (`docker-compose` ships a synthetic RTSP
 camera so the pipeline runs with zero hardware). The connector is a deployment
 artifact, not a new pipeline, it terminates at the same Redis stream contract.
@@ -340,7 +342,7 @@ gaining action types and statuses.
 
 Named so they aren't mistaken for oversights. The agreed plan to close these, in phase order, is in [ROADMAP.md](ROADMAP.md), with details in [FEATURES.md](FEATURES.md), [SECURITY.md](SECURITY.md) and [HARDWARE.md](HARDWARE.md):
 
-- Connector + edge agent packaging (abstraction is in place)
+- Edge agent (local Stage 0/1 inference on the connector). The connector itself is in `apps/connector`
 - Hardware/IoT actions over MQTT, `Device` model and `tier` exist; no handler yet
 - Mobile alert app (push is an `ActionHandler`; `fcm`/`apns` drop in)
 - Voice-call action (Twilio Voice alongside the SMS handler)

@@ -97,6 +97,8 @@ The connector is software on a small always-on box (mini PC or single-board comp
 - Authenticates to the cloud with its own credential, outbound connections only, no inbound ports.
 - Runs the same signature verification for commands it forwards to devices.
 
+Setup: an admin enables `feature.connector`, creates a connector under the connectors API (`POST /api/connectors`) and copies the one-time token. On the site box run `visionpilot-connector claim <token>` once (set `CONNECTOR_API_URL`), then `visionpilot-connector run`. A `CONNECTOR` camera source is created with the connector's id and the LAN RTSP URL.
+
 ## PWA as mobile extension
 
 The web app is a Progressive Web App and is the mobile extension of the main platform, not a separate product.
@@ -127,4 +129,9 @@ Updated with the firmware and PWA work. "Host tested" means the pure C++ logic i
 | Web devices pages | List with cursor pagination, add wizard with one-time claim token, detail with state and command history, test command with confirmation, third-party registration. Behind `feature.devices`. Typecheck and build only, no UI tests. |
 | Relay action in trigger builder | Device picker, behind `feature.relay_actions`. |
 | PWA | Manifest, icons, service worker (shell and offline page only, no API caching) and registration are in. Push is a stub with no subscription. Not verified in a browser. |
-| On-site connector and BLE gateway | Planned, later phase. |
+| On-site connector package (`apps/connector`) | Built behind `feature.connector`. Claim (one-time token, key shown once), signed heartbeat with signed reply, list with cursor pagination, revoke, audit. Tested on SQLite with a mock HTTP transport. Not run on a mini PC and not run in the container (no Docker here). |
+| Connector command verification | Reuses `verify_command` and the nonce window per device. Host tested with fakes. The path that delivers cloud commands to a connector is not built, so nothing reaches devices this way yet. |
+| RTSP relay | Frame and clip selection by interval, mask hook that fails closed, ffmpeg argument builder and a subprocess runner. Tested with a fake runner. The subprocess runner has not been run against ffmpeg or a real camera. No uploader to the cloud exists yet, and the shipped `run` command only heartbeats. |
+| BLE gateway | `BleGateway` interface and bridge (discover, provision, relay a reading as state). Tested with a fake. No BLE adapter implementation. |
+| Local MQTT gateway | `MqttGateway` interface and bridge. During an outage it queues state only (in memory, bounded, oldest dropped) and drops commands. Tested with a fake. No broker client implementation, and the queue is lost on restart. |
+| Edge inference on the connector | Planned. |

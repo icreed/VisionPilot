@@ -33,6 +33,7 @@ from visionpilot_core.enums import (
     ActionType,
     Capability,
     CommandStatus,
+    ConnectorStatus,
     DeliveryStatus,
     DeviceKind,
     DeviceStatus,
@@ -302,6 +303,10 @@ class CameraSource(Base, TimestampMixin):
     publish_token_used_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     publish_token_used_ip: Mapped[str | None] = mapped_column(sa.String(64))
     last_frame_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: CONNECTOR sources only: the on-site connector that pulls this camera from the LAN.
+    connector_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("connectors.id", ondelete="SET NULL"), index=True
+    )
     last_error_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     last_error_text: Mapped[str | None] = mapped_column(sa.String(500))
     #: Consecutive connect failures; drives backoff and the OFFLINE transition.
@@ -315,6 +320,43 @@ class CameraSource(Base, TimestampMixin):
     events: Mapped[list[Event]] = relationship(
         back_populates="source", cascade="all, delete-orphan"
     )
+
+
+class Connector(Base, TimestampMixin):
+    """An on-site connector (phase 3). Outbound only: it claims, then heartbeats."""
+
+    __tablename__ = "connectors"
+    __table_args__ = (sa.Index("ix_connectors_org_created_id", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("con")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    status: Mapped[ConnectorStatus] = mapped_column(
+        _enum(ConnectorStatus, "connector_status"),
+        default=ConnectorStatus.PENDING,
+        nullable=False,
+    )
+    #: Only the hash of the one-time registration token is stored.
+    registration_token_hash: Mapped[str | None] = mapped_column(
+        sa.String(64), unique=True, index=True
+    )
+    registration_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Per-connector HMAC key, AES-GCM encrypted. Wiped on revoke.
+    signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    claimed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Timestamp of the newest accepted heartbeat. A heartbeat must be newer, so a captured
+    #: one cannot be replayed.
+    last_heartbeat_ts: Mapped[int] = mapped_column(
+        sa.BigInteger, default=0, server_default="0", nullable=False
+    )
+    version: Mapped[str | None] = mapped_column(sa.String(40))
+    queue_depth: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
+    capabilities: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
 
 
 class Zone(Base, TimestampMixin):

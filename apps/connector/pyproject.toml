@@ -1,0 +1,38 @@
+[project]
+name = "visionpilot-connector"
+version = "0.1.0"
+description = "VisionPilot on-site connector: outbound-only RTSP relay, BLE and local MQTT gateways"
+requires-python = ">=3.11"
+dependencies = [
+    "visionpilot-core",
+    "httpx>=0.27",
+    "pydantic>=2.9,<3",
+    "pydantic-settings>=2.6",
+]
+
+[project.optional-dependencies]
+dev = ["ruff>=0.8", "mypy>=1.13", "pytest>=8.3", "pytest-asyncio>=0.24"]
+
+[project.scripts]
+visionpilot-connector = "visionpilot_connector.main:run"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["visionpilot_connector*"]
+
+[tool.uv.sources]
+visionpilot-core = { path = "../../packages/core", editable = true }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+ignore_missing_imports = true
+
+[tool.ruff]
+extend = "../../ruff.toml"

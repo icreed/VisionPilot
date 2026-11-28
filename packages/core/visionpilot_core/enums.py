@@ -166,6 +166,16 @@ class DeviceTransport(str, Enum):
     BLUETOOTH = "BLUETOOTH"
 
 
+class ConnectorStatus(str, Enum):
+    """Lifecycle of an on-site connector. Online or offline is derived from the last heartbeat."""
+
+    #: Registered by an admin, one-time token not yet exchanged.
+    PENDING = "PENDING"
+    ACTIVE = "ACTIVE"
+    #: Credential wiped. Terminal: register a new connector instead of reviving this one.
+    REVOKED = "REVOKED"
+
+
 class DeviceStatus(str, Enum):
     UNPROVISIONED = "UNPROVISIONED"
     ONLINE = "ONLINE"
