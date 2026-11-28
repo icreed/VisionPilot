@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
 from visionpilot_core.crypto import encrypt_secret
 from visionpilot_core.devices import topics
 from visionpilot_core.enums import CommandStatus, DeviceKind, DeviceStatus, DeviceTransport
@@ -21,6 +22,7 @@ from ..config import get_settings
 from ..deps import (
     AdminDep,
     ClientIpDep,
+    CurrentUser,
     CurrentUserDep,
     SessionDep,
     require_flag,
@@ -163,10 +165,42 @@ async def list_devices(
     return Page[DeviceOut](items=[_device_out(r[0]) for r in rows], next_cursor=next_cursor)
 
 
+def _nudge_broker(request: Request) -> None:
+    """Ask the broker sync to rewrite and reload the broker files. No-op when sync is off."""
+    sync = getattr(request.app.state, "broker_sync", None)
+    if sync is not None:
+        sync.mark_dirty()
+
+
+def _check_confirmation_opt_out(requires_confirmation: bool, acknowledged: bool) -> None:
+    """Physical outputs such as sirens ask a human first. Turning that off is explicit."""
+    if not requires_confirmation and not acknowledged:
+        raise _bad_request(
+            "Turning off requiresConfirmation lets this device act without a human check. "
+            "Set acknowledgeConfirmationOptOut to true to confirm."
+        )
+
+
+async def _audit_opt_out(
+    session: AsyncSession, device: Device, user: CurrentUser, ip: str | None
+) -> None:
+    await audit.record(
+        session,
+        action="device.confirmation_opted_out",
+        target_type="device",
+        target_id=device.id,
+        org_id=user.org_id,
+        actor_id=user.id,
+        metadata={"kind": device.kind.value},
+        ip=ip,
+    )
+
+
 @router.post("", response_model=DeviceOut, status_code=status.HTTP_201_CREATED)
 async def create_device(
     body: DeviceCreate, session: SessionDep, user: AdminDep, ip: ClientIpDep
 ) -> DeviceOut:
+    _check_confirmation_opt_out(body.requires_confirmation, body.acknowledge_confirmation_opt_out)
     device = Device(
         org_id=user.org_id,
         name=body.name,
@@ -226,6 +260,8 @@ async def create_device(
         metadata={"kind": body.kind.value, "failSafeConfigured": device.fail_safe_configured},
         ip=ip,
     )
+    if not body.requires_confirmation:
+        await _audit_opt_out(session, device, user, ip)
     await session.commit()
     return _device_out(device)
 
@@ -258,6 +294,11 @@ async def update_device(
         device.max_on_seconds = body.max_on_seconds
         changed.append("maxOnSeconds")
     if body.requires_confirmation is not None:
+        _check_confirmation_opt_out(
+            body.requires_confirmation, body.acknowledge_confirmation_opt_out
+        )
+        if device.requires_confirmation and not body.requires_confirmation:
+            await _audit_opt_out(session, device, user, ip)
         device.requires_confirmation = body.requires_confirmation
         changed.append("requiresConfirmation")
     await audit.record(
@@ -324,12 +365,13 @@ async def claim_device(
         # One answer for unknown, used, expired and revoked.
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid token")
     await session.commit()
+    _nudge_broker(request)
     return credentials.as_dict()
 
 
 @router.post("/{device_id}/rotate-credentials")
 async def rotate_credentials(
-    device_id: str, session: SessionDep, user: AdminDep, ip: ClientIpDep
+    device_id: str, request: Request, session: SessionDep, user: AdminDep, ip: ClientIpDep
 ) -> dict[str, object]:
     device = await _load_owned(session, user, device_id)
     try:
@@ -346,12 +388,13 @@ async def rotate_credentials(
         ip=ip,
     )
     await session.commit()
+    _nudge_broker(request)
     return credentials.as_dict()
 
 
 @router.post("/{device_id}/revoke", response_model=OkResponse)
 async def revoke_device(
-    device_id: str, session: SessionDep, user: AdminDep, ip: ClientIpDep
+    device_id: str, request: Request, session: SessionDep, user: AdminDep, ip: ClientIpDep
 ) -> OkResponse:
     device = await _load_owned(session, user, device_id)
     failed = await devices.revoke_device(session, device)
@@ -366,6 +409,7 @@ async def revoke_device(
         ip=ip,
     )
     await session.commit()
+    _nudge_broker(request)
     return OkResponse()
 
 

@@ -6,6 +6,7 @@ import logging
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -49,10 +50,12 @@ from .services.action_runtime import ActionRuntimeService
 from .services.consumers import ClipConsumer, EventConsumer, SourceControlConsumer
 from .services.devices import DeviceService
 from .services.flags import FlagService
+from .services.mosquitto_export import BrokerSync
 from .services.mqtt import AiomqttTransport, MqttTransport, MqttUnavailable
 from .services.orchestrator import ActionOrchestrator
 from .services.ratelimit import RateLimiter, RedisBackend
 from .services.safefetch import safe_request
+from .services.stepup import build_verifier
 from .services.storage import Storage
 from .services.sweeps import Sweeps
 from .services.trigger_cache import TriggerCache
@@ -115,6 +118,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         missed_heartbeats=settings.DEVICE_MISSED_HEARTBEATS,
     )
     app.state.devices = device_service
+    app.state.broker_sync = (
+        BrokerSync(
+            Path(settings.MQTT_SYNC_DIR),
+            settings.MQTT_RELOAD_COMMAND,
+            settings.MQTT_SYNC_RECONCILE_SECONDS,
+        )
+        if settings.MQTT_SYNC_DIR and settings.MQTT_PASSWORD
+        else None
+    )
     set_relay_dispatcher(device_service)
     action_runtime = ActionRuntimeService(app.state.flags, safe_request)
     app.state.action_runtime = action_runtime
@@ -152,7 +164,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             except Exception as exc:  # noqa: BLE001
                 log.error("could not start %s: %s", type(consumer).__name__, exc)
 
-        sweeps = Sweeps(orchestrator, storage, device_service)
+        sweeps = Sweeps(orchestrator, storage, device_service, broker_sync=app.state.broker_sync)
         scheduler = AsyncIOScheduler(timezone="UTC")
         scheduler.add_job(
             sweeps.retry_due_deliveries,
@@ -196,8 +208,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             id="device-auto-off",
             max_instances=1,
         )
+        scheduler.add_job(
+            sweeps.sync_broker,
+            IntervalTrigger(seconds=10),
+            id="broker-sync",
+            max_instances=1,
+        )
         scheduler.start()
-        log.info("background workers running (consumers + %d sweeps)", 7)
+        log.info("background workers running (consumers + %d sweeps)", 8)
     else:
         log.info("RUN_BACKGROUND_WORKERS=false — serving HTTP only")
 
@@ -241,6 +259,7 @@ def create_app() -> FastAPI:
     install_redaction()
     app.state.flags = FlagService()
     app.state.rate_limiter = RateLimiter()
+    app.state.step_up_verifier = build_verifier(settings)
     rate_config = RateLimitConfig(
         enabled=settings.RATE_LIMIT_ENABLED,
         auth_limit=settings.RATE_LIMIT_AUTH_PER_MINUTE,
@@ -260,7 +279,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
-        expose_headers=["X-Next-Cursor", "Retry-After"],
+        expose_headers=["Retry-After"],
         max_age=600,
     )
 

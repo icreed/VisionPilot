@@ -6,13 +6,13 @@ import logging
 from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import selectinload
 from visionpilot_core.enums import DeliveryStatus
 
 from ..deps import CurrentUserDep, SessionDep, require_member
 from ..models import ActionDelivery, Event
-from ..pagination import paginate, set_next_cursor
+from ..pagination import Page, paginate
 from ..schemas import (
     DeliveryOut,
     OkResponse,
@@ -50,19 +50,18 @@ def _delivery_out(delivery: ActionDelivery) -> DeliveryOut:
     )
 
 
-@router.get("", response_model=list[DeliveryOut], dependencies=[Depends(require_member)])
+@router.get("", response_model=Page[DeliveryOut], dependencies=[Depends(require_member)])
 async def list_deliveries(
-    response: Response,
     session: SessionDep,
     user: CurrentUserDep,
     event_id: Annotated[str | None, Query(alias="eventId")] = None,
     status_filter: Annotated[DeliveryStatus | None, Query(alias="status")] = None,
     limit: Annotated[int | None, Query()] = None,
     cursor: Annotated[str | None, Query()] = None,
-) -> list[DeliveryOut]:
+) -> Page[DeliveryOut]:
     """The delivery log, answering "was I actually notified?".
 
-    Keyset paginated (default 50, max 200); next cursor in the ``X-Next-Cursor`` header.
+    Keyset paginated (default 50, max 200). Returns ``{items, nextCursor}``.
     """
     query = (
         sa.select(ActionDelivery)
@@ -92,8 +91,7 @@ async def list_deliveries(
             "s": status_filter.value if status_filter else None,
         },
     )
-    set_next_cursor(response, next_cursor)
-    return [_delivery_out(row[0]) for row in rows]
+    return Page[DeliveryOut](items=[_delivery_out(row[0]) for row in rows], next_cursor=next_cursor)
 
 
 @router.get(

@@ -95,6 +95,14 @@ class Settings(BaseSettings):
     MQTT_CA_FILE: str = ""
     #: Address handed to devices at provisioning (may differ from the internal one).
     MQTT_PUBLIC_URL: str = ""
+    #: Directory the broker reads ``passwd`` and ``acl`` from. Set on the one API replica that
+    #: can write the broker's config volume. Empty disables automatic broker sync.
+    MQTT_SYNC_DIR: str = ""
+    #: Command (argument list, run without a shell) that makes the broker reload its files,
+    #: for example ``["docker", "kill", "-s", "HUP", "mosquitto"]``.
+    MQTT_RELOAD_COMMAND: list[str] = Field(default_factory=list)
+    #: Rewrite and verify the files at least this often even with no claim, rotate or revoke.
+    MQTT_SYNC_RECONCILE_SECONDS: int = 60
     DEVICE_COMMAND_TTL_SECONDS: int = 30
     #: How long a trigger waits for a device ack before the command counts as failed.
     DEVICE_ACK_TIMEOUT_SECONDS: float = 10.0
@@ -144,10 +152,25 @@ class Settings(BaseSettings):
     #: Proxy addresses or CIDRs whose X-Forwarded-For is believed. Empty means the header is
     #: ignored and the socket peer is the client IP.
     TRUSTED_PROXIES: list[str] = Field(default_factory=list)
-    #: Consecutive failed logins before an account locks, then backoff doubles up to the cap.
+    #: Failed logins for one account from one client IP before that pair is throttled. The
+    #: wait is progressive: the pair waits ``LOGIN_LOCKOUT_BASE_SECONDS`` after this many
+    #: failures, 15 times as long after twice as many, and ``LOGIN_LOCKOUT_MAX_SECONDS`` after
+    #: three times as many. Failures from other IPs never throttle this pair, so a third party
+    #: cannot lock a victim out.
     LOGIN_LOCKOUT_THRESHOLD: int = 5
     LOGIN_LOCKOUT_BASE_SECONDS: int = 60
     LOGIN_LOCKOUT_MAX_SECONDS: int = 1800
+    #: Failed logins from one client IP (any account) in ``LOGIN_IP_FAIL_WINDOW_SECONDS`` before
+    #: that IP is refused. Bounds credential stuffing from a single source.
+    LOGIN_IP_FAIL_LIMIT: int = 30
+    LOGIN_IP_FAIL_WINDOW_SECONDS: int = 900
+    #: Failures against one account from all IPs in the same window that call for a step-up
+    #: challenge. With no verifier configured, clients that are already failing are refused and
+    #: a client with a clean record for that account can still try.
+    LOGIN_ACCOUNT_STEPUP_THRESHOLD: int = 20
+    #: Step-up (CAPTCHA) provider: ``none`` or ``turnstile`` (Cloudflare Turnstile siteverify).
+    LOGIN_STEPUP_PROVIDER: Literal["none", "turnstile"] = "none"
+    LOGIN_STEPUP_SECRET: str = ""
 
     @field_validator("CORS_ORIGINS")
     @classmethod

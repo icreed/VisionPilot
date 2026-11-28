@@ -56,7 +56,7 @@ export default function CamerasPage() {
 
   const load = async () => {
     try {
-      setSources(await api.get<CameraSource[]>('/sources'));
+      setSources((await api.get<Page<CameraSource>>('/sources')).items);
       setError(null);
     } catch (exception) {
       setError(

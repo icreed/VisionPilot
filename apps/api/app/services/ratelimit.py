@@ -30,6 +30,10 @@ class Decision:
 class Backend(Protocol):
     async def hit(self, key: str, limit: int, window: float) -> Decision: ...
 
+    async def add(self, key: str, ttl: float) -> None: ...
+
+    async def count(self, key: str, window: float) -> tuple[int, float]: ...
+
 
 class MemoryBackend:
     """Exact sliding window using a deque of timestamps per key."""
@@ -50,6 +54,22 @@ class MemoryBackend:
             return Decision(False, max(retry, 1))
         bucket.append(now)
         return Decision(True)
+
+    async def add(self, key: str, ttl: float) -> None:
+        """Record one event kept for ``ttl`` seconds, without a limit check."""
+        now = time.monotonic()
+        if len(self._hits) > self._max_keys:
+            self._evict(now, ttl)
+        bucket = self._hits[key]
+        while bucket and now - bucket[0] >= ttl:
+            bucket.popleft()
+        bucket.append(now)
+
+    async def count(self, key: str, window: float) -> tuple[int, float]:
+        """Events newer than ``window`` seconds and the age of the oldest of them."""
+        now = time.monotonic()
+        recent = [t for t in self._hits.get(key, ()) if now - t < window]
+        return len(recent), (now - recent[0]) if recent else 0.0
 
     def _evict(self, now: float, window: float) -> None:
         # Bound memory under a spray of unique keys: drop keys whose window has fully expired.
@@ -98,6 +118,23 @@ class RedisBackend:
         retry = int(window - (now - float(oldest))) + 1
         return Decision(False, max(retry, 1))
 
+    async def add(self, key: str, ttl: float) -> None:
+        now = time.time()
+        redis_key = f"rl:{key}"
+        pipe = self._client.pipeline()
+        pipe.zremrangebyscore(redis_key, 0, now - ttl)
+        pipe.zadd(redis_key, {f"{now}:{uuid.uuid4().hex[:8]}": now})
+        pipe.expire(redis_key, int(ttl) + 1)
+        await pipe.execute()
+
+    async def count(self, key: str, window: float) -> tuple[int, float]:
+        now = time.time()
+        redis_key = f"rl:{key}"
+        recent = await self._client.zrangebyscore(redis_key, now - window, "+inf", withscores=True)
+        if not recent:
+            return 0, 0.0
+        return len(recent), now - float(recent[0][1])
+
 
 class RateLimiter:
     def __init__(self, backend: Backend | None = None) -> None:
@@ -119,3 +156,37 @@ class RateLimiter:
                 "rate limiter backend error (fail_%s): %s", "closed" if fail_closed else "open", exc
             )
             return Decision(False, 1) if fail_closed else Decision(True)
+
+    async def record(self, key: str, ttl: float) -> None:
+        """Count one event (for example a failed login). Errors are logged, never raised."""
+        try:
+            await self.backend.add(key, ttl)
+        except Exception as exc:  # noqa: BLE001
+            log.error("rate limiter backend error while recording: %s", exc)
+
+    async def blocked_for(
+        self, key: str, tiers: list[tuple[int, float]], *, fail_closed: bool = True
+    ) -> int:
+        """Seconds to wait if any ``(limit, window)`` tier is exceeded for ``key``, else 0.
+
+        Read only: asking does not count as an event. ``tiers`` are ordered so a longer window
+        carries a higher limit, which gives progressive throttling: a few quick failures wait
+        briefly, a sustained run waits longer.
+        """
+        wait = 0
+        for limit, window in tiers:
+            try:
+                seen, oldest_age = await self.backend.count(key, window)
+            except Exception as exc:  # noqa: BLE001
+                log.error("rate limiter backend error (count): %s", exc)
+                return 1 if fail_closed else 0
+            if seen >= limit:
+                wait = max(wait, int(window - oldest_age) + 1)
+        return wait
+
+    async def count(self, key: str, window: float) -> int:
+        try:
+            return (await self.backend.count(key, window))[0]
+        except Exception as exc:  # noqa: BLE001
+            log.error("rate limiter backend error (count): %s", exc)
+            return 0

@@ -156,9 +156,3 @@ async def paginate(
         sort_value, row_id = key_of(rows[-1])
         next_cursor = encode_cursor(sort_value, row_id, fhash)
     return rows, next_cursor
-
-
-def set_next_cursor(response, next_cursor: str | None) -> None:  # noqa: ANN001
-    """For endpoints whose body must stay a bare array: expose the cursor as a header."""
-    if next_cursor:
-        response.headers["X-Next-Cursor"] = next_cursor

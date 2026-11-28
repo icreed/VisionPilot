@@ -75,7 +75,7 @@ Third-party devices are supported alongside our own relay so users with existing
 | Generic webhooks | HTTP call with templated URL, headers and body, with SSRF protection |
 | Matter, Zigbee | later, through the connector or a bridge |
 
-These devices cannot verify our signatures, so the safety model is different. Commands go through an adapter that enforces max on-time and rate limits in the platform, requires explicit user confirmation of the target at setup, and shows a lower trust tier in the UI. Mains loads use only certified products from this list. The device `tier` field gates which actions and triggers may drive them.
+These devices cannot verify our signatures, so the safety model is different. Commands go through an adapter that enforces max on-time and rate limits in the platform, requires explicit user confirmation of the target at setup, and shows a lower trust tier in the UI. Mains loads use only certified products from this list. Devices ask for human confirmation by default (`requiresConfirmation` is true). Turning it off needs an explicit acknowledgement and is audited. The device `tier` field gates which actions and triggers may drive them.
 
 ## MQTT broker choice
 

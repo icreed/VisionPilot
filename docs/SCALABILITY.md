@@ -118,4 +118,4 @@ Each run records the result, bottleneck and the capacity numbers that replace th
 ## Implementation notes (FEAT-004)
 
 - `app/pagination.py` signs cursors with HMAC (keyed from `JWT_SECRET`) and binds a filter hash. Admin lists return `{items, nextCursor}`.
-- To keep the web client working, `GET /api/sources`, `/api/triggers` and `/api/deliveries` still return a bare array and carry the next cursor in the `X-Next-Cursor` response header. They default to 50 rows and cap at 200, so a client that needs more must follow the header. `GET /api/events` keeps its `{items, nextCursor}` shape.
+- **Breaking API change:** `GET /api/sources`, `/api/triggers` and `/api/deliveries` now return `{items, nextCursor}` like every other list. They used to return a bare array with the cursor in the `X-Next-Cursor` header. The header is gone and no longer exposed through CORS. Clients must read `items` and pass `nextCursor` back as `cursor`. Pages default to 50 rows and cap at 200. The bundled web app was updated. `GET /api/deliveries/awaiting-confirmation` is still a bare array (a bounded queue).

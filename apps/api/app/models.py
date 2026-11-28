@@ -842,6 +842,10 @@ class Device(Base, TimestampMixin):
     requires_confirmation: Mapped[bool] = mapped_column(default=True, nullable=False)
 
     last_seen_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Timestamp and signature of the newest accepted state report. A report older than this,
+    #: or an exact copy of it, is a replay and is dropped.
+    last_report_ts: Mapped[int | None] = mapped_column(sa.BigInteger)
+    last_report_sig: Mapped[str | None] = mapped_column(sa.String(64))
 
     kind: Mapped[DeviceKind] = mapped_column(
         _enum(DeviceKind, "device_kind"),

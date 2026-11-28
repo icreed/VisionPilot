@@ -8,7 +8,6 @@ import pytest
 import sqlalchemy as sa
 from fastapi import Depends
 from httpx import AsyncClient
-from visionpilot_core.enums import UserRole
 
 from app.clientip import parse_networks, resolve_client_ip
 from app.deps import require_flag
@@ -126,14 +125,30 @@ class TestPagination:
         with pytest.raises(Exception):  # noqa: B017, PT011
             decode_cursor(encode_cursor(now, "evt_1", "abc"), "other")
 
-    async def test_legacy_lists_stay_arrays_and_accept_limit(
+    async def test_sources_triggers_deliveries_return_items_and_next_cursor(
         self, client: AsyncClient, auth, seeded
     ) -> None:  # noqa: ANN001
         headers = await auth(seeded["owner_email"])
         for path in ("/api/sources", "/api/triggers", "/api/deliveries"):
             response = await client.get(f"{path}?limit=1", headers=headers)
             assert response.status_code == 200
-            assert isinstance(response.json(), list)
+            body = response.json()
+            assert set(body) == {"items", "nextCursor"}
+            assert isinstance(body["items"], list)
+            assert "x-next-cursor" not in response.headers
+        for i in range(2):
+            created = await client.post(
+                "/api/sources",
+                headers=headers,
+                json={"name": f"extra{i}", "streamUrl": "rtsp://8.8.8.8/stream"},
+            )
+            assert created.status_code == 201, created.text
+        first = (await client.get("/api/sources?limit=1", headers=headers)).json()
+        assert len(first["items"]) == 1 and first["nextCursor"]
+        second = (
+            await client.get(f"/api/sources?limit=1&cursor={first['nextCursor']}", headers=headers)
+        ).json()
+        assert second["items"][0]["id"] != first["items"][0]["id"]
         assert (await client.get("/api/events?limit=10", headers=headers)).json()[
             "nextCursor"
         ] is None
@@ -632,8 +647,8 @@ class TestHardening:
         assert not (await broken.check("k", 1, 1, fail_closed=True)).allowed
         assert (await broken.check("k", 1, 1, fail_closed=False)).allowed
 
-    async def test_login_lockout_backs_off_even_for_the_right_password(
-        self, client: AsyncClient, seeded, session_factory
+    async def test_failing_client_is_throttled_progressively(
+        self, client: AsyncClient, seeded
     ) -> None:  # noqa: ANN001
         client._app.state.rate_limit_config.enabled = False  # type: ignore[attr-defined]
         for _ in range(5):
@@ -642,26 +657,98 @@ class TestHardening:
                 json={"email": seeded["owner_email"], "password": "wrong"},
             )
             assert bad.status_code == 401
+        # The same client is now throttled, even with the right password.
         good = await client.post(
             "/api/auth/login",
             json={"email": seeded["owner_email"], "password": seeded["password"]},
         )
-        assert good.status_code == 401
-        assert good.json()["detail"] == "Invalid email or password"
+        assert good.status_code == 429
+        assert 1 <= int(good.headers["retry-after"]) <= 61
+        # An unknown address is throttled identically, so the answer never confirms an account.
+        for _ in range(5):
+            await client.post(
+                "/api/auth/login", json={"email": "ghost@nowhere.test", "password": "x"}
+            )
+        ghost = await client.post(
+            "/api/auth/login", json={"email": "ghost@nowhere.test", "password": "x"}
+        )
+        assert ghost.status_code == 429
 
-        async with session_factory() as session:
-            user = (
-                await session.execute(sa.select(User).where(User.email == seeded["owner_email"]))
-            ).scalar_one()
-            assert user.locked_until is not None
-            assert user.role is UserRole.OWNER
-            user.locked_until = datetime.now(UTC) - timedelta(seconds=1)
-            await session.commit()
-        again = await client.post(
+    async def test_third_party_cannot_lock_the_owner_out(self, client: AsyncClient, seeded) -> None:  # noqa: ANN001
+        from app.deps import client_ip
+
+        client._app.state.rate_limit_config.enabled = False  # type: ignore[attr-defined]
+        app = client._app  # type: ignore[attr-defined]
+        app.dependency_overrides[client_ip] = lambda: "198.51.100.7"
+        try:
+            for _ in range(12):
+                await client.post(
+                    "/api/auth/login",
+                    json={"email": seeded["owner_email"], "password": "guess"},
+                )
+            blocked = await client.post(
+                "/api/auth/login",
+                json={"email": seeded["owner_email"], "password": "guess"},
+            )
+            assert blocked.status_code == 429
+        finally:
+            app.dependency_overrides.pop(client_ip, None)
+        owner = await client.post(
             "/api/auth/login",
             json={"email": seeded["owner_email"], "password": seeded["password"]},
         )
-        assert again.status_code == 200
+        assert owner.status_code == 200
+
+    async def test_one_ip_spraying_many_accounts_is_refused(
+        self, client: AsyncClient, seeded
+    ) -> None:  # noqa: ANN001
+        client._app.state.rate_limit_config.enabled = False  # type: ignore[attr-defined]
+        from app.config import get_settings
+
+        limit = get_settings().LOGIN_IP_FAIL_LIMIT
+        for i in range(limit):
+            await client.post(
+                "/api/auth/login", json={"email": f"u{i}@nowhere.test", "password": "x"}
+            )
+        over = await client.post(
+            "/api/auth/login",
+            json={"email": seeded["owner_email"], "password": seeded["password"]},
+        )
+        assert over.status_code == 429
+
+    async def test_step_up_is_required_after_distributed_failures(
+        self, client: AsyncClient, seeded
+    ) -> None:  # noqa: ANN001
+        from app.config import get_settings
+        from app.deps import client_ip
+
+        client._app.state.rate_limit_config.enabled = False  # type: ignore[attr-defined]
+        app = client._app  # type: ignore[attr-defined]
+
+        class Verifier:
+            async def verify(self, token: str, ip: str | None) -> bool:
+                return token == "good"
+
+        app.state.step_up_verifier = Verifier()
+        try:
+            for i in range(get_settings().LOGIN_ACCOUNT_STEPUP_THRESHOLD):
+                app.dependency_overrides[client_ip] = lambda i=i: f"203.0.113.{i + 1}"
+                await client.post(
+                    "/api/auth/login",
+                    json={"email": seeded["owner_email"], "password": "guess"},
+                )
+            app.dependency_overrides[client_ip] = lambda: "192.0.2.50"
+            body = {"email": seeded["owner_email"], "password": seeded["password"]}
+            needed = await client.post("/api/auth/login", json=body)
+            assert needed.status_code == 403
+            assert needed.json()["detail"]["code"] == "step_up_required"
+            wrong = await client.post("/api/auth/login", json={**body, "stepUpToken": "bad"})
+            assert wrong.status_code == 403
+            ok = await client.post("/api/auth/login", json={**body, "stepUpToken": "good"})
+            assert ok.status_code == 200
+        finally:
+            app.dependency_overrides.pop(client_ip, None)
+            app.state.step_up_verifier = None
 
 
 class TestRedaction:

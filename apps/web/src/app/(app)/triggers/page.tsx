@@ -25,7 +25,7 @@ export default function TriggersPage() {
 
   const load = async () => {
     try {
-      setTriggers(await api.get<Trigger[]>('/triggers'));
+      setTriggers((await api.get<{ items: Trigger[] }>('/triggers')).items);
       setError(null);
     } catch (exception) {
       setError(

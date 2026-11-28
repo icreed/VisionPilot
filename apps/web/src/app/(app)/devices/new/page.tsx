@@ -29,7 +29,7 @@ export default function NewDevicePage() {
   const [configText, setConfigText] = useState('{}');
   const [failSafe, setFailSafe] = useState<'' | 'off' | 'on'>('');
   const [maxOn, setMaxOn] = useState(300);
-  const [requiresConfirmation, setRequiresConfirmation] = useState(false);
+  const [requiresConfirmation, setRequiresConfirmation] = useState(true);
   const [confirmTarget, setConfirmTarget] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +71,7 @@ export default function NewDevicePage() {
         failSafeState: failSafe === '' ? undefined : failSafe === 'on',
         maxOnSeconds: maxOn,
         requiresConfirmation,
+        acknowledgeConfirmationOptOut: !requiresConfirmation,
         confirmTarget: thirdParty ? confirmTarget : false,
       });
       setCreated(device);
@@ -189,7 +190,7 @@ export default function NewDevicePage() {
                 onChange={(e) => setRequiresConfirmation(e.target.checked)}
                 className="rounded border-slate-300 accent-blue-600"
               />
-              Require a person to confirm every action on this device
+              Require a person to confirm every action on this device (recommended for sirens, strobes and other physical outputs; turning this off is recorded in the audit log)
             </label>
             <div className="flex justify-between">
               <Button variant="secondary" onClick={() => setStep('details')}>

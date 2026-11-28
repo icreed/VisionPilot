@@ -343,6 +343,42 @@ def _aware(value: datetime | None) -> datetime | None:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class _ThirdPartyCall:
+    """Plain values for one outbound third-party command, so no ORM object or session is held."""
+
+    org_id: str
+    device_id: str
+    command_id: str
+    kind: DeviceKind
+    address: str
+    config: dict[str, Any]
+    secret_encrypted: str | None
+    state: bool
+    duration: int | None
+
+
+def due_revert_query(now: datetime) -> sa.Select:
+    """Commands whose auto-off is due, locked so replicas never take the same row.
+
+    ``FOR UPDATE SKIP LOCKED`` makes a second replica skip rows another one is already moving
+    forward. The row lock lasts until the sweep's transaction commits, which is after the lease
+    (``revert_at``) has been pushed out. SQLite has no row locks and drops the clause, which is
+    safe because SQLite means a single process.
+    """
+    return (
+        sa.select(DeviceCommand)
+        .where(
+            DeviceCommand.revert_at.is_not(None),
+            DeviceCommand.revert_at <= now,
+            DeviceCommand.status == CommandStatus.ACKED,
+        )
+        .order_by(DeviceCommand.revert_at.asc())
+        .limit(200)
+        .with_for_update(skip_locked=True)
+    )
+
+
 class DeviceService:
     """Binds the transport, flags and adapters. One per process; implements ``RelayDispatcher``."""
 
@@ -498,22 +534,38 @@ class DeviceService:
             await session.commit()
 
             if envelope is None:
-                return await self._drive_third_party(session, device, command, state, duration)
-
-            event = self._waiters.setdefault(command_id, asyncio.Event())
-            topic = topics.cmd_topic(device.org_id, device.id)
-            assert self.transport is not None  # envelope is only built for a configured relay
-            try:
-                await self.transport.publish(
-                    topic, protocol.canonical_json(envelope.model_dump(mode="json")), qos=1
+                # Everything the outbound call needs is copied out so the session, and its
+                # pooled connection, are released before waiting on a slow third-party API.
+                call = _ThirdPartyCall(
+                    org_id=org_id,
+                    device_id=device.id,
+                    command_id=command_id,
+                    kind=device.kind,
+                    address=device.address,
+                    config=dict(device.config or {}),
+                    secret_encrypted=device.secret_encrypted,
+                    state=state,
+                    duration=duration,
                 )
-            except MqttUnavailable as exc:
-                self._waiters.pop(command_id, None)
-                command.status = CommandStatus.EXPIRED
-                command.error = f"Broker unavailable: {exc}"[:500]
-                await session.commit()
-                return RelayOutcome(False, command_id, "Message broker unavailable", True)
+                third_party = call
+            else:
+                third_party = None
+                event = self._waiters.setdefault(command_id, asyncio.Event())
+                topic = topics.cmd_topic(device.org_id, device.id)
+                assert self.transport is not None  # envelope is only built for a configured relay
+                try:
+                    await self.transport.publish(
+                        topic, protocol.canonical_json(envelope.model_dump(mode="json")), qos=1
+                    )
+                except MqttUnavailable as exc:
+                    self._waiters.pop(command_id, None)
+                    command.status = CommandStatus.EXPIRED
+                    command.error = f"Broker unavailable: {exc}"[:500]
+                    await session.commit()
+                    return RelayOutcome(False, command_id, "Message broker unavailable", True)
 
+        if third_party is not None:
+            return await self._drive_third_party(third_party)
         return await self._await_ack(command_id, event)
 
     def _unavailable_reason(self, device: Device) -> str | None:
@@ -603,48 +655,59 @@ class DeviceService:
             return RelayOutcome(False, command_id, error or "Device rejected the command", False)
         return None
 
-    async def _drive_third_party(
-        self,
-        session: AsyncSession,
-        device: Device,
-        command: DeviceCommand,
-        state: bool,
-        duration: int | None,
-    ) -> RelayOutcome:
-        adapter = get_adapter(device.kind)
+    async def _drive_third_party(self, call: _ThirdPartyCall) -> RelayOutcome:
+        """Send to a third-party API with no database session open, then record the result.
+
+        The HTTP call can take seconds. Holding a session across it would pin a pooled
+        connection per in-flight command, so a slow vendor could exhaust the pool.
+        """
+        adapter = get_adapter(call.kind)
+        result = None
+        error: str | None = None
         if adapter is None or self.http_sender is None:
-            command.status = CommandStatus.FAILED
-            command.error = "No adapter available for this device"
-            await session.commit()
-            return RelayOutcome(False, command.command_id, command.error, False)
+            error = "No adapter available for this device"
+        else:
+            secret = decrypt_secret(call.secret_encrypted) if call.secret_encrypted else None
+            result = await adapter.set_state(
+                self.http_sender, call.address, call.config, secret, call.state, call.duration
+            )
 
-        secret = decrypt_secret(device.secret_encrypted) if device.secret_encrypted else None
-        result = await adapter.set_state(
-            self.http_sender, device.address, device.config or {}, secret, state, duration
-        )
-        now = datetime.now(UTC)
-        if result.ok:
-            command.status = CommandStatus.ACKED
-            command.acked_at = now
-            # Third-party devices cannot be trusted to turn themselves off, so the platform
-            # schedules the off command itself.
-            command.revert_at = now + timedelta(seconds=duration) if state and duration else None
-            if not state:
+        async with session_scope() as session:
+            command = (
                 await session.execute(
-                    sa.update(DeviceCommand)
-                    .where(DeviceCommand.device_id == device.id)
-                    .values(revert_at=None)
+                    sa.select(DeviceCommand).where(DeviceCommand.command_id == call.command_id)
                 )
-                command.revert_at = None
-            device.last_state_on = state
-            device.last_state_at = now
-            await session.commit()
-            return RelayOutcome(True, command.command_id)
+            ).scalar_one()
+            if result is None:
+                command.status = CommandStatus.FAILED
+                command.error = error
+                return RelayOutcome(False, call.command_id, error, False)
+            now = datetime.now(UTC)
+            if result.ok:
+                command.status = CommandStatus.ACKED
+                command.acked_at = now
+                # Third-party devices cannot be trusted to turn themselves off, so the platform
+                # schedules the off command itself.
+                command.revert_at = (
+                    now + timedelta(seconds=call.duration) if call.state and call.duration else None
+                )
+                if not call.state:
+                    await session.execute(
+                        sa.update(DeviceCommand)
+                        .where(DeviceCommand.device_id == call.device_id)
+                        .values(revert_at=None)
+                    )
+                    command.revert_at = None
+                await session.execute(
+                    sa.update(Device)
+                    .where(Device.id == call.device_id)
+                    .values(last_state_on=call.state, last_state_at=now)
+                )
+                return RelayOutcome(True, call.command_id)
 
-        command.status = CommandStatus.EXPIRED if result.retryable else CommandStatus.FAILED
-        command.error = (result.error or "Device error")[:500]
-        await session.commit()
-        return RelayOutcome(False, command.command_id, command.error, result.retryable)
+            command.status = CommandStatus.EXPIRED if result.retryable else CommandStatus.FAILED
+            command.error = (result.error or "Device error")[:500]
+            return RelayOutcome(False, call.command_id, command.error, result.retryable)
 
     # ---------------------------------------------------------- inbound
 
@@ -685,6 +748,9 @@ class DeviceService:
                     ):
                         log.warning("rejected %s report for %s", parsed.leaf, device.id)
                         return
+                    if not await self._accept_report(session, device, report):
+                        log.warning("dropped replayed %s report for %s", parsed.leaf, device.id)
+                        return
                     await self._apply_report(session, device, report)
         except Exception as exc:  # noqa: BLE001
             log.error("device message handling failed on %s: %s", topic, exc)
@@ -717,6 +783,37 @@ class DeviceService:
         waiter = self._waiters.get(command.command_id)
         if waiter is not None:
             waiter.set()
+
+    async def _accept_report(
+        self, session: AsyncSession, device: Device, report: protocol.StateReport
+    ) -> bool:
+        """Record the report's timestamp and signature, refusing a replay.
+
+        One conditional UPDATE decides, so two replicas handling the same captured message
+        cannot both accept it. A report is accepted only if it is newer than the last accepted
+        one, or the same second with a different signature (two genuine reports can share a
+        second). An older report or an exact copy of the newest one is a replay. A copy of an
+        earlier report from the same second as the newest remains possible.
+        """
+        result = await session.execute(
+            sa.update(Device)
+            .where(
+                Device.id == device.id,
+                sa.or_(
+                    Device.last_report_ts.is_(None),
+                    Device.last_report_ts < report.ts,
+                    sa.and_(
+                        Device.last_report_ts == report.ts,
+                        Device.last_report_sig != report.signature,
+                    ),
+                ),
+            )
+            .values(last_report_ts=report.ts, last_report_sig=report.signature)
+        )
+        if rowcount(result) == 0:
+            await session.rollback()
+            return False
+        return True
 
     async def _apply_report(
         self, session: AsyncSession, device: Device, report: protocol.StateReport
@@ -826,21 +923,7 @@ class DeviceService:
         """
         now = datetime.now(UTC)
         async with session_scope() as session:
-            due = (
-                (
-                    await session.execute(
-                        sa.select(DeviceCommand)
-                        .where(
-                            DeviceCommand.revert_at.is_not(None),
-                            DeviceCommand.revert_at <= now,
-                            DeviceCommand.status == CommandStatus.ACKED,
-                        )
-                        .limit(200)
-                    )
-                )
-                .scalars()
-                .all()
-            )
+            due = (await session.execute(due_revert_query(now))).scalars().all()
             work: list[tuple[str, str, str, int, bool]] = []
             for command in due:
                 command.attempts += 1

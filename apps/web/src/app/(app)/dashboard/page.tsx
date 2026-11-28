@@ -33,12 +33,12 @@ export default function DashboardPage() {
       try {
         const [statsData, sourcesData, triggersData] = await Promise.all([
           api.get<EventStats>('/events/stats?days=7', controller.signal),
-          api.get<CameraSource[]>('/sources', controller.signal),
-          api.get<Trigger[]>('/triggers', controller.signal),
+          api.get<{ items: CameraSource[] }>('/sources', controller.signal),
+          api.get<{ items: Trigger[] }>('/triggers', controller.signal),
         ]);
         setStats(statsData);
-        setSources(sourcesData);
-        setTriggers(triggersData);
+        setSources(sourcesData.items);
+        setTriggers(triggersData.items);
       } catch (exception) {
         if (controller.signal.aborted) return;
         setError(

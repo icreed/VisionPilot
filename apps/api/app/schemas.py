@@ -43,6 +43,8 @@ from visionpilot_core.schema import CamelModel
 class LoginRequest(CamelModel):
     email: str
     password: str
+    #: Token from the step-up (CAPTCHA) widget, needed only after the server asks for one.
+    step_up_token: str | None = Field(default=None, max_length=4096)
 
 
 class RefreshRequest(CamelModel):
@@ -521,7 +523,10 @@ class DeviceCreate(CamelModel):
     #: the device; ``None`` means the installer has not decided yet.
     fail_safe_state: bool | None = None
     max_on_seconds: Annotated[int, Field(ge=1, le=3600)] = 300
-    requires_confirmation: bool = False
+    #: Physical devices wait for a human before acting unless the installer opts out.
+    requires_confirmation: bool = True
+    #: Required (true) to set ``requires_confirmation`` to false. The opt-out is audited.
+    acknowledge_confirmation_opt_out: bool = False
     #: Third-party setup must state that the installer checked what the switch controls.
     confirm_target: bool = False
 
@@ -531,6 +536,8 @@ class DeviceUpdate(CamelModel):
     fail_safe_state: bool | None = None
     max_on_seconds: Annotated[int | None, Field(ge=1, le=3600)] = None
     requires_confirmation: bool | None = None
+    #: Required (true) to set ``requires_confirmation`` to false. The opt-out is audited.
+    acknowledge_confirmation_opt_out: bool = False
 
 
 class DeviceOut(CamelModel):

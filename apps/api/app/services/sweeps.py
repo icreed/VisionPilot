@@ -35,7 +35,9 @@ class Sweeps:
         orchestrator,
         storage: Storage | None = None,
         devices=None,  # noqa: ANN001
+        broker_sync=None,  # noqa: ANN001
     ) -> None:
+        self.broker_sync = broker_sync
         self.orchestrator = orchestrator
         self.storage = storage
         self.devices = devices
@@ -207,6 +209,24 @@ class Sweeps:
             log.error("presence sweep failed: %s", exc)
         finally:
             self._release("presence")
+
+    async def sync_broker(self) -> None:
+        """Every 10s: rewrite and reload the broker files when a claim, rotate or revoke asked."""
+        if self.broker_sync is None or not self._claim("broker-sync"):
+            return
+        try:
+            result = await self.broker_sync.run_if_due()
+            if result is not None and result.changed:
+                log.info(
+                    "broker sync: %d device(s), verified=%s, reloaded=%s",
+                    result.devices,
+                    result.verified,
+                    result.reloaded,
+                )
+        except Exception as exc:  # noqa: BLE001
+            log.error("broker sync failed: %s", exc)
+        finally:
+            self._release("broker-sync")
 
     async def revert_third_party_devices(self) -> None:
         """Every 15s: switch off third-party devices whose platform-side on-time ran out."""

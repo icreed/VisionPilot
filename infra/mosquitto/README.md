@@ -18,9 +18,21 @@ for the API.
 
 ## When devices change
 
-Mosquitto reads files, not the API database. After a device is claimed, rotated or revoked, run
-`make mosquitto-config` and then `docker compose kill -s HUP mosquitto`. A revoked device has no
-hash in the database, so it disappears from both files.
+Mosquitto reads files, not the API database. The API keeps them current when the API replica that
+can write this directory sets:
+
+```sh
+MQTT_SYNC_DIR=/path/to/infra/mosquitto/generated
+MQTT_RELOAD_COMMAND='["docker","kill","-s","HUP","mosquitto"]'
+MQTT_SYNC_RECONCILE_SECONDS=60
+```
+
+Claim, rotate and revoke mark the sync dirty; a sweep rewrites `passwd` and `acl` atomically,
+checks them against the registry, and runs the reload command (an argument list, no shell). A
+failed reload is retried on the next sweep. Without `MQTT_SYNC_DIR`, do it by hand: run
+`make mosquitto-config` (writes and verifies the files) and then
+`docker compose kill -s HUP mosquitto`. A revoked device has no hash in the database, so it
+disappears from both files.
 
 ## Limits
 

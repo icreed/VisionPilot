@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import selectinload
 from visionpilot_core.constants import Streams
 from visionpilot_core.contracts import SourceControl
@@ -18,7 +18,7 @@ from visionpilot_core.presets import get_preset
 from ..config import get_settings
 from ..deps import AdminDep, ClientIpDep, CurrentUserDep, SessionDep, require_member
 from ..models import CameraSource, Organization, Trigger, Zone
-from ..pagination import paginate, set_next_cursor
+from ..pagination import Page, paginate
 from ..schemas import (
     OkResponse,
     SourceCreate,
@@ -143,16 +143,14 @@ async def _notify_ingest(request: Request, action: str, source_id: str, org_id: 
 # ---------------------------------------------------------------- sources
 
 
-@router.get("", response_model=list[SourceOut])
+@router.get("", response_model=Page[SourceOut])
 async def list_sources(
-    response: Response,
     session: SessionDep,
     user: CurrentUserDep,
     limit: Annotated[int | None, Query()] = None,
     cursor: Annotated[str | None, Query()] = None,
-) -> list[SourceOut]:
-    """Keyset paginated (default 50, max 200). The body stays a bare array for existing
-    clients; the next page cursor is in the ``X-Next-Cursor`` response header."""
+) -> Page[SourceOut]:
+    """Keyset paginated (default 50, max 200). Returns ``{items, nextCursor}``."""
     rows, next_cursor = await paginate(
         session,
         sa.select(CameraSource, sa.func.count(Trigger.id))
@@ -167,8 +165,9 @@ async def list_sources(
         key_of=lambda r: (r[0].created_at, r[0].id),
         filters={"org": user.org_id},
     )
-    set_next_cursor(response, next_cursor)
-    return [_source_out(source, count) for source, count in rows]
+    return Page[SourceOut](
+        items=[_source_out(source, count) for source, count in rows], next_cursor=next_cursor
+    )
 
 
 @router.get("/{source_id}", response_model=SourceDetailOut)

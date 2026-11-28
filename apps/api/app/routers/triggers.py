@@ -11,7 +11,7 @@ import logging
 from typing import Annotated, Any
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import ValidationError
 from sqlalchemy.orm import selectinload
 from visionpilot_core.actions import (
@@ -25,7 +25,7 @@ from visionpilot_core.presets import UnknownPresetError, require_preset
 
 from ..deps import AdminDep, ClientIpDep, CurrentUserDep, SessionDep, require_member
 from ..models import CameraSource, Event, Organization, Trigger, TriggerAction, Zone
-from ..pagination import paginate, set_next_cursor
+from ..pagination import Page, paginate
 from ..schemas import (
     OkResponse,
     SourceRefOut,
@@ -271,16 +271,15 @@ async def _clear_cooldown(request: Request, trigger_id: str) -> None:
 # ---------------------------------------------------------------- triggers
 
 
-@router.get("", response_model=list[TriggerOut])
+@router.get("", response_model=Page[TriggerOut])
 async def list_triggers(
-    response: Response,
     session: SessionDep,
     user: CurrentUserDep,
     source_id: str | None = None,
     limit: Annotated[int | None, Query()] = None,
     cursor: Annotated[str | None, Query()] = None,
-) -> list[TriggerOut]:
-    """Keyset paginated (default 50, max 200); next cursor in the ``X-Next-Cursor`` header."""
+) -> Page[TriggerOut]:
+    """Keyset paginated (default 50, max 200). Returns ``{items, nextCursor}``."""
     query = (
         sa.select(Trigger, sa.func.count(Event.id))
         .outerjoin(Event, Event.trigger_id == Trigger.id)
@@ -301,8 +300,10 @@ async def list_triggers(
         key_of=lambda r: (r[0].created_at, r[0].id),
         filters={"org": user.org_id, "src": source_id},
     )
-    set_next_cursor(response, next_cursor)
-    return [_trigger_out(trigger, count) for trigger, count in rows]
+    return Page[TriggerOut](
+        items=[_trigger_out(trigger, count) for trigger, count in rows],
+        next_cursor=next_cursor,
+    )
 
 
 @router.get("/{trigger_id}", response_model=TriggerOut)

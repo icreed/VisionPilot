@@ -42,6 +42,8 @@ from app.services.safefetch import ResponseTooLarge, safe_request
 
 # ------------------------------------------------------------------ harness
 
+NO_CONFIRM = {"requiresConfirmation": False, "acknowledgeConfirmationOptOut": True}
+
 
 class SimulatedDevice:
     """Plays the firmware: verifies commands the way the device does and replies signed."""
@@ -55,6 +57,8 @@ class SimulatedDevice:
         self.acks: dict[str, protocol.AckMessage] = {}
         self.relay_on = False
         self.actuations = 0
+        self.reports = 0
+        self.last_report: protocol.StateReport | None = None
         #: ack | silent | reject | wrong_state
         self.behaviour = "ack"
         self.rejections: list[protocol.Rejection] = []
@@ -101,9 +105,16 @@ class SimulatedDevice:
         await self.transport.inject(self.topic(topics.ACK), ack.model_dump_json().encode())
 
     async def heartbeat(self, **extra) -> None:  # noqa: ANN003
+        # Each report carries a later second, as a real device clock would between reports.
+        self.reports += 1
         report = protocol.build_state_report(
-            self.key, device_id=self.device_id, relay_on=self.relay_on, **extra
+            self.key,
+            device_id=self.device_id,
+            relay_on=self.relay_on,
+            now=datetime.now(UTC) + timedelta(seconds=self.reports),
+            **extra,
         )
+        self.last_report = report
         await self.transport.inject(self.topic(topics.HEARTBEAT), report.model_dump_json().encode())
 
 
@@ -893,7 +904,7 @@ class TestRelayTriggerActions:
     ) -> None:
         monkeypatch.setenv("NOTIFICATIONS_DRY_RUN", "false")
         owner = await auth(seeded["owner_email"])
-        sim = await _online_device(env, owner, seeded)
+        sim = await _online_device(env, owner, seeded, **NO_CONFIRM)
         event_id = await self._event_with_relay_action(session_factory, seeded, sim.device_id)
         orchestrator = ActionOrchestrator()
 
@@ -920,7 +931,7 @@ class TestRelayTriggerActions:
     ) -> None:
         monkeypatch.setenv("NOTIFICATIONS_DRY_RUN", "false")
         owner = await auth(seeded["owner_email"])
-        sim = await _online_device(env, owner, seeded)
+        sim = await _online_device(env, owner, seeded, **NO_CONFIRM)
         sim.behaviour = "silent"
         event_id = await self._event_with_relay_action(session_factory, seeded, sim.device_id)
         orchestrator = ActionOrchestrator()
@@ -1276,3 +1287,194 @@ class TestBrokerFiles:
         device_block = acl.split(f"user {live.device_id}")[1].split("user ")[0]
         assert "+" not in device_block and "#" not in device_block
         assert "platform-pw" not in passwd
+
+
+class TestGapClosure:
+    async def test_confirmation_is_the_default_and_opt_out_is_explicit_and_audited(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        device = await _create(env, owner)
+        assert device["requiresConfirmation"] is True
+        refused = await env.client.post(
+            "/api/devices",
+            headers=owner,
+            json={"name": "x", "failSafeState": False, "requiresConfirmation": False},
+        )
+        assert refused.status_code == 400
+        assert "acknowledgeConfirmationOptOut" in refused.json()["detail"]
+        refused_patch = await env.client.patch(
+            f"/api/devices/{device['id']}", headers=owner, json={"requiresConfirmation": False}
+        )
+        assert refused_patch.status_code == 400
+        ok = await env.client.patch(
+            f"/api/devices/{device['id']}",
+            headers=owner,
+            json={"requiresConfirmation": False, "acknowledgeConfirmationOptOut": True},
+        )
+        assert ok.status_code == 200 and ok.json()["requiresConfirmation"] is False
+        async with session_factory() as session:
+            actions = (
+                (
+                    await session.execute(
+                        sa.select(AuditLog.action).where(
+                            AuditLog.action == "device.confirmation_opted_out"
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert len(actions) == 1
+
+    async def test_replayed_state_report_is_dropped(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        first = sim.last_report
+        assert first is not None
+        # A report with relay_on flipped but an older timestamp, signed by a captured key
+        # window, must not move state. Replay the original after a newer one.
+        sim.relay_on = True
+        await sim.heartbeat()
+        async with session_factory() as session:
+            before = (await session.execute(sa.select(Device.last_state_on))).scalar_one()
+        assert before is True
+        await env.transport.inject(sim.topic(topics.HEARTBEAT), first.model_dump_json().encode())
+        newest = sim.last_report
+        assert newest is not None
+        await env.transport.inject(sim.topic(topics.HEARTBEAT), newest.model_dump_json().encode())
+        async with session_factory() as session:
+            row = (await session.execute(sa.select(Device))).scalar_one()
+        assert row.last_state_on is True
+        assert row.last_report_ts == newest.ts
+
+    async def test_replay_of_the_same_report_does_not_re_log_state(
+        self, env: Env, seeded: dict, auth, session_factory
+    ) -> None:
+        owner = await auth(seeded["owner_email"])
+        sim = await _online_device(env, owner, seeded)
+        sim.relay_on = True
+        await sim.heartbeat()
+        report = sim.last_report
+        assert report is not None
+        async with session_factory() as session:
+            logs = len((await session.execute(sa.select(DeviceStateLog))).scalars().all())
+        # The device turns off, then an attacker replays the captured "on" report.
+        sim.relay_on = False
+        await sim.heartbeat()
+        await env.transport.inject(sim.topic(topics.HEARTBEAT), report.model_dump_json().encode())
+        async with session_factory() as session:
+            row = (await session.execute(sa.select(Device))).scalar_one()
+            after = len((await session.execute(sa.select(DeviceStateLog))).scalars().all())
+        assert row.last_state_on is False
+        assert after == logs + 1
+
+    def test_auto_off_query_locks_rows_and_skips_locked_ones(self) -> None:
+        from sqlalchemy.dialects import postgresql
+
+        from app.services.devices import due_revert_query
+
+        sql = str(due_revert_query(datetime.now(UTC)).compile(dialect=postgresql.dialect()))
+        assert "FOR UPDATE SKIP LOCKED" in sql
+
+    async def test_third_party_http_runs_without_an_open_db_session(
+        self, env: Env, seeded: dict, auth, monkeypatch
+    ) -> None:
+        import app.services.devices as devices_module
+
+        open_sessions = 0
+        real_scope = devices_module.session_scope
+        seen: list[int] = []
+
+        class Tracked:
+            def __init__(self) -> None:
+                self.inner = real_scope()
+
+            async def __aenter__(self):  # noqa: ANN204
+                nonlocal open_sessions
+                open_sessions += 1
+                return await self.inner.__aenter__()
+
+            async def __aexit__(self, *exc):  # noqa: ANN002, ANN204
+                nonlocal open_sessions
+                open_sessions -= 1
+                return await self.inner.__aexit__(*exc)
+
+        monkeypatch.setattr(devices_module, "session_scope", Tracked)
+
+        async def sender(request: HttpRequest) -> HttpResponse:
+            seen.append(open_sessions)
+            return HttpResponse(200, b"{}")
+
+        env.service.http_sender = sender
+        owner = await auth(seeded["owner_email"])
+        device = (await TestThirdPartyDevices()._register(env, owner)).json()
+        body = (
+            await env.client.post(
+                f"/api/devices/{device['id']}/test",
+                headers=owner,
+                json={"state": True, "durationSeconds": 60},
+            )
+        ).json()
+        assert body["ok"], body
+        assert seen == [0]
+
+
+class TestBrokerSync:
+    async def _setup(self, env: Env, seeded: dict, auth, tmp_path, monkeypatch):  # noqa: ANN001, ANN202
+        from app.config import get_settings
+        from app.services.mosquitto_export import BrokerSync
+
+        monkeypatch.setattr(get_settings(), "MQTT_PASSWORD", "platform-pw")
+        sync = BrokerSync(tmp_path, [])
+        env.client._app.state.broker_sync = sync  # type: ignore[attr-defined]
+        return await auth(seeded["owner_email"]), sync
+
+    async def test_claim_rotate_and_revoke_reach_the_broker_files(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch, session_factory
+    ) -> None:
+
+        owner, sync = await self._setup(env, seeded, auth, tmp_path, monkeypatch)
+        await sync.sync()
+        assert sync._dirty is False
+
+        sim = await _online_device(env, owner, seeded)
+        assert sync._dirty is True  # claim marked the registry as changed
+        result = await sync.sync()
+        assert result.changed and result.verified
+        assert f"{sim.device_id}:$7$" in (tmp_path / "passwd").read_text()
+        assert f"user {sim.device_id}" in (tmp_path / "acl").read_text()
+        assert oct((tmp_path / "passwd").stat().st_mode & 0o777) == "0o600"
+
+        old = (tmp_path / "passwd").read_text()
+        await env.client.post(f"/api/devices/{sim.device_id}/rotate-credentials", headers=owner)
+        assert sync._dirty is True
+        await sync.sync()
+        assert (tmp_path / "passwd").read_text() != old
+
+        await env.client.post(f"/api/devices/{sim.device_id}/revoke", headers=owner)
+        assert sync._dirty is True
+        await sync.sync()
+        assert sim.device_id not in (tmp_path / "passwd").read_text()
+        assert sim.device_id not in (tmp_path / "acl").read_text()
+
+    async def test_unchanged_registry_does_not_rewrite_or_reload(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch
+    ) -> None:
+        _owner, sync = await self._setup(env, seeded, auth, tmp_path, monkeypatch)
+        await sync.sync()
+        again = await sync.sync()
+        assert again.changed is False and again.verified is True
+        assert await sync.run_if_due() is None
+
+    async def test_failed_reload_keeps_the_sync_dirty_for_a_retry(
+        self, env: Env, seeded: dict, auth, tmp_path, monkeypatch
+    ) -> None:
+        owner, sync = await self._setup(env, seeded, auth, tmp_path, monkeypatch)
+        sync.reload_command = ["false"]
+        await _online_device(env, owner, seeded)
+        result = await sync.sync()
+        assert result.changed and result.verified and not result.reloaded
+        assert sync._dirty is True

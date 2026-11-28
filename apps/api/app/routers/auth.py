@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 
 from ..config import get_settings
 from ..deps import ClientIpDep, CurrentUserDep, SessionDep, UserAgentDep
@@ -34,14 +35,74 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+def _tiers(settings) -> list[tuple[int, float]]:  # noqa: ANN001
+    """Progressive per account-and-IP throttle: (failures, window seconds) pairs."""
+    n = settings.LOGIN_LOCKOUT_THRESHOLD
+    base = settings.LOGIN_LOCKOUT_BASE_SECONDS
+    return [
+        (n, float(base)),
+        (2 * n, float(min(base * 15, settings.LOGIN_LOCKOUT_MAX_SECONDS))),
+        (3 * n, float(settings.LOGIN_LOCKOUT_MAX_SECONDS)),
+    ]
+
+
+def _throttled(seconds: int) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Too many failed attempts. Try again later.",
+        headers={"Retry-After": str(max(seconds, 1))},
+    )
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(
+    request: Request,
     body: LoginRequest,
     session: SessionDep,
     ip: ClientIpDep,
     agent: UserAgentDep,
 ) -> TokenResponse:
+    """Log in with throttling that a third party cannot turn into an account lockout.
+
+    Failures are counted on three keys, all derived from the submitted email whether or not the
+    account exists, so no answer reveals registration:
+
+    - per client IP (any account): bounds credential stuffing from one source;
+    - per account and IP: progressive waits for the client that keeps failing. Other IPs'
+      failures do not touch this key, so an attacker cannot lock the owner out;
+    - per account across IPs: past a threshold, a step-up (CAPTCHA) token is required when a
+      verifier is configured. Without one, only clients that already failed are refused.
+    """
+    settings = get_settings()
+    limiter = request.app.state.rate_limiter
+    verifier = getattr(request.app.state, "step_up_verifier", None)
     email = body.email.strip().lower()
+    email_key = hashlib.sha256(email.encode()).hexdigest()[:32]
+    ip_key = f"login-fail-ip:{ip or 'unknown'}"
+    pair_key = f"login-fail-pair:{email_key}:{ip or 'unknown'}"
+    acct_key = f"login-fail-acct:{email_key}"
+    window = float(settings.LOGIN_LOCKOUT_MAX_SECONDS)
+
+    wait = await limiter.blocked_for(
+        ip_key, [(settings.LOGIN_IP_FAIL_LIMIT, float(settings.LOGIN_IP_FAIL_WINDOW_SECONDS))]
+    )
+    wait = max(wait, await limiter.blocked_for(pair_key, _tiers(settings)))
+    if wait:
+        raise _throttled(wait)
+
+    step_up_ok = False
+    acct_failures = await limiter.count(acct_key, float(settings.LOGIN_IP_FAIL_WINDOW_SECONDS))
+    if acct_failures >= settings.LOGIN_ACCOUNT_STEPUP_THRESHOLD:
+        if verifier is not None:
+            if not body.step_up_token or not await verifier.verify(body.step_up_token, ip):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"code": "step_up_required", "message": "Verification required"},
+                )
+            step_up_ok = True
+        elif await limiter.count(pair_key, float(settings.LOGIN_IP_FAIL_WINDOW_SECONDS)):
+            raise _throttled(settings.LOGIN_LOCKOUT_BASE_SECONDS)
+
     user = (await session.execute(sa.select(User).where(User.email == email))).scalar_one_or_none()
 
     # Always run the comparison, even for an unknown address: a short-circuit here leaks which
@@ -49,33 +110,25 @@ async def login(
     password_ok = verify_password(body.password, user.password_hash if user else None)
 
     now = datetime.now(UTC)
-    locked_until = user.locked_until if user else None
-    if locked_until is not None and locked_until.tzinfo is None:
-        locked_until = locked_until.replace(tzinfo=UTC)
-    locked = locked_until is not None and locked_until > now
 
-    if user is None or not password_ok or not user.is_active or user.is_suspended or locked:
-        # Deliberately indistinguishable across every cause, including lockout and suspension,
-        # so the response never confirms that an account exists.
-        if user is not None and not locked:
-            settings = get_settings()
+    if user is None or not password_ok or not user.is_active or user.is_suspended:
+        # Deliberately indistinguishable across every cause, including suspension, so the
+        # response never confirms that an account exists.
+        await limiter.record(ip_key, float(settings.LOGIN_IP_FAIL_WINDOW_SECONDS))
+        await limiter.record(pair_key, window)
+        await limiter.record(acct_key, float(settings.LOGIN_IP_FAIL_WINDOW_SECONDS))
+        if user is not None:
             user.failed_login_count += 1
-            if user.failed_login_count >= settings.LOGIN_LOCKOUT_THRESHOLD:
-                over = user.failed_login_count - settings.LOGIN_LOCKOUT_THRESHOLD
-                delay = min(
-                    settings.LOGIN_LOCKOUT_BASE_SECONDS * (2 ** min(over, 16)),
-                    settings.LOGIN_LOCKOUT_MAX_SECONDS,
-                )
-                user.locked_until = now + timedelta(seconds=delay)
+            if user.failed_login_count % settings.LOGIN_LOCKOUT_THRESHOLD == 0:
                 await audit.record(
                     session,
-                    action="auth.locked",
+                    action="auth.throttled",
                     target_type="user",
                     target_id=user.id,
                     org_id=user.org_id,
                     ip=ip,
                     user_agent=agent,
-                    metadata={"failures": user.failed_login_count, "seconds": delay},
+                    metadata={"failures": user.failed_login_count, "stepUp": step_up_ok},
                 )
             await session.commit()
         raise HTTPException(

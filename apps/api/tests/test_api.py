@@ -192,7 +192,7 @@ class TestSources:
 
         listed = await client.get("/api/sources", headers=headers)
         assert listed.status_code == 200
-        assert listed.json() == []
+        assert listed.json() == {"items": [], "nextCursor": None}
 
         fetched = await client.get(f"/api/sources/{seeded['source_id']}", headers=headers)
         assert fetched.status_code == 404
