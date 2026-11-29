@@ -96,7 +96,21 @@ async def apply_webhook(
                 )
             )
     except IntegrityError:
-        return "duplicate"
+        # An event first ignored because its org or plan was not known yet may apply on a
+        # redelivery. The conditional UPDATE lets exactly one retry take it over.
+        if outcome != "applied":
+            return "duplicate"
+        reclaimed = await session.execute(
+            sa.update(BillingEvent)
+            .where(
+                BillingEvent.provider == provider,
+                BillingEvent.event_id == event.id,
+                BillingEvent.outcome == "ignored",
+            )
+            .values(outcome="applied", org_id=org_id)
+        )
+        if reclaimed.rowcount != 1:  # type: ignore[attr-defined]
+            return "duplicate"
 
     if outcome != "applied" or org_id is None:
         await session.commit()

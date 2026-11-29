@@ -15,7 +15,7 @@ from typing import Annotated
 
 import jwt
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from visionpilot_core.crypto import encrypt_secret
@@ -108,6 +108,27 @@ async def _mail_allowed(request: Request, address: str) -> bool:
     return decision.allowed
 
 
+#: Failed second-factor attempts per user: a few quick ones wait, many in an hour wait longer.
+TWO_FA_FAIL_TIERS = [(5, 300.0), (10, 3600.0)]
+TWO_FA_FAIL_TTL = 3600.0
+
+
+async def _two_factor_gate(request: Request, user_id: str) -> None:
+    wait = await request.app.state.rate_limiter.blocked_for(
+        f"2fa-fail:{user_id}", TWO_FA_FAIL_TIERS
+    )
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many incorrect codes. Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
+
+
+async def _two_factor_failed(request: Request, user_id: str) -> None:
+    await request.app.state.rate_limiter.record(f"2fa-fail:{user_id}", TWO_FA_FAIL_TTL)
+
+
 def _sender(request: Request):  # noqa: ANN202
     return request.app.state.email_sender
 
@@ -176,7 +197,11 @@ async def accept_invite(
     dependencies=[Depends(require_public_flag("feature.password_reset"))],
 )
 async def request_password_reset(
-    body: ResetRequest, request: Request, session: SessionDep, ip: ClientIpDep
+    body: ResetRequest,
+    request: Request,
+    session: SessionDep,
+    ip: ClientIpDep,
+    background: BackgroundTasks,
 ) -> OkResponse:
     """Always answers the same, whether or not the address is registered."""
     email = body.email.strip().lower()
@@ -199,7 +224,9 @@ async def request_password_reset(
                 ip=ip,
             )
             await session.commit()
-            await send_safely(
+            # After the response, so a known address costs the caller no extra SMTP latency.
+            background.add_task(
+                send_safely,
                 _sender(request),
                 OutboundEmail(
                     to=user.email,
@@ -373,14 +400,16 @@ async def enrol_two_factor(session: SessionDep, user: CurrentUserDep, ip: Client
 
 @router.post("/2fa/confirm", response_model=RecoveryCodesOut, dependencies=_TWO_FA)
 async def confirm_two_factor(
-    body: CodeBody, session: SessionDep, user: CurrentUserDep, ip: ClientIpDep
+    body: CodeBody, request: Request, session: SessionDep, user: CurrentUserDep, ip: ClientIpDep
 ) -> RecoveryCodesOut:
     row = await _load(session, user.id)
     if row.totp_enabled_at is not None or not row.totp_secret_encrypted:
         raise _bad("Start enrolment first")
+    await _two_factor_gate(request, user.id)
     if not await accounts.verify_second_factor(
         session, row, totp_code=body.code, recovery_code=None
     ):
+        await _two_factor_failed(request, user.id)
         raise _bad("That code is not valid")
     row.totp_enabled_at = datetime.now(UTC)
     codes = await _new_recovery_codes(session, row.id)
@@ -399,15 +428,17 @@ async def confirm_two_factor(
 
 @router.post("/2fa/recovery-codes", response_model=RecoveryCodesOut, dependencies=_TWO_FA)
 async def regenerate_recovery_codes(
-    body: CodeBody, session: SessionDep, user: CurrentUserDep, ip: ClientIpDep
+    body: CodeBody, request: Request, session: SessionDep, user: CurrentUserDep, ip: ClientIpDep
 ) -> RecoveryCodesOut:
     """Replace all recovery codes. Needs a current authenticator code."""
     row = await _load(session, user.id)
     if row.totp_enabled_at is None:
         raise _bad("Two-factor is not enabled")
+    await _two_factor_gate(request, user.id)
     if not await accounts.verify_second_factor(
         session, row, totp_code=body.code, recovery_code=None
     ):
+        await _two_factor_failed(request, user.id)
         raise _bad("That code is not valid")
     codes = await _new_recovery_codes(session, row.id)
     await audit.record(
@@ -425,7 +456,7 @@ async def regenerate_recovery_codes(
 
 @router.post("/2fa/disable", response_model=OkResponse, dependencies=_TWO_FA)
 async def disable_two_factor(
-    body: DisableBody, session: SessionDep, user: CurrentUserDep, ip: ClientIpDep
+    body: DisableBody, request: Request, session: SessionDep, user: CurrentUserDep, ip: ClientIpDep
 ) -> OkResponse:
     row = await _load(session, user.id)
     if accounts.is_admin_role(row.role, row.platform_role):
@@ -435,11 +466,13 @@ async def disable_two_factor(
         )
     if row.totp_enabled_at is None:
         return OkResponse()
+    await _two_factor_gate(request, user.id)
     if not verify_password(body.password, row.password_hash) or not (
         await accounts.verify_second_factor(
             session, row, totp_code=body.code, recovery_code=body.recovery_code
         )
     ):
+        await _two_factor_failed(request, user.id)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Verification failed")
     row.totp_enabled_at = None
     row.totp_secret_encrypted = None

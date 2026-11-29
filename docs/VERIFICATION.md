@@ -146,6 +146,19 @@ Tested here: metrics text rendering and escaping, the `/metrics` flag, token and
 - [ ] EMQX migration steps in docs/HARDWARE.md: run them once on a staging broker.
 - [ ] Third-party protocols: Shelly Gen1 and MQTT, Tasmota `cmnd/stat/tele`, Home Assistant MQTT discovery are not built. The existing HTTP adapters have not run against real devices.
 
+## Phase 5 review follow-up (2026-10-05)
+
+Fixed in code: fake billing refused in production, HTTP/HLS redirect and playlist vetting in the connection test, session cookies kept on upstream 5xx, 2FA code failure throttle, reset email sent after the response, cost row pruning (`COST_RETENTION_DAYS`), concurrent webhook delivery with a per-endpoint cap, ignored billing events retried on redelivery, public API failed-key throttle per IP, flag gating on admin compliance, consent acknowledgement and per-kind camera alerts, and a second factor for tenant deletion.
+
+Not fixed, and why:
+
+- [ ] Export archive is still built in the API process. Streaming to object storage on a worker needs a worker deployment and a real object store to test.
+- [ ] Postgres partition creation over a populated default partition, and enum CHECK constraints: need a Postgres run (CI job exists, never executed here).
+- [ ] Connection test DNS rebinding and ffmpeg's own name lookup: the pre-flight vets every redirect hop and playlist entry (two playlist levels), but ffmpeg resolves names again. Closing it needs an egress-restricted worker. RTSP server-side redirects are unchecked against the pinned ffmpeg version. The new vetting has run only against a mock transport.
+- [ ] Network policy still admits `monitoring` to the whole API port and has no egress policy; images run as root.
+- [ ] `/compliance/status` stays ungated: it is how the UI learns the `feature.consent_notices` value and returns static facts only.
+- [ ] Public API key lookup still costs one query per attempt before the per-IP failure throttle trips (30 per minute, 100 per hour).
+
 ## Unclosed items and why
 
 | Item | Why it is still open |

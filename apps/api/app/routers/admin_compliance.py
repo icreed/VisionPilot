@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import Field
 from visionpilot_core.schema import CamelModel
 
-from ..deps import ClientIpDep, PlatformAdminDep, SessionDep, require_platform_admin
+from ..deps import ClientIpDep, PlatformAdminDep, SessionDep, require_flag, require_platform_admin
 from ..models import DeletionRequest, LegalHold, Organization
 from ..pagination import Page, paginate
 from ..services import audit
@@ -18,7 +18,10 @@ from ..services import audit
 router = APIRouter(
     prefix="/admin/compliance",
     tags=["admin-compliance"],
-    dependencies=[Depends(require_platform_admin)],
+    dependencies=[
+        Depends(require_platform_admin),
+        Depends(require_flag("feature.tenant_deletion")),
+    ],
 )
 
 LimitQ = Annotated[int | None, Query(ge=1, le=200)]

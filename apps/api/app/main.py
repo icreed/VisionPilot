@@ -391,6 +391,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_instances=1,
         )
         scheduler.add_job(
+            sweeps.prune_costs,
+            CronTrigger(hour=4, minute=30),
+            id="cost-prune",
+            max_instances=1,
+        )
+        scheduler.add_job(
             sweeps.run_exports,
             IntervalTrigger(seconds=30),
             id="tenant-exports",

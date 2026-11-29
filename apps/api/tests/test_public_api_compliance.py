@@ -730,6 +730,7 @@ class TestLegalHold:
         seeded,
         auth,
         session_factory,  # noqa: ANN001
+        flags_on,  # noqa: ANN001
     ) -> None:
         await make_event(session_factory, seeded, age_days=40, media_key="o/held.jpg")
         async with session_factory() as session:

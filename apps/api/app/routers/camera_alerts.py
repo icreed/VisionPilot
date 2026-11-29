@@ -1,6 +1,7 @@
 """Camera offline and tamper alerts, newest first.
 
-Behind ``feature.camera_offline_alerts`` or ``feature.tamper_alerts`` (404 while both are off).
+Behind ``feature.camera_offline_alerts`` (OFFLINE, RECOVERED) and ``feature.tamper_alerts``
+(BLOCKED_LENS, MOVED, TAMPER_CLEARED). Each flag exposes only its own kinds; 404 while both are off.
 Members can read their organisation's alerts. Rows are created by the offline sweep and the
 camera health consumer, never by a request.
 """
@@ -52,15 +53,21 @@ async def list_alerts(
     cursor: Annotated[str | None, Query()] = None,
 ) -> Page[CameraAlertOut]:
     flags = request.app.state.flags
-    if not (
-        await flag_on(flags, session, user.org_id, user.id, OFFLINE_FLAG)
-        or await flag_on(flags, session, user.org_id, user.id, TAMPER_FLAG)
-    ):
+    kinds: list[CameraAlertKind] = []
+    if await flag_on(flags, session, user.org_id, user.id, OFFLINE_FLAG):
+        kinds += [CameraAlertKind.OFFLINE, CameraAlertKind.RECOVERED]
+    if await flag_on(flags, session, user.org_id, user.id, TAMPER_FLAG):
+        kinds += [
+            CameraAlertKind.BLOCKED_LENS,
+            CameraAlertKind.MOVED,
+            CameraAlertKind.TAMPER_CLEARED,
+        ]
+    if not kinds or (kind is not None and kind not in kinds):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     query = (
         sa.select(CameraAlert, CameraSource.name)
         .join(CameraSource, CameraSource.id == CameraAlert.source_id)
-        .where(CameraAlert.org_id == user.org_id)
+        .where(CameraAlert.org_id == user.org_id, CameraAlert.kind.in_(kinds))
     )
     if source_id:
         query = query.where(CameraAlert.source_id == source_id)

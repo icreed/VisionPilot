@@ -18,7 +18,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from visionpilot_core.enums import EventStatus
 from visionpilot_core.schema import CamelModel
 
-from ..deps import SessionDep
+from ..deps import ClientIpDep, SessionDep
 from ..models import CameraSource, Event, Organization
 from ..pagination import Page, paginate
 from ..services import publicapi
@@ -40,6 +40,10 @@ TAGS = [
 ]
 
 
+#: Failed key lookups per client IP: 30 a minute, 100 an hour.
+AUTH_FAIL_TIERS = [(30, 60.0), (100, 3600.0)]
+
+
 def _unauthorised() -> HTTPException:
     return HTTPException(
         status.HTTP_401_UNAUTHORIZED,
@@ -51,13 +55,24 @@ def _unauthorised() -> HTTPException:
 async def authenticate(
     request: Request,
     session: SessionDep,
+    ip: ClientIpDep,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)] = None,
 ) -> publicapi.KeyIdentity:
     """Key check, flag check, then rate limits. 401 never says which part failed."""
     if credentials is None or not credentials.credentials:
         raise _unauthorised()
+    limiter = request.app.state.rate_limiter
+    fail_key = f"pub-auth-fail:{ip}"
+    wait = await limiter.blocked_for(fail_key, AUTH_FAIL_TIERS, fail_closed=False)
+    if wait:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many failed attempts",
+            headers={"Retry-After": str(wait)},
+        )
     identity = await publicapi.authenticate(session, credentials.credentials)
     if identity is None:
+        await limiter.record(fail_key, AUTH_FAIL_TIERS[-1][1])
         raise _unauthorised()
 
     plan = (
@@ -73,7 +88,6 @@ async def authenticate(
     if await flags.is_enabled(session, LIMIT_FLAG, ctx):
         plan_rpm = await plan_setting(session, identity.org_id, PUBLIC_API_RPM)
         key_rpm = min(identity.rate_limit_per_minute or plan_rpm, plan_rpm)
-        limiter = request.app.state.rate_limiter
         for bucket, limit in (
             (f"pub-key:{identity.key_id}", key_rpm),
             (f"pub-org:{identity.org_id}", plan_rpm),

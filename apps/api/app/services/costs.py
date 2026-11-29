@@ -7,7 +7,7 @@ platform admin; a binding without it reports zero.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +42,31 @@ async def record_usage(
     if usage:
         await session.flush()
     return len(usage)
+
+
+async def prune_costs(*, now: datetime | None = None) -> int:
+    """Delete cost rows past ``COST_RETENTION_DAYS`` in bounded batches. Returns rows removed."""
+    from ..config import get_settings
+    from ..db import session_scope
+
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=get_settings().COST_RETENTION_DAYS)
+    removed = 0
+    for _ in range(100):
+        async with session_scope() as session:
+            ids = list(
+                (
+                    await session.execute(
+                        sa.select(ModelCost.id).where(ModelCost.created_at < cutoff).limit(5000)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if not ids:
+                break
+            await session.execute(sa.delete(ModelCost).where(ModelCost.id.in_(ids)))
+            removed += len(ids)
+    return removed
 
 
 def period_bounds(period: str) -> tuple[datetime, datetime]:

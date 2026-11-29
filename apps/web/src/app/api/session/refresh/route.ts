@@ -30,12 +30,20 @@ export async function POST(request: NextRequest) {
     cache: 'no-store',
   });
   if (!upstream.ok) {
-    const response = NextResponse.json(
-      { message: 'Your session expired. Please sign in again.' },
-      { status: upstream.status === 429 ? 429 : 401 },
+    // Only a definite rejection of the token ends the session. An outage or rate limit keeps the
+    // cookie so the browser can retry once the API is back.
+    if (upstream.status === 401 || upstream.status === 403) {
+      const response = NextResponse.json(
+        { message: 'Your session expired. Please sign in again.' },
+        { status: 401 },
+      );
+      clearSessionCookies(response);
+      return response;
+    }
+    return NextResponse.json(
+      { message: 'The service is temporarily unavailable. Please try again.' },
+      { status: upstream.status === 429 ? 429 : 503 },
     );
-    if (upstream.status !== 429) clearSessionCookies(response);
-    return response;
   }
   return sessionResponse(await upstream.json());
 }

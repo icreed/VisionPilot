@@ -342,6 +342,11 @@ async def test_connection(
                 detail="This kind of source cannot be tested from the server",
             )
         kind = source.kind
+        needed = cams.KIND_FLAGS.get(kind)
+        if needed and not await cams.flag_on(
+            request.app.state.flags, session, user.org_id, user.id, needed
+        ):
+            raise _not_found()
         url = decrypt_secret(source.encrypted_url, settings.CREDENTIAL_ENCRYPTION_KEY)
     else:
         assert body.stream_url is not None  # enforced by the model validator

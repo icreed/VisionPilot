@@ -16,6 +16,7 @@ Every request goes through ``safefetch`` (SSRF guard, pinned IP, no redirects, s
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -49,6 +50,9 @@ EVENT_TYPES = ("event.created", "webhook.test")
 BACKOFF_SECONDS = (30, 120, 600, 3600, 21600)
 CLAIM_SECONDS = 120
 BATCH = 100
+SEND_CONCURRENCY = 10
+#: One at a time per endpoint: failure counters on the endpoint row are read-modify-write.
+PER_ENDPOINT_CONCURRENCY = 1
 
 Sender = Callable[..., Awaitable[HttpResponse]]
 
@@ -187,14 +191,19 @@ async def enqueue_one(
 
 
 async def deliver_due(sender: Sender, *, now: datetime | None = None) -> int:
-    """Send every due delivery once. Returns how many were attempted."""
+    """Send every due delivery once, concurrently. Returns how many were attempted.
+
+    At most ``SEND_CONCURRENCY`` sends run at once and at most ``PER_ENDPOINT_CONCURRENCY`` to
+    one endpoint, so a slow receiver delays only its own deliveries.
+    """
     settings = get_settings()
     when = now or datetime.now(UTC)
     async with session_scope() as session:
-        due = list(
-            (
+        due = [
+            (row[0], row[1])
+            for row in (
                 await session.execute(
-                    sa.select(WebhookDelivery.id)
+                    sa.select(WebhookDelivery.id, WebhookDelivery.endpoint_id)
                     .where(
                         WebhookDelivery.status == "pending",
                         WebhookDelivery.next_attempt_at <= when,
@@ -202,28 +211,32 @@ async def deliver_due(sender: Sender, *, now: datetime | None = None) -> int:
                     .order_by(WebhookDelivery.next_attempt_at.asc())
                     .limit(BATCH)
                 )
-            )
-            .scalars()
-            .all()
-        )
-    attempted = 0
-    for delivery_id in due:
-        async with session_scope() as session:
-            claimed = await session.execute(
-                sa.update(WebhookDelivery)
-                .where(
-                    WebhookDelivery.id == delivery_id,
-                    WebhookDelivery.status == "pending",
-                    WebhookDelivery.next_attempt_at <= when,
+            ).all()
+        ]
+    overall = asyncio.Semaphore(SEND_CONCURRENCY)
+    per_endpoint: dict[str, asyncio.Semaphore] = {}
+
+    async def one(delivery_id: str, endpoint_id: str) -> bool:
+        gate = per_endpoint.setdefault(endpoint_id, asyncio.Semaphore(PER_ENDPOINT_CONCURRENCY))
+        async with gate, overall:
+            async with session_scope() as session:
+                claimed = await session.execute(
+                    sa.update(WebhookDelivery)
+                    .where(
+                        WebhookDelivery.id == delivery_id,
+                        WebhookDelivery.status == "pending",
+                        WebhookDelivery.next_attempt_at <= when,
+                    )
+                    .values(next_attempt_at=when + timedelta(seconds=CLAIM_SECONDS))
                 )
-                .values(next_attempt_at=when + timedelta(seconds=CLAIM_SECONDS))
-            )
-            if rowcount(claimed) != 1:
-                continue
-        async with session_scope() as session:
-            await _attempt(session, delivery_id, sender, settings, when)
-        attempted += 1
-    return attempted
+                if rowcount(claimed) != 1:
+                    return False
+            async with session_scope() as session:
+                await _attempt(session, delivery_id, sender, settings, when)
+            return True
+
+    results = await asyncio.gather(*(one(d, e) for d, e in due))
+    return sum(1 for r in results if r)
 
 
 async def _attempt(

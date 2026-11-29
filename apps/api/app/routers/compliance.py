@@ -29,7 +29,7 @@ from ..deps import (
 from ..models import CameraSource, DataExport, DeletionRequest, Organization, User
 from ..pagination import Page, paginate
 from ..security import verify_password
-from ..services import audit, compliance
+from ..services import accounts, audit, compliance
 from ..services.flags import EvalContext
 
 log = logging.getLogger(__name__)
@@ -102,7 +102,11 @@ def select_plan(org_id: str) -> sa.Select:
     return sa.select(Organization.plan).where(Organization.id == org_id)
 
 
-@status_router.post("/consent-acknowledgement", status_code=status.HTTP_204_NO_CONTENT)
+@status_router.post(
+    "/consent-acknowledgement",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_flag("feature.consent_notices"))],
+)
 async def acknowledge_consent(session: SessionDep, user: AdminDep, ip: ClientIpDep) -> None:
     """Audit record that an admin accepted the recording and signage responsibilities."""
     await audit.record(
@@ -391,6 +395,9 @@ class DeletionIn(CamelModel):
     #: The organisation slug, typed by the owner.
     confirm: Annotated[str, Field(min_length=1, max_length=80)]
     password: Annotated[str, Field(min_length=1, max_length=200)]
+    #: Authenticator or recovery code. Required when the owner has two-factor enrolled.
+    code: Annotated[str | None, Field(max_length=16)] = None
+    recovery_code: Annotated[str | None, Field(max_length=40)] = None
 
 
 async def _deletion_out(session: SessionDep, org_id: str) -> DeletionOut:
@@ -414,7 +421,8 @@ async def get_deletion(session: SessionDep, user: CurrentUserDep) -> DeletionOut
 async def schedule_deletion(
     body: DeletionIn, request: Request, session: SessionDep, user: CurrentUserDep, ip: ClientIpDep
 ) -> DeletionOut:
-    """Schedule deletion after the grace period. Needs the owner's password and the org slug."""
+    """Schedule deletion after the grace period. Needs the owner's password, the org slug and,
+    with two-factor enrolled, an authenticator or recovery code."""
     decision = await request.app.state.rate_limiter.check(f"tenant-deletion:{user.id}", 5, 3600.0)
     if not decision.allowed:
         raise HTTPException(
@@ -426,6 +434,10 @@ async def schedule_deletion(
     account = (await session.execute(sa.select(User).where(User.id == user.id))).scalar_one()
     password_ok = verify_password(body.password, account.password_hash)
     if not password_ok or body.confirm != org.slug:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Confirmation did not match")
+    if account.totp_enabled_at is not None and not await accounts.verify_second_factor(
+        session, account, totp_code=body.code, recovery_code=body.recovery_code
+    ):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Confirmation did not match")
     if await compliance.pending_deletion(session, org.id) is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Deletion is already scheduled")

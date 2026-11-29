@@ -24,7 +24,7 @@ from ..models import (
     Organization,
     TriggerAction,
 )
-from . import compliance, metering, oncall, webhooks
+from . import compliance, costs, metering, oncall, webhooks
 from .storage import Storage
 
 log = logging.getLogger(__name__)
@@ -456,6 +456,17 @@ class Sweeps:
             log.error("webhook log prune failed: %s", exc)
         finally:
             self._release("webhook-prune")
+
+    async def prune_costs(self) -> None:
+        """Daily: drop model cost rows past the cost retention."""
+        if not self._claim("cost-prune"):
+            return
+        try:
+            await costs.prune_costs()
+        except Exception as exc:  # noqa: BLE001
+            log.error("cost prune failed: %s", exc)
+        finally:
+            self._release("cost-prune")
 
     async def run_exports(self) -> None:
         """Every 30s: build pending tenant export packages."""

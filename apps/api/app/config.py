@@ -11,7 +11,7 @@ import re
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MEDIAMTX_SECRET_MIN_LENGTH = 32
@@ -106,6 +106,8 @@ class Settings(BaseSettings):
     #: An endpoint is switched off after this many failed deliveries in a row.
     WEBHOOK_DISABLE_AFTER_FAILURES: Annotated[int, Field(ge=5)] = 50
     WEBHOOK_LOG_RETENTION_DAYS: Annotated[int, Field(ge=1)] = 30
+    #: Per-call model cost rows older than this are deleted daily (the margin report is monthly).
+    COST_RETENTION_DAYS: Annotated[int, Field(ge=31)] = 400
     #: How long an export package and the links to it stay valid.
     EXPORT_PACKAGE_TTL_HOURS: Annotated[int, Field(ge=1)] = 168
     EXPORT_URL_TTL_SECONDS: Annotated[int, Field(ge=60, le=86400)] = 900
@@ -322,6 +324,12 @@ class Settings(BaseSettings):
         if value.startswith("postgresql://"):
             return value.replace("postgresql://", "postgresql+asyncpg://", 1)
         return value
+
+    @model_validator(mode="after")
+    def _no_fake_billing_in_production(self) -> Settings:
+        if self.ENVIRONMENT == "production" and self.BILLING_PROVIDER == "fake":
+            raise ValueError("BILLING_PROVIDER=fake is not allowed when ENVIRONMENT=production")
+        return self
 
     @property
     def is_production(self) -> bool:

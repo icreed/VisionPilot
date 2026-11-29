@@ -313,6 +313,7 @@ function DeletionCard() {
   const [status, setStatus] = useState<DeletionStatus | null>(null);
   const [slug, setSlug] = useState('');
   const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -370,6 +371,14 @@ function DeletionCard() {
                   autoComplete="current-password"
                 />
               </Field>
+              <Field label="Authenticator code (if two-factor is on)">
+                <Input
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                />
+              </Field>
               <Button
                 variant="danger"
                 disabled={!slug || !password}
@@ -380,9 +389,11 @@ function DeletionCard() {
                       await api.post<DeletionStatus>('/compliance/deletion', {
                         confirm: slug,
                         password,
+                        ...(code ? { code } : {}),
                       }),
                     );
                     setPassword('');
+                    setCode('');
                   } catch (exception) {
                     setError(message(exception, 'Could not schedule deletion.'));
                   }

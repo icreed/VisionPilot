@@ -17,11 +17,13 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Protocol
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
+import httpx
 from visionpilot_core.enums import SourceKind
 
 from .netguard import UnsafeUrl, resolve_public_url
@@ -87,6 +89,87 @@ def _whitelist(kind: SourceKind, url: str) -> str:
     return "rtsp,rtsps,tcp,tls,rtp,udp,crypto"
 
 
+MAX_REDIRECTS = 3
+MAX_PLAYLIST_BYTES = 256_000
+MAX_PLAYLIST_FETCHES = 5
+_URI_ATTR = re.compile(r'URI="([^"]+)"')
+
+
+async def _vetted_get(
+    client: httpx.AsyncClient, url: str, auth: tuple[str, str] | None, *, read_body: bool
+) -> tuple[str, bytes]:
+    """GET ``url`` following redirects by hand, vetting every hop with the SSRF guard.
+
+    Returns the final URL and, when ``read_body``, up to MAX_PLAYLIST_BYTES of body. Streams are
+    never read to the end, so an endless MJPEG feed is harmless.
+    """
+    current = url
+    for _ in range(MAX_REDIRECTS + 1):
+        await resolve_public_url(current, schemes=_HTTP)
+        # Credentials go only to the host the operator typed, never to a redirect target.
+        same_host = urlsplit(current).netloc == urlsplit(url).netloc
+        async with client.stream(
+            "GET", current, auth=auth if same_host else None, follow_redirects=False
+        ) as resp:
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("location")
+                if not location:
+                    raise GrabError("The camera did not answer correctly.")
+                current = urljoin(current, location)
+                continue
+            if resp.status_code >= 400:
+                raise GrabError("The camera refused the request.")
+            body = b""
+            if read_body:
+                async for chunk in resp.aiter_bytes():
+                    body += chunk
+                    if len(body) >= MAX_PLAYLIST_BYTES:
+                        break
+            return current, body
+    raise GrabError("The camera redirected too many times.")
+
+
+async def vet_http_source(kind: SourceKind, url: str, *, timeout_s: float) -> str:
+    """Pre-flight an HTTP camera so ffmpeg is not left to follow redirects or playlist entries.
+
+    ffmpeg re-resolves names and follows redirects and HLS segment, key and variant URLs on any
+    host. Here every redirect hop and every playlist entry (two playlist levels deep) must pass
+    the SSRF guard. Returns the final URL to hand to ffmpeg. DNS rebinding between this check and
+    ffmpeg's own lookup remains possible (SECURITY.md).
+    """
+    clean, user, password = split_credentials(url)
+    auth = (user, password or "") if user else None
+    try:
+        async with httpx.AsyncClient(timeout=timeout_s) as client:
+            final, body = await _vetted_get(client, clean, auth, read_body=kind == SourceKind.HLS)
+            if kind == SourceKind.HLS:
+                pending = [(final, body, 0)]
+                fetches = 0
+                while pending:
+                    base, text_bytes, depth = pending.pop()
+                    text = text_bytes.decode("utf-8", "replace")
+                    if not text.lstrip().startswith("#EXTM3U"):
+                        continue
+                    for raw in text.splitlines():
+                        line = raw.strip()
+                        if not line:
+                            continue
+                        refs = _URI_ATTR.findall(line) if line.startswith("#") else [line]
+                        for ref in refs:
+                            target = urljoin(base, ref)
+                            await resolve_public_url(target, schemes=_HTTP)
+                            is_playlist = urlsplit(target).path.lower().endswith(".m3u8")
+                            if is_playlist and depth < 1 and fetches < MAX_PLAYLIST_FETCHES:
+                                fetches += 1
+                                child, child_body = await _vetted_get(
+                                    client, target, auth, read_body=True
+                                )
+                                pending.append((child, child_body, depth + 1))
+    except httpx.HTTPError:
+        raise GrabError("The camera address could not be reached.") from None
+    return with_credentials(final, user, password)
+
+
 class FfmpegGrabber:
     def __init__(self, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe") -> None:
         self.ffmpeg = ffmpeg
@@ -111,6 +194,8 @@ class FfmpegGrabber:
         return proc.returncode or 0, out, err.decode("utf-8", "replace")
 
     async def grab(self, url: str, kind: SourceKind, *, timeout_s: float) -> GrabResult:
+        if kind in (SourceKind.HTTP_MJPEG, SourceKind.HLS):
+            url = await vet_http_source(kind, url, timeout_s=timeout_s)
         timeout_us = str(int(timeout_s * 1_000_000))
         common = ["-protocol_whitelist", _whitelist(kind, url)]
         if kind in (SourceKind.HTTP_MJPEG, SourceKind.HLS):
@@ -237,6 +322,8 @@ async def run_test(
             result = await grabber.grab(connect_url, kind, timeout_s=timeout_s)
         except GrabError as exc:
             return ConnectionReport(ok=False, error=str(exc))
+        except UnsafeUrl:
+            raise
         except Exception as exc:  # noqa: BLE001
             log.warning("connection test failed: %s", type(exc).__name__)
             return ConnectionReport(ok=False, error="Could not read a frame from the camera.")
