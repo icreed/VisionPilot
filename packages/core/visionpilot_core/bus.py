@@ -13,6 +13,8 @@ from typing import Any, TypeVar
 import redis.asyncio as redis
 from pydantic import BaseModel
 
+from .telemetry import TRACE_FIELD, inject_trace_context
+
 log = logging.getLogger(__name__)
 
 TModel = TypeVar("TModel", bound=BaseModel)
@@ -52,7 +54,13 @@ class Bus:
             if isinstance(payload, BaseModel)
             else payload
         )
-        return await self.client.xadd(stream, {"data": json.dumps(body)})
+        fields: dict[Any, Any] = {"data": json.dumps(body)}
+        # Trace context rides in its own field so ``data`` stays exactly the contract payload.
+        # Absent when tracing is off; consumers tolerate its absence.
+        header = inject_trace_context()
+        if header:
+            fields[TRACE_FIELD] = header
+        return await self.client.xadd(stream, fields)
 
     # ------------------------------------------------------------------ consume
 

@@ -331,8 +331,95 @@ def unwrap_device_key(
         return None
 
 
-S = TypeVar("S", ConnectorHeartbeat, CommandPoll, StateBatch, DeviceKeysRequest)
-R = TypeVar("R", HeartbeatReply, CommandPollReply, StateReceipt, DeviceKeysReply)
+# ---------------------------------------------------------------- ONVIF discovery relay
+#
+# The cloud cannot see the site's multicast domain, so a cloud-requested WS-Discovery scan runs
+# on the connector. The connector asks (signed poll), the cloud answers with the scan requests
+# it is owed (signed reply, so a network attacker cannot make the site scan), and the connector
+# uploads what it found (signed request). Replies are parsed on the site with the shared parser
+# and sanitised again by the cloud, which never trusts the list.
+
+MAX_DISCOVERY_REQUESTS = 4
+MAX_DISCOVERY_LISTEN_SECONDS = 10
+MAX_DISCOVERY_RESULTS = 256
+
+
+class DiscoveryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(max_length=64)
+    listen_seconds: int = Field(default=3, ge=1, le=MAX_DISCOVERY_LISTEN_SECONDS)
+
+
+class DiscoveryPoll(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connector_id: str
+    ts: int
+    signature: str = ""
+
+
+class DiscoveryPollReply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connector_id: str
+    request_ts: int
+    ts: int
+    requests: list[DiscoveryRequest] = Field(
+        default_factory=list, max_length=MAX_DISCOVERY_REQUESTS
+    )
+    signature: str = ""
+
+
+class DiscoveredItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    address: str = Field(max_length=64)
+    xaddrs: list[str] = Field(default_factory=list, max_length=8)
+    urn: str | None = Field(default=None, max_length=200)
+    name: str | None = Field(default=None, max_length=200)
+    hardware: str | None = Field(default=None, max_length=200)
+    location: str | None = Field(default=None, max_length=200)
+
+
+class DiscoveryResults(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connector_id: str
+    ts: int
+    request_id: str = Field(max_length=64)
+    items: list[DiscoveredItem] = Field(default_factory=list, max_length=MAX_DISCOVERY_RESULTS)
+    signature: str = ""
+
+
+class DiscoveryReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connector_id: str
+    request_ts: int
+    ts: int
+    accepted: int = Field(ge=0)
+    signature: str = ""
+
+
+S = TypeVar(
+    "S",
+    ConnectorHeartbeat,
+    CommandPoll,
+    StateBatch,
+    DeviceKeysRequest,
+    DiscoveryPoll,
+    DiscoveryResults,
+)
+R = TypeVar(
+    "R",
+    HeartbeatReply,
+    CommandPollReply,
+    StateReceipt,
+    DeviceKeysReply,
+    DiscoveryPollReply,
+    DiscoveryReceipt,
+)
 
 
 M = TypeVar(
@@ -345,6 +432,10 @@ M = TypeVar(
     CommandPollReply,
     StateReceipt,
     DeviceKeysReply,
+    DiscoveryPoll,
+    DiscoveryResults,
+    DiscoveryPollReply,
+    DiscoveryReceipt,
 )
 
 
@@ -459,23 +550,30 @@ def verify_frame_header(
 # never be accepted as a clip signature or the other way round.
 
 CLIP_HEADER_DURATION = "x-clip-duration-ms"
+#: Optional. When present the event id is part of the signed material, so a captured upload
+#: cannot be re-linked to a different event.
+CLIP_HEADER_EVENT = "x-event-id"
 
 
 def clip_signature_for_digest(
-    key: bytes, *, connector_id: str, source_id: str, ts: int, sha256: str
+    key: bytes,
+    *,
+    connector_id: str,
+    source_id: str,
+    ts: int,
+    sha256: str,
+    event_id: str | None = None,
 ) -> str:
-    return sign_bytes(
-        key,
-        canonical_json(
-            {
-                "kind": "clip",
-                "connector_id": connector_id,
-                "source_id": source_id,
-                "ts": ts,
-                "sha256": sha256,
-            }
-        ),
-    )
+    material: dict[str, object] = {
+        "kind": "clip",
+        "connector_id": connector_id,
+        "source_id": source_id,
+        "ts": ts,
+        "sha256": sha256,
+    }
+    if event_id:
+        material["event_id"] = event_id
+    return sign_bytes(key, canonical_json(material))
 
 
 def verify_clip_header(
@@ -486,10 +584,16 @@ def verify_clip_header(
     ts: int,
     signature: str,
     sha256: str,
+    event_id: str | None = None,
     now: datetime | None = None,
 ) -> Rejection | None:
     expected = clip_signature_for_digest(
-        key, connector_id=connector_id, source_id=source_id, ts=ts, sha256=sha256
+        key,
+        connector_id=connector_id,
+        source_id=source_id,
+        ts=ts,
+        sha256=sha256,
+        event_id=event_id,
     )
     if not hmac.compare_digest(expected, signature):
         return Rejection.BAD_SIGNATURE
@@ -527,6 +631,7 @@ def verify_frame(
 
 __all__ = [
     "CLIP_HEADER_DURATION",
+    "CLIP_HEADER_EVENT",
     "CommandKeyEntry",
     "DeviceKeyEntry",
     "DeviceKeysReply",
@@ -538,6 +643,15 @@ __all__ = [
     "verify_clip_header",
     "wrap_device_key",
     "CommandPoll",
+    "DiscoveredItem",
+    "DiscoveryPoll",
+    "DiscoveryPollReply",
+    "DiscoveryReceipt",
+    "DiscoveryRequest",
+    "DiscoveryResults",
+    "MAX_DISCOVERY_LISTEN_SECONDS",
+    "MAX_DISCOVERY_REQUESTS",
+    "MAX_DISCOVERY_RESULTS",
     "CommandPollReply",
     "FRAME_HEADER_CONNECTOR",
     "FRAME_HEADER_MOTION",

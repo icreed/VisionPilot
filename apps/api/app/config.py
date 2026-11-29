@@ -102,6 +102,9 @@ class Settings(BaseSettings):
     # ---------------- public API, webhooks, export and deletion ----------------
     #: Webhook delivery gives up after this many attempts (backoff schedule in services/webhooks).
     WEBHOOK_MAX_ATTEMPTS: Annotated[int, Field(ge=1, le=12)] = 6
+    #: Deliveries one endpoint takes per sweep unless its plan overrides it. Bounded again by
+    #: ``WEBHOOK_ROWS_HARD_MAX`` in services/planlimits.
+    WEBHOOK_ROWS_PER_ENDPOINT: Annotated[int, Field(ge=1, le=50)] = 5
     WEBHOOK_TIMEOUT_SECONDS: Annotated[float, Field(ge=1, le=30)] = 8.0
     #: An endpoint is switched off after this many failed deliveries in a row.
     WEBHOOK_DISABLE_AFTER_FAILURES: Annotated[int, Field(ge=5)] = 50
@@ -223,6 +226,18 @@ class Settings(BaseSettings):
         "fcm.googleapis.com,updates.push.services.mozilla.com,web.push.apple.com,notify.windows.com"
     )
 
+    # ---------------- egress policy ----------------
+    #: Set when the deployment denies the API container direct outbound traffic (Kubernetes
+    #: NetworkPolicy or compose internal network, see deploy/). Camera connection tests then
+    #: go through ``EGRESS_PROXY_URL`` and nothing else, and startup refuses to run if the
+    #: network still allows a direct connection to ``EGRESS_CANARY``.
+    EGRESS_POLICY_ENFORCED: bool = False
+    #: Shared egress proxy (``python -m visionpilot_core.egress_proxy``), e.g.
+    #: ``http://visionpilot-egress-proxy:3128``. Required when the policy is enforced.
+    EGRESS_PROXY_URL: str = ""
+    #: ``host:port`` that must be unreachable directly when the policy is enforced.
+    EGRESS_CANARY: str = "1.1.1.1:443"
+
     # ---------------- hardening ----------------
     #: Largest accepted request body. Larger requests get 413.
     MAX_REQUEST_BYTES: int = 1_000_000
@@ -342,6 +357,17 @@ class Settings(BaseSettings):
     def _no_fake_billing_in_production(self) -> Settings:
         if self.ENVIRONMENT == "production" and self.BILLING_PROVIDER == "fake":
             raise ValueError("BILLING_PROVIDER=fake is not allowed when ENVIRONMENT=production")
+        return self
+
+    @model_validator(mode="after")
+    def _egress_policy_needs_proxy(self) -> Settings:
+        if self.EGRESS_POLICY_ENFORCED:
+            from .services.egress_policy import EgressPolicyError, validate_proxy_url
+
+            try:
+                validate_proxy_url(self.EGRESS_PROXY_URL)
+            except EgressPolicyError as exc:
+                raise ValueError(str(exc)) from exc
         return self
 
     @property

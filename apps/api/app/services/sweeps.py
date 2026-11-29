@@ -7,16 +7,20 @@ deploy, and a scale-down, and any replica can pick it up.
 
 from __future__ import annotations
 
+import functools
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.orm import selectinload
 from visionpilot_core.enums import DeliveryStatus, HeldStatus
+from visionpilot_core.telemetry import span
 
 from ..db import rowcount, session_scope
 from ..models import (
     ActionDelivery,
+    ConnectorClip,
     Event,
     EventMedia,
     HeldNotification,
@@ -24,10 +28,24 @@ from ..models import (
     Organization,
     TriggerAction,
 )
-from . import compliance, costs, metering, oncall, webhooks
+from . import compliance, connectors, costs, metering, oncall, webhooks
 from .storage import Storage
 
 log = logging.getLogger(__name__)
+
+
+def traced(
+    fn: Callable[[], Awaitable[None]], name: str | None = None
+) -> Callable[[], Awaitable[None]]:
+    """Run a sweep inside a ``sweep.<name>`` span. A no-op wrapper while tracing is off."""
+    label = f"sweep.{name or fn.__name__}"
+
+    @functools.wraps(fn)
+    async def run() -> None:
+        with span(label):
+            await fn()
+
+    return run
 
 
 class Sweeps:
@@ -344,6 +362,34 @@ class Sweeps:
                     .all()
                 )
 
+            async with session_scope() as session:
+                expired_clips = (
+                    (
+                        await session.execute(
+                            sa.select(ConnectorClip.id, ConnectorClip.storage_key)
+                            .where(
+                                ConnectorClip.expires_at <= datetime.now(UTC),
+                                ConnectorClip.org_id.not_in(compliance.held_orgs_subquery()),
+                            )
+                            .limit(1000)
+                        )
+                    )
+                    .tuples()
+                    .all()
+                )
+            if expired_clips:
+                clip_keys = [key for _, key in expired_clips]
+                confirmed = await self.storage.delete_objects(clip_keys) if self.storage else 0
+                # Rows go only when the store confirmed every object, else the next sweep retries.
+                if confirmed >= len(clip_keys):
+                    async with session_scope() as session:
+                        await session.execute(
+                            sa.delete(ConnectorClip).where(
+                                ConnectorClip.id.in_([cid for cid, _ in expired_clips])
+                            )
+                        )
+                log.info("retention sweep: removed %d connector clip(s)", confirmed)
+
             if not expired:
                 return
 
@@ -456,6 +502,18 @@ class Sweeps:
             log.error("webhook log prune failed: %s", exc)
         finally:
             self._release("webhook-prune")
+
+    async def prune_discoveries(self) -> None:
+        """Hourly: expire unanswered connector scans and drop finished ones after a day."""
+        if not self._claim("discovery-prune"):
+            return
+        try:
+            async with session_scope() as session:
+                await connectors.prune_discoveries(session)
+        except Exception as exc:  # noqa: BLE001
+            log.error("discovery prune failed: %s", exc)
+        finally:
+            self._release("discovery-prune")
 
     async def prune_costs(self) -> None:
         """Daily: drop model cost rows past the cost retention."""

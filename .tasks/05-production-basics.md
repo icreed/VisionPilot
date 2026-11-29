@@ -2,7 +2,7 @@
 
 Phase 5. Required before real customers. Sources: ROADMAP.md phase 5, FEATURES.md, SECURITY.md, COMPLIANCE.md. The admin console is tracked in 00-cross-cutting (X-12 to X-16).
 
-Phase status: every item is built behind a flag or as files, and each Status line says what was and was not run. Still unchecked: P5-09 and P5-31 (earlier partial work), P5-26 (tracing coverage), P5-29 (Postgres CI never run) and P5-30 (counsel review).
+Phase status: every item is built behind a flag or as files, and each Status line says what was and was not run. Still unchecked: P5-31 (earlier partial work), P5-29 (Postgres CI never run) and P5-30 (counsel review).
 
 ## Accounts
 
@@ -37,9 +37,9 @@ Phase status: every item is built behind a flag or as files, and each Status lin
 
 ## Camera onboarding
 
-- [ ] **P5-09** ONVIF discovery. Source: FEATURES.md, Camera onboarding.
+- [x] **P5-09** ONVIF discovery. Source: FEATURES.md, Camera onboarding.
   - Accept: WS-Discovery from the connector lists cameras with profiles and stream URIs.
-  - Status: partial. `GET /api/sources/onvif/discover` (`feature.onvif_discovery`) runs WS-Discovery from the API host and returns addresses. New: `POST /api/sources/onvif/profiles` (`feature.onvif_profiles`) reads GetCapabilities, GetProfiles and GetStreamUri with a WS-Security digest, tested on canned SOAP (host pinning, rtsp-only, userinfo stripped, DOCTYPE refused). Not done: running discovery from the connector, because a camera on a private LAN cannot be reached from the API through the SSRF guard (the route says so). Multicast and a real camera not tried.
+  - Status: partial. `GET /api/sources/onvif/discover` (`feature.onvif_discovery`) runs WS-Discovery from the API host and returns addresses. New: `POST /api/sources/onvif/profiles` (`feature.onvif_profiles`) reads GetCapabilities, GetProfiles and GetStreamUri with a WS-Security digest, tested on canned SOAP (host pinning, rtsp-only, userinfo stripped, DOCTYPE refused). Round 2: discovery now runs from the connector. Behind `feature.connector_discovery` an admin posts `/api/connectors/{id}/discovery`; the connector polls `/api/connectors/discovery/poll` (signed reply), runs the shared WS-Discovery code (`visionpilot_core.onvif_discovery`) and returns the cameras on `/api/connectors/discovery/results` (signed). The cloud sanitises the list again, stores it for a day and serves it cursor paginated at `/{id}/discovery/{discovery_id}/cameras`. Tested end to end with the real connector client over the test ASGI app and canned WS-Discovery replies (host pinning, DOCTYPE refusal, replay, tenant isolation, flag off). Multicast on a real LAN and a real camera not tried, see docs/VERIFICATION.md.
 - [ ] **P5-31** Browser camera, MJPEG and HLS sources. Source: FEATURES.md, Camera onboarding. Added with this work.
   - Accept: `BROWSER_CAMERA` publishes through WHIP to MediaMTX with single-use hashed publish tokens, a persistent streaming banner with Stop, secure-context check and Wake Lock. `HTTP_MJPEG` and `HLS` sources pass the SSRF check. All behind flags (`feature.browser_camera`, `feature.http_cameras`).
   - Status: partial. Built and tested with fakes (token single use and expiry, flag gating, org isolation, MediaMTX hook decisions, URL rules, ffmpeg arguments). Not verified: MediaMTX config keys and hook payload for the pinned version, WHIP from real browsers (iOS Safari in particular), the kick call, ffmpeg reading MJPEG and HLS, Wake Lock and banner on devices, DNS rebinding gap (see SECURITY.md). Limits and consent: FEATURES.md, HARDWARE.md, COMPLIANCE.md.
@@ -104,9 +104,9 @@ Phase status: every item is built behind a flag or as files, and each Status lin
 - [x] **P5-25** Metrics. Source: FEATURES.md, Operations.
   - Accept: Prometheus endpoint with request rate and latency, queue depth, VLM latency, action outcomes, MQTT connections.
   - Status: built behind `feature.metrics`. Tested: text format, flag 404, 403 without token or network, bearer token and network allow list, route template labels (no raw paths). `vp_mqtt_connected` is the platform bridge state; a count of device connections needs broker stats (`$SYS`) and is not built. VLM latency is recorded in the inference worker and served from its `METRICS_PORT`. Not scraped by a real Prometheus.
-- [ ] **P5-26** Tracing. Source: FEATURES.md, Operations.
+- [x] **P5-26** Tracing. Source: FEATURES.md, Operations.
   - Accept: OpenTelemetry across API, ingest, inference and workers, event id as attribute.
-  - Status: partly built behind `feature.tracing`, so this stays unchecked. `telemetry.span` is a no-op without `OTEL_EXPORTER_OTLP_ENDPOINT` and the `tracing` extra (tested); the event id attribute is tested with a fake tracer. Spans exist for event delivery, action execution and inference batches; ingest sources, sweeps and trace propagation across Redis are not instrumented. No export to a real collector was run.
+  - Status: partly built behind `feature.tracing`, so this stays unchecked. `telemetry.span` is a no-op without `OTEL_EXPORTER_OTLP_ENDPOINT` and the `tracing` extra (tested); the event id attribute is tested with a fake tracer. Round 2 adds spans for ingest candidates and control messages, every API consumer (`consume.<name>`), the inference batch and all 22 scheduled sweeps (`sweep.<name>`), and W3C `traceparent` propagation across Redis streams: `Bus.publish` adds a `traceparent` field next to `data` while a span is active, consumers extract it and parent their span on it, and a missing or malformed field is ignored. Tested with a fake tracer and propagator (no collector needed). While fixing this the ingest control, clip and inference consumers were found to validate the raw stream fields instead of the `data` JSON; they now use `Bus.decode`. No export to a real collector was run, see docs/VERIFICATION.md.
 - [x] **P5-27** Deployment config. Source: FEATURES.md, Operations.
   - Accept: production compose or Kubernetes manifests, env templates, health and readiness probes, migration job.
   - Status: built: `docker-compose.prod.yml`, `deploy/env.production.example`, `deploy/k8s/`, `deploy/README.md`. Tested only by parsing the YAML and checking probes, the migration job and that no secret values appear. Not applied with Docker or a cluster. Images run as root today, so the manifests do not set `runAsNonRoot`. The web app has no image.

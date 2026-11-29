@@ -129,6 +129,7 @@ All default off and are editable in the admin flags page like any other flag.
 | `feature.browser_camera` | Creating `BROWSER_CAMERA` sources, publish tokens, stop, and MediaMTX publish authorisation (switching it off stops new publishing) |
 | `feature.http_cameras` | Creating `HTTP_MJPEG` and `HLS` sources |
 | `feature.onvif_discovery` | `GET /api/sources/onvif/discover` |
+| `feature.connector_discovery` | `POST/GET /api/connectors/{id}/discovery` and the connector poll and results endpoints. Default off. |
 | `feature.onvif_profiles` | `POST /api/sources/onvif/profiles` |
 | `feature.connection_test` | `POST /api/sources/test-connection` |
 | `feature.onboarding_wizard` | The guided camera setup in the web app (UI only; the routes it calls have their own flags) |
@@ -180,4 +181,4 @@ All default off except `feature.consent_notices`. Editable in the admin flags pa
 | `feature.metrics` | `GET /metrics` (default off; also needs `METRICS_TOKEN` or `METRICS_ALLOWED_NETWORKS`) |
 | `feature.tracing` | OpenTelemetry init in the API at startup (default off; also needs `OTEL_EXPORTER_OTLP_ENDPOINT` and the `tracing` extra) |
 
-Plan limits editable at `/api/admin/plans` accept three extra keys besides the usage metrics: `public_api_rpm`, `media_retention_max_days` and `event_retention_max_days`.
+Plan limits editable at `/api/admin/plans` accept four extra keys besides the usage metrics: `public_api_rpm`, `media_retention_max_days`, `event_retention_max_days` and `webhook_rows_per_sweep` (webhook deliveries one endpoint may send per 15 second sweep; unset means `WEBHOOK_ROWS_PER_ENDPOINT`, default 5; values above 50 are cut to 50).

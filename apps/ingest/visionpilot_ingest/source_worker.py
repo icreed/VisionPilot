@@ -33,6 +33,7 @@ from visionpilot_core import (
     is_within_schedule,
 )
 from visionpilot_core.egress_proxy import EgressProxy
+from visionpilot_core.telemetry import span
 
 from .config import settings
 from .inputs import HTTP_KINDS, input_args
@@ -377,25 +378,26 @@ class SourceWorker:
         height, width = image.shape[:2]
         frame_key = StorageKeys.candidate_frame(self.source_id, captured_at_ms)
 
-        try:
-            await self.storage.put_bytes(frame_key, frame_bytes, "image/jpeg")
-        except Exception as exc:  # noqa: BLE001
-            log.error("source %s frame upload failed: %s", self.source_id, exc)
-            return
+        with span("ingest.candidate", source_id=self.source_id, triggers=len(trigger_ids)):
+            try:
+                await self.storage.put_bytes(frame_key, frame_bytes, "image/jpeg")
+            except Exception as exc:  # noqa: BLE001
+                log.error("source %s frame upload failed: %s", self.source_id, exc)
+                return
 
-        await self.bus.publish(
-            Streams.CANDIDATES,
-            CandidateFrame(
-                source_id=self.source_id,
-                org_id=bundle.org_id,
-                captured_at_ms=captured_at_ms,
-                frame_key=frame_key,
-                frame_width=width,
-                frame_height=height,
-                motion_score=round(min(1.0, score), 4),
-                trigger_ids=trigger_ids,
-            ),
-        )
+            await self.bus.publish(
+                Streams.CANDIDATES,
+                CandidateFrame(
+                    source_id=self.source_id,
+                    org_id=bundle.org_id,
+                    captured_at_ms=captured_at_ms,
+                    frame_key=frame_key,
+                    frame_width=width,
+                    frame_height=height,
+                    motion_score=round(min(1.0, score), 4),
+                    trigger_ids=trigger_ids,
+                ),
+            )
 
     # ---------------- health ----------------
 

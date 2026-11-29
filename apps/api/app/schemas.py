@@ -210,6 +210,21 @@ class DiscoveredCameraOut(CamelModel):
     location: str | None = None
 
 
+class DiscoveryRequestBody(CamelModel):
+    listen_seconds: Annotated[int, Field(ge=1, le=10)] = 3
+
+
+class DiscoveryOut(CamelModel):
+    id: str
+    connector_id: str
+    status: str
+    listen_seconds: int
+    result_count: int
+    created_at: datetime
+    completed_at: datetime | None = None
+    expires_at: datetime
+
+
 class SourceDetailOut(SourceOut):
     triggers: list[TriggerSummaryOut] = Field(default_factory=list)
 

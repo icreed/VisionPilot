@@ -8,3 +8,4 @@ resources:
   - workers.yaml
   - network-policy.yaml
 # migrate-job.yaml is applied separately, before a rollout (see its header).
+# egress-policy.yaml is optional and applied separately (see its header and docs/SECURITY.md).

@@ -58,6 +58,7 @@ How the product answers a request. The organisation owner or an admin acts for t
 
 What is deleted and what is not:
 
+- Connector clips (`connector_clips`) are tenant data like event media: the export lists them in `clips_manifest.json` with their event link and includes the files within the media size budget, retention deletes them with the camera or org media retention (legal hold respected), and tenant deletion removes the objects before the rows and counts them in the receipt. ONVIF discovery results (`connector_discoveries`, addresses only) are in the config export, pruned after a day and removed on deletion.
 - Deleted at the end of the grace period: every table row keyed by the organisation (users, cameras, triggers, events, media rows, devices, API keys, webhook endpoints and deliveries, usage, cost and plan state, masks, exports), the media objects and export packages, and every audit row of the organisation (they hold IP addresses and user agents).
 - Kept: the deletion request row and its receipt (counts only, no personal data), and one audit tombstone (`tenant.deleted`, opaque org id, receipt id, no actor, IP or address).
 - Not deleted by us: candidate frames under `_candidates/` that never became events (cleared by the one-day object lifecycle rule), backups and logs outside the database (age out on their own schedule, state this in the privacy notice), and invoices and tax records at the payment processor.

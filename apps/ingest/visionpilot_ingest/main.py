@@ -26,7 +26,12 @@ from visionpilot_core import (
     SourceControl,
     Streams,
 )
-from visionpilot_core.telemetry import init_tracing, serve_metrics_from_env
+from visionpilot_core.telemetry import (
+    extract_trace_context,
+    init_tracing,
+    serve_metrics_from_env,
+    span,
+)
 
 from .clip_worker import ClipWorker
 from .config import settings
@@ -141,8 +146,9 @@ class IngestSupervisor:
                 )
                 for message_id, fields in messages:
                     try:
-                        control = SourceControl.model_validate(fields)
-                        await self._apply_control(control)
+                        control = Bus.decode(SourceControl, fields)
+                        with span("ingest.control", parent=extract_trace_context(fields)):
+                            await self._apply_control(control)
                     except Exception as exc:  # noqa: BLE001
                         log.error("bad source-control message %s: %s", message_id, exc)
                     finally:

@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import sqlalchemy as sa
@@ -25,17 +25,20 @@ from visionpilot_core.media import jpeg_dimensions
 from visionpilot_core.schedule import is_within_schedule
 
 from ..deps import AdminDep, ClientIpDep, CurrentUserDep, SessionDep, require_flag, require_member
-from ..models import Connector, Organization, Trigger
-from ..pagination import Page, paginate
+from ..models import Connector, ConnectorClip, ConnectorDiscovery, Event, Organization, Trigger
+from ..pagination import Page, clamp_limit, paginate
 from ..schemas import (
     ConnectorClaimRequest,
     ConnectorCreate,
     ConnectorCreatedOut,
     ConnectorOut,
     DeviceKeyRotatedOut,
+    DiscoveredCameraOut,
+    DiscoveryOut,
+    DiscoveryRequestBody,
     OkResponse,
 )
-from ..services import audit
+from ..services import audit, compliance, onvif
 from ..services import connectors as svc
 from ..services import devices as device_svc
 from ..services.flags import EvalContext
@@ -43,6 +46,7 @@ from ..services.flags import EvalContext
 FLAG = "feature.connector"
 KEYS_FLAG = "feature.connector_device_keys"
 CLIPS_FLAG = "feature.connector_clips"
+DISCOVERY_FLAG = "feature.connector_discovery"
 
 router = APIRouter(
     prefix="/connectors",
@@ -62,6 +66,8 @@ STATE_LIMIT = (120, 60.0)
 FRAME_LIMIT = (300, 60.0)
 KEYS_LIMIT = (30, 60.0)
 CLIP_LIMIT = (30, 60.0)
+DISCOVERY_AGENT_LIMIT = (120, 60.0)
+DISCOVERY_REQUEST_LIMIT = (6, 60.0)
 #: Oldest queued device report the cloud will accept from a connector, in seconds.
 MAX_QUEUED_STATE_AGE = 24 * 3600
 
@@ -218,6 +224,176 @@ async def revoke_connector(
     return OkResponse(ok=True)
 
 
+# ---------------------------------------------------------------- ONVIF discovery via connector
+
+
+def _discovery_out(row: ConnectorDiscovery) -> DiscoveryOut:
+    return DiscoveryOut(
+        id=row.id,
+        connector_id=row.connector_id,
+        status=row.status,
+        listen_seconds=row.listen_seconds,
+        result_count=row.result_count,
+        created_at=row.created_at,
+        completed_at=row.completed_at,
+        expires_at=row.expires_at,
+    )
+
+
+async def _load_discovery(
+    session: SessionDep, org_id: str, connector_id: str, discovery_id: str
+) -> ConnectorDiscovery:
+    """Org and connector scoped in the query, so a foreign id looks like a missing one."""
+    row = (
+        await session.execute(
+            sa.select(ConnectorDiscovery).where(
+                ConnectorDiscovery.id == discovery_id,
+                ConnectorDiscovery.connector_id == connector_id,
+                ConnectorDiscovery.org_id == org_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Discovery not found")
+    return row
+
+
+@router.post(
+    "/{connector_id}/discovery",
+    response_model=DiscoveryOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_flag(DISCOVERY_FLAG))],
+)
+async def request_discovery(
+    connector_id: str,
+    request: Request,
+    session: SessionDep,
+    user: AdminDep,
+    ip: ClientIpDep,
+    body: DiscoveryRequestBody | None = None,
+) -> DiscoveryOut:
+    """Ask the connector to run a WS-Discovery scan on its site network.
+
+    The scan is delivered on the connector's next poll in a signed reply; poll the returned id
+    for the status and read the cameras once it is ``completed``.
+    """
+    await _limit(request, f"connector-discovery:{user.org_id}", DISCOVERY_REQUEST_LIMIT)
+    connector = await svc.load_connector(session, user.org_id, connector_id)
+    if connector is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector not found")
+    if connector.status is not ConnectorStatus.ACTIVE:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Connector is not active")
+    row = await svc.request_discovery(
+        session,
+        connector,
+        user.id,
+        listen_seconds=body.listen_seconds if body else 3,
+    )
+    if row is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "A discovery is already in progress")
+    await audit.record(
+        session,
+        action="connector.discovery_requested",
+        target_type="connector",
+        target_id=connector.id,
+        org_id=user.org_id,
+        actor_id=user.id,
+        metadata={"discovery_id": row.id, "listen_seconds": row.listen_seconds},
+        ip=ip,
+    )
+    await session.commit()
+    return _discovery_out(row)
+
+
+@router.get(
+    "/{connector_id}/discovery",
+    response_model=Page[DiscoveryOut],
+    dependencies=[Depends(require_flag(DISCOVERY_FLAG))],
+)
+async def list_discoveries(
+    connector_id: str,
+    session: SessionDep,
+    user: CurrentUserDep,
+    limit: Annotated[int | None, Query()] = None,
+    cursor: Annotated[str | None, Query()] = None,
+) -> Page[DiscoveryOut]:
+    if await svc.load_connector(session, user.org_id, connector_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector not found")
+    query = sa.select(ConnectorDiscovery).where(
+        ConnectorDiscovery.org_id == user.org_id, ConnectorDiscovery.connector_id == connector_id
+    )
+    rows, next_cursor = await paginate(
+        session,
+        query,
+        sort_col=ConnectorDiscovery.created_at,
+        id_col=ConnectorDiscovery.id,
+        limit=limit,
+        cursor=cursor,
+        key_of=lambda r: (r[0].created_at, r[0].id),
+        filters={"connector": connector_id},
+    )
+    return Page[DiscoveryOut](items=[_discovery_out(r[0]) for r in rows], next_cursor=next_cursor)
+
+
+@router.get(
+    "/{connector_id}/discovery/{discovery_id}",
+    response_model=DiscoveryOut,
+    dependencies=[Depends(require_flag(DISCOVERY_FLAG))],
+)
+async def get_discovery(
+    connector_id: str, discovery_id: str, session: SessionDep, user: CurrentUserDep
+) -> DiscoveryOut:
+    await svc.expire_discoveries(session, connector_id)
+    await session.commit()
+    return _discovery_out(await _load_discovery(session, user.org_id, connector_id, discovery_id))
+
+
+@router.get(
+    "/{connector_id}/discovery/{discovery_id}/cameras",
+    response_model=Page[DiscoveredCameraOut],
+    dependencies=[Depends(require_flag(DISCOVERY_FLAG))],
+)
+async def discovery_cameras(
+    connector_id: str,
+    discovery_id: str,
+    session: SessionDep,
+    user: CurrentUserDep,
+    limit: Annotated[int | None, Query()] = None,
+    cursor: Annotated[str | None, Query()] = None,
+) -> Page[DiscoveredCameraOut]:
+    """Cameras the scan found, keyset paged by address like the local discovery endpoint."""
+    row = await _load_discovery(session, user.org_id, connector_id, discovery_id)
+    cameras = [
+        onvif.DiscoveredCamera(
+            address=str(item["address"]),
+            xaddrs=tuple(item["xaddrs"]),
+            urn=item.get("urn"),
+            name=item.get("name"),
+            hardware=item.get("hardware"),
+            location=item.get("location"),
+        )
+        for item in row.results or []
+    ]
+    try:
+        chunk, next_cursor = onvif.page(cameras, after=cursor, limit=clamp_limit(limit))
+    except ValueError:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid cursor") from None
+    return Page[DiscoveredCameraOut](
+        items=[
+            DiscoveredCameraOut(
+                address=c.address,
+                xaddrs=list(c.xaddrs),
+                urn=c.urn,
+                name=c.name,
+                hardware=c.hardware,
+                location=c.location,
+            )
+            for c in chunk
+        ],
+        next_cursor=next_cursor,
+    )
+
+
 # ---------------------------------------------------------------- called by the connector
 
 
@@ -301,6 +477,48 @@ async def poll_commands(
     result = await svc.poll_commands(session, body)
     if not isinstance(result, proto.CommandPollReply):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid request")
+    await session.commit()
+    return result
+
+
+@agent_router.post("/discovery/poll", response_model=proto.DiscoveryPollReply)
+async def poll_discovery(
+    body: proto.DiscoveryPoll, request: Request, session: SessionDep, ip: ClientIpDep
+) -> proto.DiscoveryPollReply:
+    """Scans the cloud wants this connector to run. The reply is signed like a command poll."""
+    await _limit(request, f"connector-discovery-poll:{ip or 'unknown'}", DISCOVERY_AGENT_LIMIT)
+    await _gate(request, session, body.connector_id, DISCOVERY_FLAG)
+    result = await svc.poll_discovery(session, body)
+    if not isinstance(result, proto.DiscoveryPollReply):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid request")
+    await session.commit()
+    return result
+
+
+@agent_router.post("/discovery/results", response_model=proto.DiscoveryReceipt)
+async def upload_discovery_results(
+    body: proto.DiscoveryResults, request: Request, session: SessionDep, ip: ClientIpDep
+) -> proto.DiscoveryReceipt:
+    """Scan results from the site. Sanitised again here before anything is stored."""
+    await _limit(request, f"connector-discovery-up:{ip or 'unknown'}", DISCOVERY_AGENT_LIMIT)
+    await _gate(request, session, body.connector_id, DISCOVERY_FLAG)
+    result = await svc.accept_discovery_results(session, body)
+    if not isinstance(result, proto.DiscoveryReceipt):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid request")
+    if result.accepted:
+        org_id = (
+            await session.execute(
+                sa.select(Connector.org_id).where(Connector.id == body.connector_id)
+            )
+        ).scalar_one()
+        await audit.record(
+            session,
+            action="connector.discovery_completed",
+            target_type="connector",
+            target_id=body.connector_id,
+            org_id=org_id,
+            metadata={"discovery_id": body.request_id, "cameras": result.accepted},
+        )
     await session.commit()
     return result
 
@@ -488,6 +706,9 @@ async def upload_clip(
     digest = headers.get(proto.FRAME_HEADER_SHA256, "").lower()
     if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
+    event_id = headers.get(proto.CLIP_HEADER_EVENT) or None
+    if event_id is not None and len(event_id) > 64:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
     if (
         proto.verify_clip_header(
             key,
@@ -496,6 +717,7 @@ async def upload_clip(
             ts=ts,
             signature=signature,
             sha256=digest,
+            event_id=event_id,
         )
         is not None
     ):
@@ -520,15 +742,47 @@ async def upload_clip(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid request")
     if body[4:8] != b"ftyp":
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Not an MP4")
+    if event_id is not None:
+        # The signature proves the connector named this event; the event must also be one of
+        # this camera's own, so a connector can never attach footage across tenants or cameras.
+        linked = (
+            await session.execute(
+                sa.select(Event.id).where(
+                    Event.id == event_id,
+                    Event.org_id == source.org_id,
+                    Event.source_id == source.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if linked is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown event")
     clip_key = StorageKeys.connector_clip(source.org_id, source.id, ts * 1000, digest)
     await request.app.state.storage.put_bytes(clip_key, body, "video/mp4")
+    days = await compliance.media_days_for(session, source.org_id, source.id)
+    session.add(
+        ConnectorClip(
+            org_id=source.org_id,
+            source_id=source.id,
+            connector_id=connector.id,
+            event_id=event_id,
+            storage_key=clip_key,
+            sha256=digest,
+            size_bytes=len(body),
+            expires_at=datetime.now(UTC) + timedelta(days=days),
+        )
+    )
     await audit.record(
         session,
         action="connector.clip_uploaded",
         target_type="camera_source",
         target_id=source.id,
         org_id=source.org_id,
-        metadata={"connector_id": connector.id, "bytes": len(body), "key": clip_key},
+        metadata={
+            "connector_id": connector.id,
+            "bytes": len(body),
+            "key": clip_key,
+            "event_id": event_id,
+        },
     )
     await session.commit()
     return JSONResponse({"accepted": True, "key": clip_key}, status_code=202)

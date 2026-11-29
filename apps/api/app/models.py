@@ -455,6 +455,12 @@ class Connector(Base, TimestampMixin):
     last_state_ts: Mapped[int] = mapped_column(
         sa.BigInteger, default=0, server_default="0", nullable=False
     )
+    last_discovery_poll_ts: Mapped[int] = mapped_column(
+        sa.BigInteger, default=0, server_default="0", nullable=False
+    )
+    last_discovery_ts: Mapped[int] = mapped_column(
+        sa.BigInteger, default=0, server_default="0", nullable=False
+    )
 
 
 class ConnectorCommand(Base, TimestampMixin):
@@ -701,6 +707,74 @@ class EventMedia(Base, TimestampMixin):
     fail_reason: Mapped[str | None] = mapped_column(sa.String(300))
 
     event: Mapped[Event] = relationship(back_populates="media")
+
+
+class ConnectorDiscovery(Base, TimestampMixin):
+    """One cloud-requested ONVIF scan run by a connector on the site network.
+
+    ``pending`` until the connector polls for it, ``delivered`` while it scans, ``completed``
+    once the signed results are stored, ``expired`` when nothing came back in time. Results are
+    sanitised addresses only and are pruned a day after completion.
+    """
+
+    __tablename__ = "connector_discoveries"
+    __table_args__ = (
+        sa.Index("ix_connector_discoveries_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_connector_discoveries_connector_status", "connector_id", "status"),
+    )
+
+    id: Mapped[str] = _id_column("cdv")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    connector_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("connectors.id", ondelete="CASCADE"), nullable=False
+    )
+    requested_by_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="SET NULL")
+    )
+    status: Mapped[str] = mapped_column(
+        sa.String(12), default="pending", server_default="pending", nullable=False
+    )
+    listen_seconds: Mapped[int] = mapped_column(default=3, server_default="3", nullable=False)
+    results: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    result_count: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    delivered_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+class ConnectorClip(Base, TimestampMixin):
+    """A clip a connector uploaded, optionally linked to the event it documents.
+
+    The row exists so retention, export and tenant deletion can find the object. ``event_id``
+    is nullable and set null (not cascade) when event metadata is pruned first: the clip has
+    its own ``expires_at``.
+    """
+
+    __tablename__ = "connector_clips"
+    __table_args__ = (
+        sa.Index("ix_connector_clips_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_connector_clips_event", "event_id"),
+        sa.Index("ix_connector_clips_expires", "expires_at"),
+    )
+
+    id: Mapped[str] = _id_column("clp")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    connector_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("connectors.id", ondelete="SET NULL")
+    )
+    event_id: Mapped[str | None] = mapped_column(sa.ForeignKey("events.id", ondelete="SET NULL"))
+    storage_key: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    sha256: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+    mime_type: Mapped[str] = mapped_column(sa.String(64), default="video/mp4", nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
 
 # ============================================================ action delivery

@@ -26,9 +26,11 @@ from visionpilot_core.crypto import (
 from visionpilot_core.devices import topics
 from visionpilot_core.devices.protocol import Rejection
 from visionpilot_core.enums import ConnectorStatus, DeviceStatus, SourceKind, SourceStatus
+from visionpilot_core.onvif_discovery import MAX_FIELD
+from visionpilot_core.onvif_discovery import _key as address_key
 
 from ..config import get_settings
-from ..models import CameraSource, Connector, ConnectorCommand, Device
+from ..models import CameraSource, Connector, ConnectorCommand, ConnectorDiscovery, Device
 from . import audit
 from . import devices as device_svc
 
@@ -207,7 +209,14 @@ async def revoke(session: AsyncSession, connector: Connector) -> None:
 # ---------------------------------------------------------------- signed endpoints
 
 
-_Signed = TypeVar("_Signed", proto.CommandPoll, proto.StateBatch, proto.DeviceKeysRequest)
+_Signed = TypeVar(
+    "_Signed",
+    proto.CommandPoll,
+    proto.StateBatch,
+    proto.DeviceKeysRequest,
+    proto.DiscoveryPoll,
+    proto.DiscoveryResults,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,3 +546,227 @@ async def frame_auth(
     if source is None:
         return None
     return connector, source, key
+
+
+# ---------------------------------------------------------------- ONVIF discovery relay
+
+DISCOVERY_TTL = timedelta(minutes=10)
+#: Finished scans are kept this long, then pruned by the sweep.
+DISCOVERY_RESULT_RETENTION = timedelta(days=1)
+#: Requests a connector may have outstanding at once. The cloud refuses a second scan meanwhile.
+ACTIVE_DISCOVERY_STATES = ("pending", "delivered")
+
+
+async def request_discovery(
+    session: AsyncSession,
+    connector: Connector,
+    user_id: str | None,
+    *,
+    listen_seconds: int = 3,
+    now: datetime | None = None,
+) -> ConnectorDiscovery | None:
+    """Queue a scan. ``None`` when the connector already has one pending or running."""
+    stamp = now or datetime.now(UTC)
+    await expire_discoveries(session, connector.id, now=stamp)
+    active = (
+        await session.execute(
+            sa.select(ConnectorDiscovery.id)
+            .where(
+                ConnectorDiscovery.connector_id == connector.id,
+                ConnectorDiscovery.status.in_(ACTIVE_DISCOVERY_STATES),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if active is not None:
+        return None
+    row = ConnectorDiscovery(
+        org_id=connector.org_id,
+        connector_id=connector.id,
+        requested_by_id=user_id,
+        listen_seconds=max(1, min(listen_seconds, proto.MAX_DISCOVERY_LISTEN_SECONDS)),
+        expires_at=stamp + DISCOVERY_TTL,
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def expire_discoveries(
+    session: AsyncSession, connector_id: str | None = None, *, now: datetime | None = None
+) -> int:
+    stamp = now or datetime.now(UTC)
+    stmt = (
+        sa.update(ConnectorDiscovery)
+        .where(
+            ConnectorDiscovery.status.in_(ACTIVE_DISCOVERY_STATES),
+            ConnectorDiscovery.expires_at < stamp,
+        )
+        .values(status="expired")
+        .execution_options(synchronize_session=False)
+    )
+    if connector_id is not None:
+        stmt = stmt.where(ConnectorDiscovery.connector_id == connector_id)
+    return int(cast("CursorResult[tuple[()]]", await session.execute(stmt)).rowcount or 0)
+
+
+async def poll_discovery(
+    session: AsyncSession, poll: proto.DiscoveryPoll, *, now: datetime | None = None
+) -> proto.DiscoveryPollReply | Rejection:
+    """Hand over the scans this connector is owed, once each, in a signed reply."""
+    auth = await _authenticate(session, poll, Connector.last_discovery_poll_ts, now=now)
+    if isinstance(auth, Rejection):
+        return auth
+    stamp = now or datetime.now(UTC)
+    await expire_discoveries(session, auth.connector.id, now=stamp)
+    rows = (
+        (
+            await session.execute(
+                sa.select(ConnectorDiscovery)
+                .where(
+                    ConnectorDiscovery.connector_id == auth.connector.id,
+                    ConnectorDiscovery.org_id == auth.connector.org_id,
+                    ConnectorDiscovery.status == "pending",
+                )
+                .order_by(ConnectorDiscovery.created_at, ConnectorDiscovery.id)
+                .limit(proto.MAX_DISCOVERY_REQUESTS)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    requests: list[proto.DiscoveryRequest] = []
+    for row in rows:
+        claimed = cast(
+            "CursorResult[tuple[()]]",
+            await session.execute(
+                sa.update(ConnectorDiscovery)
+                .where(ConnectorDiscovery.id == row.id, ConnectorDiscovery.status == "pending")
+                .values(status="delivered", delivered_at=stamp)
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        if claimed.rowcount:
+            requests.append(
+                proto.DiscoveryRequest(request_id=row.id, listen_seconds=row.listen_seconds)
+            )
+    reply = proto.DiscoveryPollReply(
+        connector_id=auth.connector.id,
+        request_ts=poll.ts,
+        ts=proto.epoch(now),
+        requests=requests,
+    )
+    return proto.sign_message(auth.key, reply)
+
+
+def sanitize_discovered(items: list[proto.DiscoveredItem]) -> list[dict[str, object]]:
+    """Re-validate what the connector reports. The cloud does not trust the list.
+
+    Each entry must be an IP literal whose http(s) XAddrs point at that same address, the same
+    rule the parser applies on the site, so a compromised connector cannot use discovery to
+    smuggle other hosts into the console. Duplicates collapse, order is by address.
+    """
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    clean: dict[str, dict[str, object]] = {}
+    for item in items:
+        try:
+            address = str(ipaddress.ip_address(item.address))
+        except ValueError:
+            continue
+        xaddrs: list[str] = []
+        for candidate in item.xaddrs:
+            try:
+                parts = urlsplit(candidate)
+                host = parts.hostname
+                parts.port  # noqa: B018 - raises ValueError when malformed
+                if (
+                    parts.scheme in ("http", "https")
+                    and not parts.username
+                    and host
+                    and ipaddress.ip_address(host) == ipaddress.ip_address(address)
+                ):
+                    xaddrs.append(candidate[:500])
+            except ValueError:
+                continue
+        if not xaddrs:
+            continue
+        clean.setdefault(
+            address,
+            {
+                "address": address,
+                "xaddrs": xaddrs,
+                "urn": (item.urn or None) and item.urn[:MAX_FIELD],
+                "name": (item.name or None) and item.name[:MAX_FIELD],
+                "hardware": (item.hardware or None) and item.hardware[:MAX_FIELD],
+                "location": (item.location or None) and item.location[:MAX_FIELD],
+            },
+        )
+    return sorted(clean.values(), key=lambda c: address_key(str(c["address"])))
+
+
+async def accept_discovery_results(
+    session: AsyncSession, results: proto.DiscoveryResults, *, now: datetime | None = None
+) -> proto.DiscoveryReceipt | Rejection:
+    auth = await _authenticate(session, results, Connector.last_discovery_ts, now=now)
+    if isinstance(auth, Rejection):
+        return auth
+    stamp = now or datetime.now(UTC)
+    row = (
+        await session.execute(
+            sa.select(ConnectorDiscovery).where(
+                ConnectorDiscovery.id == results.request_id,
+                ConnectorDiscovery.connector_id == auth.connector.id,
+                ConnectorDiscovery.org_id == auth.connector.org_id,
+            )
+        )
+    ).scalar_one_or_none()
+    accepted = 0
+    if row is not None:
+        clean = sanitize_discovered(results.items)
+        # Conditional update: only a scan still in flight takes results, and only once.
+        done = cast(
+            "CursorResult[tuple[()]]",
+            await session.execute(
+                sa.update(ConnectorDiscovery)
+                .where(
+                    ConnectorDiscovery.id == row.id,
+                    ConnectorDiscovery.status == "delivered",
+                    ConnectorDiscovery.expires_at >= stamp,
+                )
+                .values(
+                    status="completed",
+                    completed_at=stamp,
+                    results=clean,
+                    result_count=len(clean),
+                )
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        accepted = len(clean) if done.rowcount else 0
+    receipt = proto.DiscoveryReceipt(
+        connector_id=auth.connector.id,
+        request_ts=results.ts,
+        ts=proto.epoch(now),
+        accepted=accepted,
+    )
+    return proto.sign_message(auth.key, receipt)
+
+
+async def prune_discoveries(session: AsyncSession, *, now: datetime | None = None) -> int:
+    """Delete finished or expired scans past retention. Expire stale active ones first."""
+    stamp = now or datetime.now(UTC)
+    await expire_discoveries(session, now=stamp)
+    result = cast(
+        "CursorResult[tuple[()]]",
+        await session.execute(
+            sa.delete(ConnectorDiscovery)
+            .where(
+                ConnectorDiscovery.status.in_(("completed", "expired")),
+                ConnectorDiscovery.updated_at < stamp - DISCOVERY_RESULT_RETENTION,
+            )
+            .execution_options(synchronize_session=False)
+        ),
+    )
+    return int(result.rowcount or 0)

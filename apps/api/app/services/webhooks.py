@@ -36,6 +36,7 @@ from ..config import get_settings
 from ..db import rowcount, session_scope
 from ..models import WebhookDelivery, WebhookEndpoint
 from .netguard import resolve_public_url
+from .planlimits import WEBHOOK_ROWS_HARD_MAX, webhook_rows_per_sweep
 from .safefetch import safe_request
 
 log = logging.getLogger(__name__)
@@ -50,7 +51,8 @@ EVENT_TYPES = ("event.created", "webhook.test")
 BACKOFF_SECONDS = (30, 120, 600, 3600, 21600)
 CLAIM_SECONDS = 120
 BATCH = 100
-#: Rows one endpoint contributes to a sweep. A dead receiver cannot fill the batch.
+#: Default rows one endpoint contributes to a sweep (``WEBHOOK_ROWS_PER_ENDPOINT``, overridable
+#: per plan, bounded by ``WEBHOOK_ROWS_HARD_MAX``). A dead receiver cannot fill the batch.
 MAX_ROWS_PER_ENDPOINT = 5
 SEND_CONCURRENCY = 10
 #: One at a time per endpoint: failure counters on the endpoint row are read-modify-write.
@@ -195,8 +197,8 @@ async def enqueue_one(
 async def deliver_due(sender: Sender, *, now: datetime | None = None) -> int:
     """Send every due delivery once, concurrently. Returns how many were attempted.
 
-    A sweep takes at most ``MAX_ROWS_PER_ENDPOINT`` rows per endpoint, so a dead receiver cannot
-    fill the batch and hold up the others; its backlog drains over later sweeps. At most
+    A sweep takes at most the per-plan cap (default 5) of rows per endpoint, so a dead receiver
+    cannot fill the batch and hold up the others; its backlog drains over later sweeps. At most
     ``SEND_CONCURRENCY`` sends run at once and at most ``PER_ENDPOINT_CONCURRENCY`` to
     one endpoint, so a slow receiver delays only its own deliveries.
     """
@@ -221,17 +223,24 @@ async def deliver_due(sender: Sender, *, now: datetime | None = None) -> int:
             )
             .subquery()
         )
-        due = [
-            (row[0], row[1])
-            for row in (
-                await session.execute(
-                    sa.select(ranked.c.id, ranked.c.endpoint_id)
-                    .where(ranked.c.rn <= MAX_ROWS_PER_ENDPOINT)
-                    .order_by(ranked.c.next_attempt_at.asc())
-                    .limit(BATCH)
-                )
-            ).all()
-        ]
+        candidates = (
+            await session.execute(
+                sa.select(ranked.c.id, ranked.c.endpoint_id, ranked.c.rn, WebhookEndpoint.org_id)
+                .join(WebhookEndpoint, WebhookEndpoint.id == ranked.c.endpoint_id)
+                .where(ranked.c.rn <= WEBHOOK_ROWS_HARD_MAX)
+                .order_by(ranked.c.next_attempt_at.asc())
+                .limit(BATCH * 4)
+            )
+        ).all()
+        caps: dict[str, int] = {}
+        due: list[tuple[str, str]] = []
+        for delivery_id, endpoint_id, rank, org_id in candidates:
+            if org_id not in caps:
+                caps[org_id] = await webhook_rows_per_sweep(session, org_id)
+            if rank <= caps[org_id]:
+                due.append((delivery_id, endpoint_id))
+            if len(due) >= BATCH:
+                break
     overall = asyncio.Semaphore(SEND_CONCURRENCY)
     per_endpoint: dict[str, asyncio.Semaphore] = {}
     failed_endpoints: set[str] = set()

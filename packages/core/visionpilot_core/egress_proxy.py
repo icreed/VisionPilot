@@ -208,3 +208,30 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
     finally:
         with contextlib.suppress(Exception):
             writer.close()
+
+
+async def serve_forever(host: str, port: int) -> None:
+    proxy = EgressProxy()
+    await proxy.start(host, port)
+    log.info("egress proxy listening on %s:%d", host, proxy.port)
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await proxy.close()
+
+
+def main() -> None:  # pragma: no cover - process entry point
+    """Standalone shared proxy: ``EGRESS_PROXY_HOST`` (default 0.0.0.0), ``EGRESS_PROXY_PORT``."""
+    import os
+
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(
+        serve_forever(
+            os.getenv("EGRESS_PROXY_HOST", "0.0.0.0"),  # noqa: S104 - pod network only
+            int(os.getenv("EGRESS_PROXY_PORT", "3128")),
+        )
+    )
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

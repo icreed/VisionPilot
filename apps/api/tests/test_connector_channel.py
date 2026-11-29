@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import struct
 from datetime import UTC, datetime, timedelta
 
@@ -17,7 +18,14 @@ from visionpilot_core.crypto import encrypt_secret
 from visionpilot_core.devices import protocol, topics
 from visionpilot_core.enums import SourceKind, SourceStatus
 
-from app.models import CameraSource, Connector, ConnectorCommand, Device, Trigger
+from app.models import (
+    CameraSource,
+    Connector,
+    ConnectorClip,
+    ConnectorCommand,
+    Device,
+    Trigger,
+)
 from app.services.devices import DeviceService
 from app.services.flags import ensure_defaults
 from app.services.mqtt import FakeTransport
@@ -845,8 +853,10 @@ def _clip_headers(env: dict, source_id: str, body: bytes, **kw) -> dict[str, str
             source_id=source_id,
             ts=ts,
             sha256=digest,
+            event_id=kw.get("event_id"),
         ),
         proto.FRAME_HEADER_SHA256: digest,
+        **({proto.CLIP_HEADER_EVENT: kw["event_id"]} if kw.get("event_id") else {}),
     }
 
 
@@ -933,3 +943,141 @@ class TestClipUpload:
         )
         assert response.status_code == 401
         assert env["storage"].puts == {}
+
+
+class TestClipEventLinkage:
+    """Clips carry an event id (signed), are reaped, exported and deleted with the tenant."""
+
+    async def _upload(self, env, source_id: str, body: bytes = MP4, **kw):  # noqa: ANN001, ANN003, ANN202
+        return await env["client"].post(
+            f"/api/connectors/clips/{source_id}",
+            content=body,
+            headers=_clip_headers(env, source_id, body, **kw),
+        )
+
+    async def test_event_link_is_signed_and_scoped(self, env, session_factory, seeded) -> None:  # noqa: ANN001
+        from test_public_api_compliance import make_event
+
+        await _enable(session_factory, env["client"]._app, "feature.connector_clips")  # type: ignore[attr-defined]
+        source_id = await _frame_source(env, session_factory)
+        event_id = await make_event(session_factory, {**seeded, "source_id": source_id})
+        foreign_event = await make_event(
+            session_factory, {**seeded, "source_id": seeded["source_id"]}, age_days=1
+        )
+        ok = await self._upload(env, source_id, event_id=event_id)
+        assert ok.status_code == 202, ok.text
+        async with session_factory() as session:
+            clip = (await session.execute(sa.select(ConnectorClip))).scalar_one()
+        assert clip.event_id == event_id and clip.org_id == env["org"]
+        assert clip.expires_at is not None and clip.size_bytes == len(MP4)
+
+        # The event id is part of the signature: adding one to a signed upload is refused.
+        body = MP4 + b"1"
+        headers = _clip_headers(env, source_id, body)
+        headers[proto.CLIP_HEADER_EVENT] = event_id
+        assert (
+            await env["client"].post(
+                f"/api/connectors/clips/{source_id}", content=body, headers=headers
+            )
+        ).status_code == 401
+        # An event of another camera is refused even when correctly signed.
+        body2 = MP4 + b"2"
+        assert (
+            await self._upload(env, source_id, body2, event_id=foreign_event)
+        ).status_code == 404
+        # Without an event id the clip is stored unlinked.
+        body3 = MP4 + b"3"
+        assert (await self._upload(env, source_id, body3)).status_code == 202
+
+    async def test_reaper_export_and_deletion_cover_clips(
+        self, env, session_factory, seeded
+    ) -> None:  # noqa: ANN001
+        import zipfile
+        from datetime import UTC, datetime, timedelta
+        from io import BytesIO
+
+        from test_public_api_compliance import FakeStorage as ComplianceStorage
+        from test_public_api_compliance import make_event, make_sweeps
+
+        from app.models import DataExport, DeletionRequest
+        from app.services import compliance
+
+        await _enable(session_factory, env["client"]._app, "feature.connector_clips")  # type: ignore[attr-defined]
+        source_id = await _frame_source(env, session_factory)
+        event_id = await make_event(session_factory, {**seeded, "source_id": source_id})
+        resp = await self._upload(env, source_id, event_id=event_id)
+        key = resp.json()["key"]
+        storage = ComplianceStorage()
+        storage.objects[key] = MP4
+
+        # Export lists clip metadata with the event link and includes the object.
+        async with session_factory() as session:
+            export = await compliance.create_export(session, env["org"], None)
+            await session.commit()
+            export_id = export.id
+        await compliance.run_export(export_id, storage)
+        async with session_factory() as session:
+            row = await session.get(DataExport, export_id)
+        assert row is not None and row.status == "ready", row and row.error
+        assert row.counts["clips"] == 1
+        with zipfile.ZipFile(BytesIO(storage.objects[row.storage_key])) as archive:
+            manifest = json.loads(archive.read("clips_manifest.json"))
+            assert manifest[0]["event_id"] == event_id and manifest[0]["included"] is True
+            assert archive.read(manifest[0]["path"]) == MP4
+            assert "storage_key" in manifest[0]
+
+        # Not yet due: the reaper keeps it. Once due it deletes object then row.
+        await make_sweeps(storage).reap_expired_media()
+        assert key in storage.objects
+        async with session_factory() as session:
+            await session.execute(
+                sa.update(ConnectorClip).values(expires_at=datetime.now(UTC) - timedelta(hours=1))
+            )
+            await session.commit()
+        await make_sweeps(storage).reap_expired_media()
+        assert key not in storage.objects
+        async with session_factory() as session:
+            assert (await session.execute(sa.select(ConnectorClip))).first() is None
+
+        # Tenant deletion removes clip objects too.
+        body = MP4 + b"9"
+        resp2 = await self._upload(env, source_id, body, event_id=event_id)
+        key2 = resp2.json()["key"]
+        storage.objects[key2] = body
+        async with session_factory() as session:
+            owner_id = (
+                await session.execute(
+                    sa.text("SELECT id FROM users WHERE email = :e"), {"e": seeded["owner_email"]}
+                )
+            ).scalar_one()
+            await compliance.request_deletion(session, env["org"], owner_id)
+            await session.commit()
+        later = datetime.now(UTC) + timedelta(days=15)
+        assert await compliance.process_deletions(storage, now=later) == 1
+        assert key2 not in storage.objects
+        async with session_factory() as session:
+            assert (await session.execute(sa.select(ConnectorClip))).first() is None
+            request = (await session.execute(sa.select(DeletionRequest))).scalar_one()
+        assert request.receipt["rowsDeleted"]["connector_clips"] == 1
+
+    async def test_legal_hold_freezes_clips(self, env, session_factory, seeded) -> None:  # noqa: ANN001
+        from datetime import UTC, datetime, timedelta
+
+        from test_public_api_compliance import FakeStorage as ComplianceStorage
+        from test_public_api_compliance import make_sweeps
+
+        from app.models import LegalHold
+
+        await _enable(session_factory, env["client"]._app, "feature.connector_clips")  # type: ignore[attr-defined]
+        source_id = await _frame_source(env, session_factory)
+        key = (await self._upload(env, source_id)).json()["key"]
+        storage = ComplianceStorage()
+        storage.objects[key] = MP4
+        async with session_factory() as session:
+            await session.execute(
+                sa.update(ConnectorClip).values(expires_at=datetime.now(UTC) - timedelta(hours=1))
+            )
+            session.add(LegalHold(org_id=env["org"], reason="investigation"))
+            await session.commit()
+        await make_sweeps(storage).reap_expired_media()
+        assert key in storage.objects

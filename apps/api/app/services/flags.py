@@ -122,6 +122,11 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         enabled=False,
     ),
     _feature(
+        "feature.connector_discovery",
+        "Scan the site network for ONVIF cameras through a connector",
+        enabled=False,
+    ),
+    _feature(
         "feature.browser_camera",
         "Use a phone or laptop camera as a source (WebRTC to MediaMTX)",
         enabled=False,

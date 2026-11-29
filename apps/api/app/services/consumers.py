@@ -46,7 +46,7 @@ from visionpilot_core.enums import EventStatus, MediaKind, MediaStatus
 from visionpilot_core.presets import PresetContext, UnknownPresetError, require_preset
 from visionpilot_core.schedule import is_within_schedule
 from visionpilot_core.state import RedisPresetState
-from visionpilot_core.telemetry import span
+from visionpilot_core.telemetry import extract_trace_context, span
 
 from ..config import get_settings
 from ..db import session_scope
@@ -93,7 +93,8 @@ class _Loop:
                 )
                 for message_id, fields in messages:
                     try:
-                        await self.handle(fields)
+                        with span(f"consume.{self.name}", parent=extract_trace_context(fields)):
+                            await self.handle(fields)
                     except Exception as exc:  # noqa: BLE001
                         # Log and ack anyway. Leaving a malformed message unacked parks it in
                         # the pending list to be redelivered forever, so one poison payload

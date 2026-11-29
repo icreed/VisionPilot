@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     CLIP_UPLOAD_ENABLED: bool = False
     #: Frame rate used to mux a clip from its frames.
     CLIP_FPS: float = 2.0
+    #: Run WS-Discovery scans the cloud asks for (needs ``feature.connector_discovery``). The
+    #: scan multicasts on the connector's own network and uploads only addresses and names.
+    DISCOVERY_ENABLED: bool = False
+    #: Seconds between polls for scan requests.
+    DISCOVERY_POLL_INTERVAL_S: float = 10.0
     #: Minimum seconds between uploaded frames per camera.
     RELAY_MIN_INTERVAL_S: float = 2.0
     #: Frames kept per camera to build a clip around a selected frame. 0 disables clips.
