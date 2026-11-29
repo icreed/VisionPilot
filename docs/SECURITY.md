@@ -216,3 +216,9 @@ Append-only table (no update or delete in application code, revoked at database 
 ## Few-shot prompt injection guard
 
 Event summaries and camera names are untrusted (a caption can come from text in front of a camera). Before they reach a VLM prompt (`visionpilot_core/fewshot.py`) they are normalised, reduced to one line of printable characters, stripped of `< > [ ] { } backtick, pipe, backslash` and of the section marker words, and length capped. They are rendered inside a single `BEGIN_EXAMPLE_DATA` / `END_EXAMPLE_DATA` block that the prompt labels as data, and the block is appended after the preset's question. Tests assert that hostile text cannot add a line, close the block or open another. This lowers the risk but cannot prove a model never follows embedded text, so the verdict stays a suggestion and an alert is still confirmed by a person.
+
+## Natural-language drafts and semantic search
+
+Request text, event summaries and camera names are untrusted. The draft request is reduced to one printable line without delimiter characters and capped at 500 characters. A model prompt places it inside a `BEGIN_USER_REQUEST` / `END_USER_REQUEST` data block. The model output is never trusted: the validator allowlists keys and re-parses every field, so injected text cannot add an action, a relay or another organisation's camera. A draft stores no active configuration, and physical actions need the owner role and an explicit confirm. Tests cover hostile text and hostile provider output.
+
+Embeddings carry `org_id` and every search and index query filters on it. Vectors are derived from sanitised text only, never from images, faces or any biometric. The index can be wiped per organisation, and the rows are covered by export, retention and deletion.

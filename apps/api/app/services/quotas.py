@@ -28,9 +28,12 @@ from . import audit
 from .metering import (
     ACTIONS,
     CAMERAS,
+    EMBEDDINGS,
     FRAMES,
     GAUGES,
     METRICS,
+    NL_DRAFTS,
+    SEARCH_QUERIES,
     STORAGE_BYTES,
     VLM_CALLS,
     Meter,
@@ -58,6 +61,9 @@ DEFAULT_PLANS: tuple[dict[str, Any], ...] = (
             VLM_CALLS: 200,
             ACTIONS: 200,
             STORAGE_BYTES: 1_000_000_000,
+            NL_DRAFTS: 20,
+            EMBEDDINGS: 2_000,
+            SEARCH_QUERIES: 200,
         },
     },
     {
@@ -70,6 +76,9 @@ DEFAULT_PLANS: tuple[dict[str, Any], ...] = (
             VLM_CALLS: 5_000,
             ACTIONS: 5_000,
             STORAGE_BYTES: 50_000_000_000,
+            NL_DRAFTS: 200,
+            EMBEDDINGS: 50_000,
+            SEARCH_QUERIES: 5_000,
         },
     },
     {
@@ -82,6 +91,9 @@ DEFAULT_PLANS: tuple[dict[str, Any], ...] = (
             VLM_CALLS: 50_000,
             ACTIONS: 50_000,
             STORAGE_BYTES: 500_000_000_000,
+            NL_DRAFTS: 1_000,
+            EMBEDDINGS: 500_000,
+            SEARCH_QUERIES: 50_000,
         },
     },
 )

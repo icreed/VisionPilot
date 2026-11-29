@@ -271,6 +271,9 @@ class Settings(BaseSettings):
     #: value, or a client inside ``METRICS_ALLOWED_NETWORKS``. With neither set it answers 403.
     METRICS_TOKEN: str = ""
     METRICS_ALLOWED_NETWORKS: list[str] = Field(default_factory=list)
+    #: Embedding provider for semantic search. ``hash`` is built in, deterministic and needs no
+    #: network or key. Any other value is refused at use time until a provider is implemented.
+    EMBEDDING_PROVIDER: str = "hash"
     #: Failed logins for one account from one client IP before that pair is throttled. The
     #: wait is progressive: the pair waits ``LOGIN_LOCKOUT_BASE_SECONDS`` after this many
     #: failures, 15 times as long after twice as many, and ``LOGIN_LOCKOUT_MAX_SECONDS`` after

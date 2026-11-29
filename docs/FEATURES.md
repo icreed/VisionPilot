@@ -110,9 +110,23 @@ Built behind `feature.feedback_thresholds` and `feature.fewshot_examples` (both 
 
 A user types "tell me if a delivery person leaves a package at the door". The platform produces a draft trigger (prompt, zones, schedule, actions) that the user reviews and edits before enabling. Nothing is activated without confirmation.
 
+Built behind `feature.nl_triggers` (default off):
+
+- `POST /api/nl/drafts` takes up to 500 characters of text and stores a **draft** (a trigger with preset, zones, schedule and actions, or a rules-engine rule). `GET /api/nl/drafts` (cursor paginated) and `GET /api/nl/drafts/{id}` list and show them. `POST .../confirm` (admin) is the only way a draft becomes a real trigger or rule, and is audited. `POST .../discard` drops it. Nothing activates on creation.
+- A provider proposes the draft. The built-in heuristic provider is deterministic and needs no model. An LLM provider can wrap any text-completion callable. Its output is untrusted and is checked by the same parsers the manual endpoints use (preset config, action handlers, rule grammar, schedule, zones, relay devices). Unknown actions, presets and other organisations' cameras are rejected, with at most 3 actions per draft.
+- Physical actions (RELAY and any non-notify action) need `allowPhysical` on the draft and an owner who sends `confirmPhysical` on confirm.
+- Drafts are rate limited (20 per hour per organisation), metered as `nl_drafts` and subject to the plan quota.
+
 ## Semantic search
 
 Event frames and descriptions are embedded and stored in a vector index (pgvector first). Users query in plain language, results are filtered by tenant and paginated by cursor.
+
+Built behind `feature.semantic_search` (default off):
+
+- A sweep embeds new event summaries (with the camera name) through an `EmbeddingProvider`. The built-in `hash` provider is deterministic and needs no network or key. A hosted model plugs in by implementing the same interface (`EMBEDDING_PROVIDER`). Frames are not embedded, only their text descriptions.
+- `GET /api/search/events?q=...` returns `{items, nextCursor}` ordered by score then id. The cursor carries both, so paging has no repeats or gaps. Every query filters on the caller's `org_id`. Search is metered as `search_queries`, indexing as `embeddings`, both with plan quotas.
+- `GET/POST/DELETE /api/search/index` shows status, runs a bounded index pass and wipes the organisation's embeddings (admin).
+- Search computes cosine similarity in Python over the most recent embeddings. On Postgres the migration adds a pgvector column for a later switch to an index scan (see SCALABILITY.md).
 
 ## Evaluation harness
 

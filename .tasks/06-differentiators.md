@@ -6,9 +6,9 @@ Phase 6. Builds on event data and feedback from earlier phases. Sources: ROADMAP
   - Accept: users mark alerts correct or false, thresholds adjust within bounds per camera.
 - [x] **P6-02** Few-shot examples to the VLM. Source: FEATURES.md, Feedback learning.
   - Accept: confirmed and rejected events attach to that camera's prompt, per tenant and never shared.
-- [ ] **P6-03** Natural-language trigger setup. Source: FEATURES.md, Natural-language triggers.
+- [x] **P6-03** Natural-language trigger setup. Source: FEATURES.md, Natural-language triggers.
   - Accept: text produces a draft trigger (prompt, zones, schedule, actions), nothing activates without user confirmation.
-- [ ] **P6-04** Semantic search. Source: FEATURES.md, Semantic search.
+- [x] **P6-04** Semantic search. Source: FEATURES.md, Semantic search.
   - Accept: frames and descriptions embedded in pgvector, tenant filtered, cursor paginated.
 - [ ] **P6-05** Evaluation harness. Source: FEATURES.md, Evaluation harness.
   - Accept: labelled clips run through a trigger configuration and report precision, recall and cost per alert.

@@ -2085,3 +2085,71 @@ class FewshotExample(Base):
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), default=_now, nullable=False
     )
+
+
+class NlDraft(Base):
+    """A trigger or rule drafted from plain text (P6-03). Never active by itself.
+
+    ``payload`` holds the validated draft. Nothing the draft describes exists until an admin
+    confirms it through the separate confirm endpoint, which creates the trigger or rule and
+    records its id in ``result_id``. ``text`` is the sanitised request, not the raw input.
+    """
+
+    __tablename__ = "nl_drafts"
+    __table_args__ = (sa.Index("ix_nl_drafts_org_created", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("nld")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    #: trigger | rule
+    kind: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    #: draft | activated | discarded
+    status: Mapped[str] = mapped_column(sa.String(16), default="draft", nullable=False)
+    text: Mapped[str] = mapped_column(sa.String(600), nullable=False)
+    provider: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    warnings: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    #: True when the draft holds a PHYSICAL or HIGH_CONSEQUENCE action. Confirming it needs the
+    #: owner role and ``confirmPhysical`` in the request.
+    needs_physical_confirm: Mapped[bool] = mapped_column(default=False, nullable=False)
+    result_id: Mapped[str | None] = mapped_column(sa.String(32))
+    activated_by: Mapped[str | None] = mapped_column(sa.String(32))
+    activated_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class EventEmbedding(Base):
+    """Embedding of one event description for semantic search (P6-04).
+
+    ``vector`` is JSON on every database and is what search reads. On PostgreSQL the migration
+    also adds a pgvector ``vec`` column and index that this model does not map. Always read with
+    ``org_id`` in the predicate. Derived data: covered by export, deletion and retention.
+    """
+
+    __tablename__ = "event_embeddings"
+    __table_args__ = (
+        sa.UniqueConstraint("event_id", name="uq_event_embeddings_event"),
+        sa.Index("ix_event_embeddings_org_created", "org_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("emb")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    event_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("events.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    model: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    dim: Mapped[int] = mapped_column(nullable=False)
+    vector: Mapped[list[Any]] = mapped_column(JSON_TYPE, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )

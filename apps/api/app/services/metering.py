@@ -31,8 +31,21 @@ VLM_CALLS = "vlm_calls"
 ACTIONS = "actions"
 STORAGE_BYTES = "storage_bytes"
 FEWSHOT_TOKENS = "fewshot_tokens"
+NL_DRAFTS = "nl_drafts"
+EMBEDDINGS = "embeddings"
+SEARCH_QUERIES = "search_queries"
 
-METRICS = (CAMERAS, FRAMES, VLM_CALLS, ACTIONS, STORAGE_BYTES, FEWSHOT_TOKENS)
+METRICS = (
+    CAMERAS,
+    FRAMES,
+    VLM_CALLS,
+    ACTIONS,
+    STORAGE_BYTES,
+    FEWSHOT_TOKENS,
+    NL_DRAFTS,
+    EMBEDDINGS,
+    SEARCH_QUERIES,
+)
 GAUGES = frozenset({CAMERAS, STORAGE_BYTES})
 
 #: (period, org_id, metric, dimension)

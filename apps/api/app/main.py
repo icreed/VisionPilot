@@ -56,6 +56,7 @@ from .routers import (
     impersonation,
     invites,
     metrics,
+    nl_setup,
     notifications,
     oncall,
     ota,
@@ -63,6 +64,7 @@ from .routers import (
     public_v1,
     push,
     rules_engine,
+    semantic_search,
     sources,
     triggers,
     usage,
@@ -290,6 +292,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             traced(sweeps.prune_fewshot_examples),
             CronTrigger(hour=3, minute=15),
             id="prune-fewshot",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            traced(sweeps.index_embeddings),
+            IntervalTrigger(minutes=5),
+            id="index-embeddings",
             max_instances=1,
         )
         scheduler.add_job(
@@ -528,6 +536,8 @@ def create_app() -> FastAPI:
         privacy_masks.router,
         feedback_learning.thresholds_router,
         feedback_learning.fewshot_router,
+        nl_setup.router,
+        semantic_search.router,
         invites.router,
         catalog.router,
         sources.router,

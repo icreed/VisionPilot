@@ -297,6 +297,12 @@ These are design constraints, not preferences. They shape the schema.
 - `HIGH_CONSEQUENCE`, anything hard to reverse. **Requires human confirmation in-app
   before execution**, always audit-logged with the confirming user.
 
+**Model drafts are suggestions.** Natural-language setup (`services/nl_setup.py`) only stores
+a draft. The model output is validated against the same parsers as the manual endpoints, a
+person confirms, and physical actions additionally need the owner role. Semantic search
+(`services/semantic_search.py`) embeds sanitised text per organisation and always filters on
+`org_id`.
+
 **No autonomous offensive capability.** The platform will not implement actions whose
 purpose is to cause physical harm to a person. Beyond principle this is unsellable: no
 insurer underwrites autonomous force and it creates criminal exposure for the operator.

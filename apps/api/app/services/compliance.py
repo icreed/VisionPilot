@@ -37,9 +37,11 @@ from ..models import (
     DeletionRequest,
     Device,
     Event,
+    EventEmbedding,
     EventMedia,
     FewshotExample,
     LegalHold,
+    NlDraft,
     Organization,
     PrivacyMask,
     PublicApiKey,
@@ -261,6 +263,8 @@ async def build_config(session: AsyncSession, org_id: str) -> dict[str, Any]:
             session, CameraThresholdHistory, CameraThresholdHistory.org_id == org_id
         ),
         "fewshotExamples": await _rows(session, FewshotExample, FewshotExample.org_id == org_id),
+        "nlDrafts": await _rows(session, NlDraft, NlDraft.org_id == org_id),
+        "eventEmbeddings": await _rows(session, EventEmbedding, EventEmbedding.org_id == org_id),
         "apiKeys": await _rows(session, PublicApiKey, PublicApiKey.org_id == org_id),
         "webhookEndpoints": await _rows(session, WebhookEndpoint, WebhookEndpoint.org_id == org_id),
         "connectorDiscoveries": await _rows(

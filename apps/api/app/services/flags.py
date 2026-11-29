@@ -256,6 +256,16 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         enabled=False,
     ),
     _feature(
+        "feature.nl_triggers",
+        "Draft triggers and rules from plain text. Drafts never activate without a confirm step",
+        enabled=False,
+    ),
+    _feature(
+        "feature.semantic_search",
+        "Embed event descriptions and search them by meaning, per organisation",
+        enabled=False,
+    ),
+    _feature(
         "feature.metrics",
         "Prometheus metrics at /metrics (also needs METRICS_TOKEN or METRICS_ALLOWED_NETWORKS)",
         enabled=False,

@@ -198,6 +198,8 @@ All default off except `feature.consent_notices`. Editable in the admin flags pa
 | `feature.retention_settings` | `/api/compliance/retention` |
 | `feature.feedback_thresholds` | Per-camera threshold offset learned from feedback, its endpoints and its use by the event consumer. Off: no offset is applied (stored values are kept) |
 | `feature.fewshot_examples` | Per-camera few-shot example endpoints and the example block in the bundle. Off: no block is attached |
+| `feature.nl_triggers` | `/api/nl/drafts` and its confirm and discard actions. Off: 404. Existing triggers made from drafts keep running |
+| `feature.semantic_search` | `/api/search/*` and the embedding sweep for the organisation. Off: 404 and no new embeddings (stored ones are kept) |
 | `feature.privacy_masking` | `/api/sources/{id}/masks` editing. Existing masks keep applying when off |
 | `feature.consent_notices` | Consent and signage notice in the camera wizard and Data and privacy page |
 | `feature.metrics` | `GET /metrics` (default off; also needs `METRICS_TOKEN` or `METRICS_ALLOWED_NETWORKS`) |
