@@ -156,7 +156,9 @@ Not fixed, and why:
 - [ ] Postgres partition creation over a populated default partition, and enum CHECK constraints: need a Postgres run (CI job exists, never executed here).
 - [ ] Connection test DNS rebinding and ffmpeg's own name lookup: the pre-flight vets every redirect hop and playlist entry (two playlist levels), but ffmpeg resolves names again. Closing it needs an egress-restricted worker. RTSP server-side redirects are unchecked against the pinned ffmpeg version. The new vetting has run only against a mock transport.
 - [ ] Network policy still admits `monitoring` to the whole API port and has no egress policy; images run as root.
-- [ ] `/compliance/status` stays ungated: it is how the UI learns the `feature.consent_notices` value and returns static facts only.
+- [x] `/compliance/status` stays ungated (decision recorded in docs/SECURITY.md): it is member-only, returns static facts plus the consent flag value, and the UI needs it to learn whether to show notices. No gap found.
+- [x] Regression tests for the review fixes (2FA throttle, deletion second factor, reset mail after the response, public API failure throttle, admin compliance, consent and camera alert flag gates, saved HLS connection test flag, concurrent webhooks) are in `apps/api/tests/test_review_hardening.py` and `test_review_hardening2.py`. Reverting each fix by hand made at least one test fail (checked for the reset mail, webhook concurrency, deletion second factor, public throttle and camera alert kinds).
+- [ ] `apps/web/src/app/api/session/refresh/route.ts` (5xx keeps cookies, 401/403 clears them) is code-reviewed and type-checked only: `apps/web` has no test runner.
 - [ ] Public API key lookup still costs one query per attempt before the per-IP failure throttle trips (30 per minute, 100 per hour).
 
 ## Unclosed items and why
