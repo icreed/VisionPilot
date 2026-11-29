@@ -115,4 +115,8 @@ Status column: open until a named owner signs it off. Counsel review is required
 12. Decide the legal hold procedure: who may request one, who approves it, and how release is recorded (counsel).
 13. Run the export and deletion flows end to end on staging with a real object store and Postgres (docs/VERIFICATION.md).
 
+## Device signing keys and firmware releases
+
+- Device signing keys (CRA, secure by default): Ed25519 seeds and pushed keys are stored AES-GCM encrypted on the device row, are excluded from tenant exports (the export drops columns marked `encrypted`), are wiped on revoke and are deleted with the device on tenant deletion. Firmware releases are platform data with no personal data and are not part of a tenant export. The signed manifest, anti-rollback counter and rollback-as-new-release rule support the security update obligations of the CRA; a vulnerability response process and an SBOM for the firmware are still to write.
+
 Reviewed by counsel: not yet. Record the reviewer, date and open points here when done.

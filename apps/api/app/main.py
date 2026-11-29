@@ -54,6 +54,7 @@ from .routers import (
     metrics,
     notifications,
     oncall,
+    ota,
     privacy_masks,
     public_v1,
     push,
@@ -513,6 +514,8 @@ def create_app() -> FastAPI:
         deliveries.router,
         devices.router,
         devices.claim_router,
+        ota.device_router,
+        ota.check_router,
         connectors.router,
         connectors.agent_router,
         push.router,
@@ -525,6 +528,7 @@ def create_app() -> FastAPI:
         admin_console.router,
         admin_billing.router,
         admin_compliance.router,
+        ota.admin_router,
     ):
         app.include_router(router, prefix="/api")
 

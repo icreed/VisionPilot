@@ -33,6 +33,8 @@ struct DeviceConfig {
   std::string mqtt_username;
   std::string mqtt_password;
   std::string signing_key_hex;
+  // Key ring as JSON (rotated HMAC keys, platform Ed25519 keys). Empty means only the claim key.
+  std::string keyring_json;
   // Safety settings, bounded again on load.
   bool fail_safe_state = false;
   uint32_t max_on_s = 300;

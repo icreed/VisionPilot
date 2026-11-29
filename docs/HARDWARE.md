@@ -59,6 +59,16 @@ Safety is enforced in firmware, regardless of cloud behaviour:
 - Dual partition layout with automatic rollback when a new image fails to report healthy within a window.
 - Rollouts are staged and can be halted by a kill switch flag. Devices only update when idle, with the output in a safe state.
 
+### Production hardening that only hardware can do
+
+These are required for production units and were not performed or verified in this repository:
+
+- Secure boot v2: generate an RSA-3072 or ECDSA signing key offline, burn the key digest into eFuse, sign the bootloader and every image with it. This is separate from the Ed25519 manifest check, which authorises a release; secure boot makes the chip refuse unsigned flash contents. Burning eFuses is irreversible, so rehearse on a sacrificial board.
+- Flash encryption (release mode): protects the NVS key ring and the broker credentials at rest. Without it the signing key, the Wi-Fi password and the key ring are readable from the flash chip.
+- Anti-rollback in eFuse (`CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK`): the manifest counter in this repository is checked in software and stored in NVS. The eFuse counter is the hardware-backed version of the same idea.
+- App rollback (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`) with `esp_ota_mark_app_valid_cancel_rollback()` called after the cloud has seen a signed heartbeat from the new image. `ota_state.cpp` decides when to call it.
+- OTA signing key ceremony: the Ed25519 seed (`OTA_SIGNING_KEY`) lives in a secret store or HSM, with the public key compiled into the firmware as `VP_OTA_PUBKEY` and an id (`VP_OTA_KID`). Plan a second key id for rotation before the first release ships.
+
 ## Factory reset
 
 A long press (about 10 seconds) on the reset button clears Wi-Fi, the credential and the bound org, returns the output to its safe state, and re-enters provisioning mode. The cloud revokes the credential when the owner removes the device in the app.
@@ -129,13 +139,15 @@ Updated with the firmware and PWA work. "Host tested" means the pure C++ logic i
 | Area | Status |
 | --- | --- |
 | Signed command, ack and state protocol (HMAC-SHA256, canonical JSON, expiry, nonce window, idempotent command id) | Implemented in `packages/core` and firmware. Host tested and cross-tested. |
+| Ed25519 commands, key ids, downgrade refusal | Verify-only Ed25519 in `apps/firmware/src/protocol/ed25519.cpp` (SHA-512 in `sha512.cpp`), checked against the RFC 8032 vectors and the Python `cryptography` library through shared vectors, including a non-canonical scalar and an off-curve key. Key ring with two slots per scheme, persisted as JSON in NVS (`keyring.cpp`). Host tested. The glue in `main.cpp` and `provisioning_ap.cpp` is not compiled or run on hardware. Constant time is not claimed: the verifier handles public data only, but the field arithmetic is the plain TweetNaCl style and has not been timing tested. Speed on an ESP32 is unmeasured. |
+| Key rotation to the device | `key.rotate` over the signed channel with overlap, host tested with shared vectors (HMAC overlap and retire, Ed25519 install, rotate and retire, downgrade after install, bad seal, retry, wrong signer). Not run on hardware. |
 | On-device safety (max on-time, link-loss fail-safe, rate limits, manual override lockout, boot in safe state) | Implemented, host tested. Not run on hardware. |
 | Relay output | Dry contact GPIO driver written, not compiled. Polarity logic host tested. Wiring notes in `apps/firmware/docs/wiring.md`. |
 | MQTT over TLS, CA pinning, last will, 60 second heartbeat, retained state | Written (`apps/firmware/src/net`, `main.cpp`), not compiled or run. Embedded CA must be supplied. |
 | Provisioning, temporary AP | Window and reset logic host tested. AP and claim flow written, not compiled or run. |
 | Provisioning, BLE and Web Bluetooth | Planned. |
 | Factory reset (10 second hold) | Hold logic host tested. Wipe and restart written, not run. |
-| Signed OTA | Acceptance policy host tested. Ed25519 verifier, download, rollback, staged rollout and secure boot are planned. The default verifier refuses every image. |
+| Signed OTA | Host tested: Ed25519 signed manifest verification, anti-rollback counter, minimum version, staged rollout bucket, size check, kill flag, idle check, and the dual partition state machine (`ota_state.cpp`) with rollback after a failed boot, a boot loop, a confirmation timeout or a power cut during download. The device accepts images only when an OTA public key is compiled in (`-DVP_OTA_PUBKEY=...`); without one every image is refused. Cloud side (`feature.ota`) is tested with fakes. Hardware-only and not built or run: the download loop, `esp_ota_*` partition switching and boot confirmation, secure boot v2 and flash encryption. |
 | Third-party devices | Shelly Gen2, Tasmota HTTP, Home Assistant REST and generic webhook through the API. Gen1, MQTT variants and Matter or Zigbee are planned. |
 | Web devices pages | List with cursor pagination, add wizard with one-time claim token, detail with state and command history, test command with confirmation, third-party registration. Behind `feature.devices`. Typecheck and build only, no UI tests. |
 | Relay action in trigger builder | Device picker, behind `feature.relay_actions`. |

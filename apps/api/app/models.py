@@ -1023,6 +1023,38 @@ class Device(Base, TimestampMixin):
     #: picked up the new key still verify. Wiped on revoke.
     previous_signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
     previous_key_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Id of the current HMAC key. ``None`` is the legacy key, which has no id.
+    signing_key_id: Mapped[str | None] = mapped_column(sa.String(32))
+    previous_signing_key_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: HMAC key pushed to the device by ``key.rotate``, waiting for the first signed report that
+    #: names it. Then it becomes current and the old key keeps verifying for the overlap.
+    pending_signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    pending_signing_key_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: Scheme the platform signs commands with: ``hmac-sha256`` or ``ed25519``. Ed25519 starts
+    #: only after the device acknowledged the public key, and then HMAC commands are refused
+    #: by the device.
+    command_alg: Mapped[str] = mapped_column(
+        sa.String(20), default="hmac-sha256", server_default="hmac-sha256", nullable=False
+    )
+    command_key_id: Mapped[str | None] = mapped_column(sa.String(32))
+    command_public_key: Mapped[str | None] = mapped_column(sa.String(64))
+    #: Ed25519 seed, AES-GCM encrypted. Needed server-side to sign commands.
+    command_private_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    #: Ids of Ed25519 keys that were replaced. Kept for the audit trail, never accepted again.
+    retired_command_key_ids: Mapped[list[str]] = mapped_column(
+        JSON_TYPE, default=list, nullable=False
+    )
+    #: Ed25519 key pushed to the device, waiting for its acknowledgement.
+    pending_command_key_id: Mapped[str | None] = mapped_column(sa.String(32))
+    pending_command_public_key: Mapped[str | None] = mapped_column(sa.String(64))
+    pending_command_private_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    #: The ``key.rotate`` command in flight, and when it was sent. One rotation at a time.
+    pending_rotation_command_id: Mapped[str | None] = mapped_column(sa.String(64))
+    pending_rotation_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Admin pin: offer this firmware release to this device instead of the newest one.
+    ota_pinned_release_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("firmware_releases.id", ondelete="SET NULL")
+    )
     #: Third-party bearer token, password or header value, encrypted. Never returned.
     secret_encrypted: Mapped[str | None] = mapped_column(sa.String(1000))
     provisioning_token_hash: Mapped[str | None] = mapped_column(
@@ -1038,6 +1070,40 @@ class Device(Base, TimestampMixin):
     last_state_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
     org: Mapped[Organization] = relationship(back_populates="devices")
+
+
+class FirmwareRelease(Base, TimestampMixin):
+    """One signed firmware build offered to devices. Platform level, not per organisation.
+
+    The manifest text and its Ed25519 signature are stored exactly as signed, so the device
+    verifies the same bytes the platform produced. A release is never edited: withdrawing is
+    ``halted``, and a rollback is a new release (higher ``version_code``) carrying the older
+    image, because devices refuse to go to a lower version.
+    """
+
+    __tablename__ = "firmware_releases"
+    __table_args__ = (sa.Index("ix_firmware_releases_created_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("fwr")
+    version_code: Mapped[int] = mapped_column(sa.BigInteger, unique=True, nullable=False)
+    version: Mapped[str] = mapped_column(sa.String(40), nullable=False)
+    size: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    rollback_counter: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
+    min_version_code: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
+    #: Staged rollout share, 0 to 100.
+    rollout_pct: Mapped[int] = mapped_column(default=100, server_default="100", nullable=False)
+    key_id: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    manifest_text: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    signature: Mapped[str] = mapped_column(sa.String(128), nullable=False)
+    image_url: Mapped[str | None] = mapped_column(sa.String(500))
+    #: ``active`` or ``halted``.
+    status: Mapped[str] = mapped_column(
+        sa.String(12), default="active", server_default="active", nullable=False
+    )
+    #: Set when this release re-ships an older image as a rollback.
+    rollback_of_id: Mapped[str | None] = mapped_column(sa.String(32))
+    created_by_id: Mapped[str | None] = mapped_column(sa.String(32))
 
 
 class DeviceCommand(Base, TimestampMixin):

@@ -114,7 +114,10 @@ Webhook action URLs and push subscription endpoints are user supplied. Both are 
 Commands to devices are never plain MQTT messages that anyone with broker access could forge.
 
 - Envelope: `device_id`, `command_id`, `nonce`, `issued_at`, `expires_at`, `action`, `params`, `signature`.
-- Signature: Ed25519 by a platform signing key whose public key is burned into the device at provisioning. HMAC-SHA256 with a per-device key is the fallback for constrained or third-party gateways. The signature covers every field.
+- Signature: Ed25519 by a per-device platform key whose public key the device receives at claim (`feature.device_ed25519`), or HMAC-SHA256 with the per-device key (the original scheme, still the default and the fallback). The signature covers every field. A command with `alg` and `kid` is Ed25519 (or HMAC named by key id); `alg` and `kid` are inside the signed bytes, so neither can be stripped or swapped, and a legacy command without them keeps its exact bytes and signature.
+- Key ids and downgrade: the device holds at most two keys per scheme and picks the key by `kid`. An unknown or retired id is `unknown_key`. Once a device has an Ed25519 public key it refuses HMAC commands (`downgrade`) for good, so a leaked shared key cannot force a downgrade. Mixed mode (both accepted) exists only until the device first receives an Ed25519 key.
+- Key rotation over the signed channel (`feature.device_key_push`): the platform sends a `key.rotate` command signed with the key the device already trusts, never with the new one. A new HMAC key is sealed under the current key (HMAC-SHA256 keystream bound to the command nonce and key id, then the envelope signature authenticates it; the broker and a log reader see only the sealed value). An Ed25519 public key is not secret and is sent as is. The device keeps old and new until the first command signed with the new key arrives, and the platform keeps verifying both for the overlap (24 hours for HMAC) and promotes a pushed HMAC key only on a signed report that names it, so a lost command or ack cannot lock a device out. One rotation at a time per device; a rotation that is not confirmed within an hour can be redone. Key ids and states are visible to admins at `GET /api/devices/{id}/keys`; key material is never returned, logged or put in an audit row.
+- The sealing is plain XOR with an HMAC keystream, adequate for one 32 byte key per nonce, not a general AEAD. A device that stores keys in plain NVS (current firmware) is no safer than before; use flash encryption on production units.
 - The device rejects expired commands, commands with a nonce it has seen (it keeps a bounded recent-nonce window plus a monotonic counter), and any command with a bad signature.
 - Commands are idempotent by `command_id`. A repeated command gets the same ack and no second actuation.
 - The device sends an ack, then reports state. The cloud marks an action successful only after the reported state matches. A timeout is a failure, retried according to the action reliability rules (ARCHITECTURE.md section 7).
@@ -148,11 +151,12 @@ Commands to devices are never plain MQTT messages that anyone with broker access
 
 ## Firmware signing and OTA
 
-- Firmware images are signed offline with an Ed25519 key kept off the build server (hardware token or HSM). The device verifies the signature before switching boot partition.
+- Firmware images are signed offline with an Ed25519 key kept off the build server (hardware token or HSM). The device verifies the signature before switching boot partition. In this repository the platform signs the release manifest with `OTA_SIGNING_KEY` (an Ed25519 seed from a secret store, a different key from the command keys) and the device verifies the exact manifest text with the public key built in with `VP_OTA_PUBKEY`. The manifest binds the image hash and size, so the device checks the downloaded image against a signed value. Image signing for secure boot v2 is separate and hardware-side.
 - ESP32 secure boot v2 and flash encryption are enabled on production units.
 - Anti-rollback by a monotonic version counter. Dual partitions with automatic rollback if the new image does not confirm health.
 - OTA manifests are fetched over TLS and also signed, so a compromised CDN cannot push an image.
 - Staged rollout by percentage, with a kill switch flag.
+- Release rules on the cloud (`feature.ota`, `kill.ota`): `version_code` strictly increases and the anti-rollback counter never decreases. A rollback is a new release that ships the older image under a higher number and halts the releases above it. An admin of an organisation can pin one of its own devices to a release (audited); releases themselves are platform data and are managed by platform staff only. The device decides again on its own (signature, counter, minimum version, rollout bucket, size, idle and safe) and rolls back to the confirmed image if the new one does not confirm health in 5 minutes or resets before confirming.
 
 ## Provisioning and factory reset
 

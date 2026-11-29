@@ -1,12 +1,15 @@
-// Arduino only. Not wired into main yet: see docs/flashing.md, "OTA status".
+// Arduino glue for OTA. The decisions live in ota_policy.h (manifest and acceptance) and
+// ota_state.h (dual partition state machine), both host tested.
 //
-// What is implemented: the acceptance policy in ota_policy.h (kill flag, idle and safe,
-// anti-rollback counter, size, signature gate, hash match). What is not: the Ed25519
-// verifier (needs a library such as libsodium or monocypher) and the download loop. Until
-// those land, `ota_verifier()` returns the refuse-all verifier, so no image can be installed.
+// Not exercised on hardware: the download loop, the esp_ota_* partition calls, secure boot v2
+// and flash encryption are hardware-only (docs/VERIFICATION.md). What is wired here is the
+// verifier: with an OTA public key configured (`-DVP_OTA_PUBKEY=\"<64 hex>\"`, key id
+// `VP_OTA_KID`, default "ota1") images are accepted when their manifest signature verifies.
+// With no key configured every image is refused.
 #pragma once
 
 #include "ota_policy.h"
+#include "ota_state.h"
 
 namespace vp {
 

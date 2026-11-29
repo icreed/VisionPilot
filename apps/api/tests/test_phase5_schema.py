@@ -30,8 +30,12 @@ def test_single_alembic_head() -> None:
     root = Path(__file__).resolve().parents[1]
     config = Config(str(root / "alembic.ini"))
     config.set_main_option("script_location", str(root / "alembic"))
-    heads = ScriptDirectory.from_config(config).get_heads()
-    assert heads == [migration.revision]
+    script = ScriptDirectory.from_config(config)
+    heads = script.get_heads()
+    assert len(heads) == 1
+    # The phase 5 revision is still part of the one chain, whatever was added after it.
+    chain = {rev.revision for rev in script.walk_revisions()}
+    assert migration.revision in chain
 
 
 def test_check_sets_match_the_values_the_code_writes() -> None:

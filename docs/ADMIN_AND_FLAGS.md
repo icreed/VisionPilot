@@ -28,6 +28,8 @@ Each feature area has its own admin view, so an admin can answer "what is this u
 | Compliance | exports, deletions, retention | start or hold a deletion, extend retention for a legal hold |
 | AI features | feedback volume, custom detectors, model cost | cap spend, disable feature |
 
+Device keys and firmware: `feature.device_ed25519` (per-device Ed25519 command signing, off), `feature.device_key_push` (rotate keys over the signed channel, off) and `feature.ota` (firmware releases, staged rollout, pins, off) are risky and default off. `kill.ota` (default on) is read uncached and stops every offer at once when turned off. Platform staff manage releases at `/api/admin/firmware-releases` (create and sign, halt, resume, roll back, keyset pagination); org admins pin or preview a device at `/api/devices/{id}/ota-pin` and `/api/devices/{id}/ota`, and read key status at `/api/devices/{id}/keys`. Every change is audited (`firmware.release_created`, `firmware.rolled_back`, `device.ota_pinned`, `device.key_rotation_started`, `device.key_rotation_confirmed`, `device.command_key_activated`).
+
 Each view supports search, filters and keyset pagination, and can export a CSV (itself audited). Activity data is metadata by default. Viewing footage requires impersonation or an explicit, logged access grant.
 
 ## Suspend and quotas

@@ -140,8 +140,13 @@ Tested here: metrics text rendering and escaping, the `/metrics` flag, token and
 
 - [ ] `pio run` for the real board, then run on an ESP32: Wi-Fi, SNTP, MQTT over TLS with the pinned CA, last will, 60 second heartbeat, relay polarity, button override and 10 second factory reset.
 - [ ] Temporary AP provisioning: closes after 10 minutes or on success.
-- [ ] OTA: implement the Ed25519 verifier (the default refuses every image), then test download, dual partition rollback, anti-rollback counter, staged rollout, `kill.ota`, and document secure boot v2 and flash encryption.
-- [ ] Ed25519 command envelopes with key ids: not built. Needs a firmware verifier and a migration plan from HMAC.
+- [ ] OTA on hardware: build with `-DVP_OTA_PUBKEY`, write the download loop and `esp_ota_*` switching, then test a good image, a corrupt image (hash mismatch), a manifest signed by another key, an older version, a lower anti-rollback counter, an image that crashes before confirming (expect rollback after 2 boots), an image that boots but never confirms (expect rollback after 5 minutes), a power cut during download, and `kill.ota` off. The decision logic is host tested; none of this was run on a chip.
+- [ ] Secure boot v2 and flash encryption: follow the steps in docs/HARDWARE.md on a sacrificial board first. Not performed.
+- [ ] Time the Ed25519 verify on an ESP32 (a command should verify well inside the 30 second command lifetime; expect tens of milliseconds, not measured) and check the C++ verifier under a sanitizer build (`-fsanitize=address,undefined`), which was not run here.
+- [ ] Ed25519 provisioning and rotation on a real device: claim with `feature.device_ed25519` on, confirm `commandPublicKey` reaches NVS, send a relay command, then `POST /api/devices/{id}/rotate-key` with `hmac` and `ed25519`, power-cycle the device in the overlap and confirm the keys survive. The cloud side and the key ring logic are tested with a simulated device only.
+- [ ] Postgres: run `alembic upgrade head` on a real database for revision `a1c3e5f70912` (new device columns and `firmware_releases`). It was run upgrade, downgrade, upgrade on SQLite only.
+- [ ] OTA signing key: set `OTA_SIGNING_KEY` from a secret store in staging, create a release through `/api/admin/firmware-releases`, and verify its manifest with the public key printed by your own tooling. Tested with a fixed test seed only.
+- [ ] Connector with Ed25519 devices: run a connector against a real broker and a device on Ed25519, then rotate its key and confirm commands keep flowing before the connector's next key sync (the pending key is distributed ahead of time). Tested against a mock transport.
 - [ ] Batched MQTT bridge writes: not built. Measure write load with many devices first.
 - [ ] EMQX migration steps in docs/HARDWARE.md: run them once on a staging broker.
 - [ ] Third-party protocols: Shelly Gen1 and MQTT, Tasmota `cmnd/stat/tele`, Home Assistant MQTT discovery are not built. The existing HTTP adapters have not run against real devices.
@@ -198,9 +203,9 @@ Every `feature.*` flag named in docs/FEATURES.md and `.tasks/05-production-basic
 
 | Item | Why it is still open |
 | --- | --- |
-| P1-03 Ed25519 and key ids | Needs a firmware Ed25519 implementation and a hardware test. HMAC stays the only scheme. |
+| P1-03 Ed25519 and key ids | Closed in code and host tests. Open: run on an ESP32 and timing there. |
 | P1-06, P1-08 firmware on hardware, BLE glue, Web Bluetooth | No ESP32, no PlatformIO toolchain, no browser here. |
-| P1-07 signed OTA | Needs the Ed25519 verifier, a signing key ceremony and real flash partitions. |
+| P1-07 signed OTA | Verifier, manifest checks, state machine and cloud releases are closed in code and tests. Open: download loop, partition switching, secure boot v2, flash encryption and a signing key ceremony. |
 | P1-09 real broker run | No Mosquitto or Docker. |
 | P1-10 batched writes | Needs load numbers from a real broker and Postgres. Design is not justified without them. |
 | P1-12 to P1-14 other protocols | Large adapters (Shelly Gen1 and MQTT, Tasmota MQTT, HA discovery) that cannot be tested without the devices or a broker. |

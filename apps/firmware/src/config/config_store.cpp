@@ -25,6 +25,7 @@ bool load_config(DeviceConfig& cfg) {
   cfg.mqtt_username = get(p, "muser");
   cfg.mqtt_password = get(p, "mpass");
   cfg.signing_key_hex = get(p, "skey");
+  cfg.keyring_json = get(p, "keys");
   cfg.fail_safe_state = p.getBool("failsafe", false);
   uint32_t max_on = p.getUInt("maxon", 300);
   cfg.max_on_s = (max_on == 0 || max_on > kAbsoluteMaxOnSeconds) ? 300 : max_on;
@@ -44,6 +45,7 @@ bool save_config(const DeviceConfig& cfg) {
   p.putString("muser", cfg.mqtt_username.c_str());
   p.putString("mpass", cfg.mqtt_password.c_str());
   p.putString("skey", cfg.signing_key_hex.c_str());
+  p.putString("keys", cfg.keyring_json.c_str());
   p.putBool("failsafe", cfg.fail_safe_state);
   p.putUInt("maxon", cfg.max_on_s);
   p.end();
@@ -53,7 +55,7 @@ bool save_config(const DeviceConfig& cfg) {
 void wipe_config() {
   Preferences p;
   if (!p.begin(kNs, false)) return;
-  const char* keys[] = {"ssid", "wpass", "org", "dev", "mhost", "mport", "muser", "mpass", "skey"};
+  const char* keys[] = {"ssid", "wpass", "org", "dev", "mhost", "mport", "muser", "mpass", "skey", "keys"};
   for (const char* k : keys) p.remove(k);
   p.end();
 }

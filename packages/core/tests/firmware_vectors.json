@@ -100,6 +100,1184 @@
       "expect": "malformed"
     }
   ],
+  "ed25519": [
+    {
+      "name": "RFC 8032 test 1",
+      "message_hex": "",
+      "public_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "signature_hex": "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+      "valid": true
+    },
+    {
+      "name": "RFC 8032 test 2",
+      "message_hex": "72",
+      "public_hex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "signature_hex": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+      "valid": true
+    },
+    {
+      "name": "512 byte message, fixed seed",
+      "message_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+      "signature_hex": "738f8ff3f3bfe9b9ab5c2839646137075bc451368ee0414cd5106d3d756c1f7220b6b1d8e307012a87ba30ca2aa74205892fc202ff04bbd6f76e6ab19c148f0a",
+      "valid": true
+    },
+    {
+      "name": "one bit changed in the message",
+      "message_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636565666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+      "signature_hex": "738f8ff3f3bfe9b9ab5c2839646137075bc451368ee0414cd5106d3d756c1f7220b6b1d8e307012a87ba30ca2aa74205892fc202ff04bbd6f76e6ab19c148f0a",
+      "valid": false
+    },
+    {
+      "name": "one bit changed in R",
+      "message_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+      "signature_hex": "738f8ff3f33fe9b9ab5c2839646137075bc451368ee0414cd5106d3d756c1f7220b6b1d8e307012a87ba30ca2aa74205892fc202ff04bbd6f76e6ab19c148f0a",
+      "valid": false
+    },
+    {
+      "name": "wrong public key",
+      "message_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "public_hex": "22fc297792f0b6ffc0bfcfdb7edb0c0aa14e025a365ec0e342e86e3829cb74b6",
+      "signature_hex": "738f8ff3f3bfe9b9ab5c2839646137075bc451368ee0414cd5106d3d756c1f7220b6b1d8e307012a87ba30ca2aa74205892fc202ff04bbd6f76e6ab19c148f0a",
+      "valid": false
+    },
+    {
+      "name": "S + L (non canonical scalar)",
+      "message_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+      "signature_hex": "738f8ff3f3bfe9b9ab5c2839646137075bc451368ee0414cd5106d3d756c1f720d8aa735fe6a13825d57286d09a1211a892fc202ff04bbd6f76e6ab19c148f1a",
+      "valid": false
+    },
+    {
+      "name": "public key is not a curve point",
+      "message_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "public_hex": "0200000000000000000000000000000000000000000000000000000000000000",
+      "signature_hex": "738f8ff3f3bfe9b9ab5c2839646137075bc451368ee0414cd5106d3d756c1f7220b6b1d8e307012a87ba30ca2aa74205892fc202ff04bbd6f76e6ab19c148f0a",
+      "valid": false
+    }
+  ],
+  "keyed_commands": [
+    {
+      "name": "ed25519 command",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0001\",\"nonce\":\"nonce-key-0001\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"alg\":\"ed25519\",\"kid\":\"ed1\",\"signature\":\"3c5f2904611f814996b86c3cb77985ccdf38f9f1dc3f0d4c654558ad1b5ccd293637f60ab8efba4469b5d216800a3b074db4a70535d91cebcad694c586b0b704\"}",
+      "expect": "ok",
+      "action": "relay.set"
+    },
+    {
+      "name": "ed25519 exact replay",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0002\",\"nonce\":\"nonce-key-0002\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"alg\":\"ed25519\",\"kid\":\"ed1\",\"signature\":\"863bef360711914fe71a40365bcd8626fc1ac140ca45b3782da3527db7ee5aa51403418caa76caa89d6b1d7442d56c4d1301f6966cb3e39f848f39aa5ce9dc08\"}",
+      "expect": "ok",
+      "second": "replay",
+      "action": "relay.set"
+    },
+    {
+      "name": "ed25519 expired",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0003\",\"nonce\":\"nonce-key-0003\",\"issued_at\":1799999900,\"expires_at\":1799999930,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"alg\":\"ed25519\",\"kid\":\"ed1\",\"signature\":\"fb0fdaab71c169673b91385fdb5649043ba87eead7a888ffec730d3c2da3993c7a81c171bba6f4f30af0488c68e874ed0e7af44cd09dd13f789766277638280c\"}",
+      "expect": "expired"
+    },
+    {
+      "name": "ed25519 issued far in the future",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0004\",\"nonce\":\"nonce-key-0004\",\"issued_at\":1800001000,\"expires_at\":1800001030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"alg\":\"ed25519\",\"kid\":\"ed1\",\"signature\":\"277f2846ec417aa1d463d5c4b5171735a78d6e5b986b0eaba2d734088824349c7bc4b2068d777d792015f2f4e627cf8207ed3e3265469a885fb5b9d4d8fbf80d\"}",
+      "expect": "not_yet_valid"
+    },
+    {
+      "name": "ed25519 wrong key id",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0005\",\"nonce\":\"nonce-key-0005\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"alg\":\"ed25519\",\"kid\":\"ed9\",\"signature\":\"89049dd566309840dce3f2a5519c1dd7fce3f388c50ba37349588858e56a872525758da84cb86e1f039228146aaaad9a2a2a11ab9ea3bc0dac53e22b2905170b\"}",
+      "expect": "unknown_key"
+    },
+    {
+      "name": "ed25519 tampered params",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\": \"dev_fixture0001\", \"command_id\": \"cmd-key-0006\", \"nonce\": \"nonce-key-0006\", \"issued_at\": 1800000000, \"expires_at\": 1800000030, \"action\": \"relay.set\", \"params\": {\"state\": true, \"duration_s\": 3000}, \"alg\": \"ed25519\", \"kid\": \"ed1\", \"signature\": \"89f7c7443151b6c0326d92aebfd74986b06d889c3274a32605860dc335f5e6d6e5dfdd6024585f8adf5ebc3c4c1a6301383a93cd69e5c5815d9cbb3c7fc4060c\"}",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "ed25519 key id swapped to another held key",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          },
+          {
+            "kid": "ed2",
+            "public_hex": "22fc297792f0b6ffc0bfcfdb7edb0c0aa14e025a365ec0e342e86e3829cb74b6"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\": \"dev_fixture0001\", \"command_id\": \"cmd-key-0007\", \"nonce\": \"nonce-key-0007\", \"issued_at\": 1800000000, \"expires_at\": 1800000030, \"action\": \"relay.set\", \"params\": {\"state\": true, \"duration_s\": 30}, \"alg\": \"ed25519\", \"kid\": \"ed2\", \"signature\": \"5b87274d2ddc6fb9b86e10a59a4d869fdf35572dd9e530af50878efef4aa992fe4b71e187ceb3a001e79f2df63426f34a88fa0668d58422b2276c740c63e8003\"}",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "unknown algorithm",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\": \"dev_fixture0001\", \"command_id\": \"cmd-key-0008\", \"nonce\": \"nonce-key-0008\", \"issued_at\": 1800000000, \"expires_at\": 1800000030, \"action\": \"relay.set\", \"params\": {\"state\": true, \"duration_s\": 30}, \"alg\": \"rsa\", \"kid\": \"ed1\", \"signature\": \"defc9420fb2f2ead1e5caa68d035638e0859fa609f233af3347344ce103be07a710db7ece9a4732bb76e36bbaec411e3ad4ecf0b2a40ed0f27c63ca15726f40c\"}",
+      "expect": "malformed"
+    },
+    {
+      "name": "key id without algorithm",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\": \"dev_fixture0001\", \"command_id\": \"cmd-key-0009\", \"nonce\": \"nonce-key-0009\", \"issued_at\": 1800000000, \"expires_at\": 1800000030, \"action\": \"relay.set\", \"params\": {\"state\": true, \"duration_s\": 30}, \"kid\": \"ed1\", \"signature\": \"05985bd2143943548866cf24d94c882f7628b34833d22596c5932a7c206d845530cf4186da7818cf388f07ae7e81e21628f0cdea5455e50ad92aa2ae8098cd06\"}",
+      "expect": "malformed"
+    },
+    {
+      "name": "null algorithm and key id",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\": \"dev_fixture0001\", \"command_id\": \"cmd-key-0010\", \"nonce\": \"nonce-key-0010\", \"issued_at\": 1800000000, \"expires_at\": 1800000030, \"action\": \"relay.set\", \"params\": {\"state\": true, \"duration_s\": 30}, \"alg\": null, \"kid\": null, \"signature\": \"e949016e1f6a2fb39526e971943f3ba02164f46eec6c76d88124543390ad2443f30beb1a566d7943951dc1174778cd1a85acf694be68d2e1ac600ba8be61c40b\"}",
+      "expect": "malformed"
+    },
+    {
+      "name": "ed25519 for another device",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\":\"dev_fixture0002\",\"command_id\":\"cmd-key-0011\",\"nonce\":\"nonce-key-0011\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":5},\"alg\":\"ed25519\",\"kid\":\"ed1\",\"signature\":\"383aa5e9b2d69cbda7d9fa84ed89d95fd224c2c81fb37c5dd8b3e70e80be4d0d831691c9af7d549ef7a44adf91877e066b227bb2938e10749d15edd20671460f\"}",
+      "expect": "wrong_device"
+    },
+    {
+      "name": "ed25519 command with no Ed25519 key installed",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0012\",\"nonce\":\"nonce-key-0012\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"alg\":\"ed25519\",\"kid\":\"ed1\",\"signature\":\"3bd3ee7e0ac818e8fd65a8e7ffe8d5006651caef0e57d5b10b073a6b16e7c563612f412def4be8a37fd980e2eeae0d832fd77cf92d00ace4639344b55de4ed07\"}",
+      "expect": "unknown_key"
+    },
+    {
+      "name": "downgrade: legacy HMAC where Ed25519 is required",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0013\",\"nonce\":\"nonce-key-0013\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"signature\":\"1c2d2d8aca4e02e91c0a2ed0b68710d73814edebdabfd269c84457035f0a68a9\"}",
+      "expect": "downgrade"
+    },
+    {
+      "name": "downgrade: HMAC with key id where Ed25519 is required",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0014\",\"nonce\":\"nonce-key-0014\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"signature\":\"00edc724799b1a22bf65866b150b8a0dfea24e294953a444b85964760bf330c6\"}",
+      "expect": "downgrade"
+    },
+    {
+      "name": "downgrade: alg and kid stripped from an Ed25519 command",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": true
+      },
+      "message": "{\"device_id\": \"dev_fixture0001\", \"command_id\": \"cmd-key-0015\", \"nonce\": \"nonce-key-0015\", \"issued_at\": 1800000000, \"expires_at\": 1800000030, \"action\": \"relay.set\", \"params\": {\"state\": true, \"duration_s\": 30}, \"signature\": \"d00aac2ab0e790143308ebf22ca856c51cb62a7d508f91958a2a4013622c40d1a6f45ede02cf2e9f020f05aa52747ad898f2b23d1aa58dbe899a4eb527b26702\"}",
+      "expect": "downgrade"
+    },
+    {
+      "name": "migration: legacy HMAC still accepted before Ed25519 is required",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": false
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0016\",\"nonce\":\"nonce-key-0016\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"signature\":\"0d942a865e12838e9a100a7f1317c6352038486c0cc00ebaf5c69b7b91bff092\"}",
+      "expect": "ok",
+      "action": "relay.set"
+    },
+    {
+      "name": "migration: Ed25519 accepted next to HMAC",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [
+          {
+            "kid": "ed1",
+            "public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+          }
+        ],
+        "require_ed25519": false
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0017\",\"nonce\":\"nonce-key-0017\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"alg\":\"ed25519\",\"kid\":\"ed1\",\"signature\":\"47e53329dd985d44bd8ed78168d9858ab201dd2b64d26c19120b0c1b2e6027983cc33619b8ab9540abb9e3a382ac7d8217f942487270723ac7f82da2e754ee01\"}",
+      "expect": "ok",
+      "action": "relay.set"
+    },
+    {
+      "name": "HMAC with key id",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          },
+          {
+            "kid": "k2",
+            "key_hex": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0018\",\"nonce\":\"nonce-key-0018\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"signature\":\"bf81ae787015c48566b13043d106cfbda6dcc3aa9517cfbcf67f6278f2634a03\"}",
+      "expect": "ok",
+      "action": "relay.set"
+    },
+    {
+      "name": "HMAC legacy while two keys held",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          },
+          {
+            "kid": "k2",
+            "key_hex": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0019\",\"nonce\":\"nonce-key-0019\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"signature\":\"d594a70796be5520f64a5f3d72984e389b73f47205694fe045e02adea5e49c9d\"}",
+      "expect": "ok",
+      "action": "relay.set"
+    },
+    {
+      "name": "HMAC unknown key id",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          },
+          {
+            "kid": "k2",
+            "key_hex": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0020\",\"nonce\":\"nonce-key-0020\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"alg\":\"hmac-sha256\",\"kid\":\"k3\",\"signature\":\"421805be0cb734c6bb78a7cf24a3c16f65b7b3fd7a60921213072be28a08314f\"}",
+      "expect": "unknown_key"
+    },
+    {
+      "name": "HMAC key id with the wrong key",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          },
+          {
+            "kid": "k2",
+            "key_hex": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0021\",\"nonce\":\"nonce-key-0021\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"signature\":\"9f1ff496f9851382aaa468d30920e39c788695360c571a63856740cf54bece54\"}",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "HMAC legacy key retired",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "k2",
+            "key_hex": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0022\",\"nonce\":\"nonce-key-0022\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":30},\"signature\":\"ebef5f8d6e8fac403701b0519f754f8da27d28f180a9d2bb96737fb361b7cc60\"}",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "key.rotate command",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0023\",\"nonce\":\"nonce-key-0023\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"key.rotate\",\"params\":{\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"key\":\"a337a39b617425290e546a9f85b788d1d107d06cc7c550c4eb0c0e68ed145334\",\"skid\":\"\"},\"signature\":\"da8d191daef6d1439f72d063f3006b8d0887ffeed696949684e7d623170eb305\"}",
+      "expect": "ok",
+      "action": "key.rotate"
+    },
+    {
+      "name": "key.rotate with a non hex key",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0024\",\"nonce\":\"nonce-key-0024\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"key.rotate\",\"params\":{\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"key\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\",\"skid\":\"\"},\"signature\":\"1a736f77b25d27bb83ebae86e58690e77fba5fd82a80c706892bf903b4554422\"}",
+      "expect": "bad_params"
+    },
+    {
+      "name": "key.rotate with an extra parameter",
+      "ring": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0025\",\"nonce\":\"nonce-key-0025\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"key.rotate\",\"params\":{\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"key\":\"a337a39b617425290e546a9f85b788d1d107d06cc7c550c4eb0c0e68ed145334\",\"skid\":\"\",\"extra\":1},\"signature\":\"b6145225814707a296cd0425700f7976c2359d78f717adcffd8bf2a5792fc743\"}",
+      "expect": "bad_params"
+    }
+  ],
+  "rotation_flows": [
+    {
+      "name": "HMAC key rotation with overlap",
+      "initial": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "steps": [
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0001\",\"nonce\":\"nonce-flw-0001\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"key.rotate\",\"params\":{\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"key\":\"4096251a097b4332c5eb73a418ef648ab976c326c522330dc1d4a0bb1de23898\",\"skid\":\"\"},\"signature\":\"2fb68adeef1464c1e3ef0a1730f4104cae556c8af94e868c9130c4ac48cc066f\"}",
+          "expect": "ok",
+          "after": {
+            "hmac_kids": [
+              "",
+              "k2"
+            ],
+            "ed25519_kids": [],
+            "require_ed25519": false
+          }
+        },
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0002\",\"nonce\":\"nonce-flw-0002\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":5},\"signature\":\"e568efac8f5113df58d46afcb414d66af747e30d6ac807c3f563c6e9595f568f\"}",
+          "expect": "ok",
+          "after": {
+            "hmac_kids": [
+              "",
+              "k2"
+            ],
+            "ed25519_kids": [],
+            "require_ed25519": false
+          }
+        },
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0003\",\"nonce\":\"nonce-flw-0003\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":5},\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"signature\":\"0e77a0816639917ff80252eb147604905eb29b9484690d00eb9e18bbfada81d0\"}",
+          "expect": "ok",
+          "after": {
+            "hmac_kids": [
+              "k2"
+            ],
+            "ed25519_kids": [],
+            "require_ed25519": false
+          }
+        },
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0004\",\"nonce\":\"nonce-flw-0004\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":5},\"signature\":\"5264da37b87855b7d79c79a7dd28fa0bf71ced2090368ef5ed3d656ef30e29f8\"}",
+          "expect": "bad_signature",
+          "after": {
+            "hmac_kids": [
+              "k2"
+            ],
+            "ed25519_kids": [],
+            "require_ed25519": false
+          }
+        },
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0005\",\"nonce\":\"nonce-flw-0005\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":5},\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"signature\":\"f1f6634b685cb3459fb4aedea50136cd869336ed942c59852e4e80dd55ab9e16\"}",
+          "expect": "ok",
+          "after": {
+            "hmac_kids": [
+              "k2"
+            ],
+            "ed25519_kids": [],
+            "require_ed25519": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "rotate retry with the same key is idempotent",
+      "initial": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "steps": [
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0006\",\"nonce\":\"nonce-flw-0006\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"key.rotate\",\"params\":{\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"key\":\"c437bc5a4086b5a2027b8a9dcc61ed75dba880dd12cbfc32f3db777d32c50e09\",\"skid\":\"\"},\"signature\":\"26355cc8338176f7d7e3bbc441d29b2b95d95d06e7f6d5ced1ad221ac9f0b719\"}",
+          "expect": "ok",
+          "after": {
+            "hmac_kids": [
+              "",
+              "k2"
+            ],
+            "ed25519_kids": [],
+            "require_ed25519": false
+          }
+        },
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0007\",\"nonce\":\"nonce-flw-0007\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"key.rotate\",\"params\":{\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"key\":\"582627f5cc1fb8ec52a07eb6621444bd57655fcb214118cd2c581c59fe7e3b11\",\"skid\":\"\"},\"signature\":\"5ea77c26ffc84a4ffe35199ccc018960aee352ea4b526aac7c0119ea8d4cbeb8\"}",
+          "expect": "ok",
+          "after": {
+            "hmac_kids": [
+              "",
+              "k2"
+            ],
+            "ed25519_kids": [],
+            "require_ed25519": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "rotate sealed under a key the device does not hold is refused",
+      "initial": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "steps": [
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0008\",\"nonce\":\"nonce-flw-0008\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"key.rotate\",\"params\":{\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"key\":\"f4df2f782e82b6c040c72a82bd6debe77796c22a26f3bd989509f81054b465f6\",\"skid\":\"k9\"},\"signature\":\"a2510e94c631c8bb7787e7c5148dc829df28257c87bbd3fea50ac25c13d64393\"}",
+          "expect": "bad_params",
+          "after": {
+            "hmac_kids": [
+              ""
+            ],
+            "ed25519_kids": [],
+            "require_ed25519": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "rotate signed with a wrong key does not install anything",
+      "initial": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "steps": [
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0009\",\"nonce\":\"nonce-flw-0009\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"key.rotate\",\"params\":{\"alg\":\"hmac-sha256\",\"kid\":\"k2\",\"key\":\"1a23cd6fdfb69134abf08bbd294f95d9b5b66d7dfa3d1f8f5c9bd0a21173af15\",\"skid\":\"\"},\"signature\":\"e0e110855c5897f6e00211c58b8ce536a1fe484bfdb654eb596c33d96142acce\"}",
+          "expect": "bad_signature",
+          "after": {
+            "hmac_kids": [
+              ""
+            ],
+            "ed25519_kids": [],
+            "require_ed25519": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "Ed25519 key installed over the HMAC channel, then rotated, then HMAC refused",
+      "initial": {
+        "hmac": [
+          {
+            "kid": "",
+            "key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+          }
+        ],
+        "ed25519": [],
+        "require_ed25519": false
+      },
+      "steps": [
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0030\",\"nonce\":\"nonce-key-0030\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"key.rotate\",\"params\":{\"alg\":\"ed25519\",\"kid\":\"ed1\",\"key\":\"2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\",\"skid\":\"\"},\"signature\":\"3cb5a877df3c1aa8ab79125db08adc46cc67eead3d7163a2476b4e0ff2c81d07\"}",
+          "expect": "ok",
+          "after": {
+            "hmac_kids": [
+              ""
+            ],
+            "ed25519_kids": [
+              "ed1"
+            ],
+            "require_ed25519": true
+          }
+        },
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0031\",\"nonce\":\"nonce-flw-0031\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":5},\"signature\":\"eaab1bb0333dc3376e429e34eedb2e663db79be3cd93d29a005ea8a851e8b539\"}",
+          "expect": "downgrade",
+          "after": {
+            "hmac_kids": [
+              ""
+            ],
+            "ed25519_kids": [
+              "ed1"
+            ],
+            "require_ed25519": true
+          }
+        },
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-key-0032\",\"nonce\":\"nonce-key-0032\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"key.rotate\",\"params\":{\"alg\":\"ed25519\",\"kid\":\"ed2\",\"key\":\"22fc297792f0b6ffc0bfcfdb7edb0c0aa14e025a365ec0e342e86e3829cb74b6\",\"skid\":\"\"},\"alg\":\"ed25519\",\"kid\":\"ed1\",\"signature\":\"21898cf239440ea856811256ee7812820eaea84369c43e49f074340dd69a160380ac5e3e079dd7b0c8dd289e7342ddf05a96b40d03888159fd054d652379e107\"}",
+          "expect": "ok",
+          "after": {
+            "hmac_kids": [
+              ""
+            ],
+            "ed25519_kids": [
+              "ed1",
+              "ed2"
+            ],
+            "require_ed25519": true
+          }
+        },
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0033\",\"nonce\":\"nonce-flw-0033\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":5},\"alg\":\"ed25519\",\"kid\":\"ed1\",\"signature\":\"979ba3bd2b4ab768908885155147ab6e85b81b107f02d23a6f5eea3c784f1c2ea0f0517546db419502f5dfbe78b8a35a483e6df5bbb754efbc762984062e730a\"}",
+          "expect": "ok",
+          "after": {
+            "hmac_kids": [
+              ""
+            ],
+            "ed25519_kids": [
+              "ed1",
+              "ed2"
+            ],
+            "require_ed25519": true
+          }
+        },
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0034\",\"nonce\":\"nonce-flw-0034\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":5},\"alg\":\"ed25519\",\"kid\":\"ed2\",\"signature\":\"c611118abe1db9c6980585ad36c118813816aa6a9c4ce50210c84c5051420f020bd11c01ecd1e8566376c0d367aa7825792b8641f861d218b3ac176790ad6301\"}",
+          "expect": "ok",
+          "after": {
+            "hmac_kids": [
+              ""
+            ],
+            "ed25519_kids": [
+              "ed2"
+            ],
+            "require_ed25519": true
+          }
+        },
+        {
+          "message": "{\"device_id\":\"dev_fixture0001\",\"command_id\":\"cmd-flw-0035\",\"nonce\":\"nonce-flw-0035\",\"issued_at\":1800000000,\"expires_at\":1800000030,\"action\":\"relay.set\",\"params\":{\"state\":true,\"duration_s\":5},\"alg\":\"ed25519\",\"kid\":\"ed1\",\"signature\":\"ae41e61fb7396ff9bd110158d40b228b5121225fca70792f8f7ac2475e7bbcc7de96b11549202a17d2564e5f87aaab7ebe2f5179ca6d5de8e9acdf7872da7a0a\"}",
+          "expect": "unknown_key",
+          "after": {
+            "hmac_kids": [
+              ""
+            ],
+            "ed25519_kids": [
+              "ed2"
+            ],
+            "require_ed25519": true
+          }
+        }
+      ]
+    }
+  ],
+  "seals": [
+    {
+      "current_key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+      "nonce": "nonce-seal-0000",
+      "kid": "k2",
+      "new_key_hex": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
+      "sealed_hex": "6154a702c9fcb3f2287e20eb0438cf5653c6785fa0e2497fd4c15855395d4bde"
+    },
+    {
+      "current_key_hex": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
+      "nonce": "nonce-seal-0001",
+      "kid": "key-7.b",
+      "new_key_hex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+      "sealed_hex": "1cbdcc8fa1c49a56c2da9d76d9cbd91008e0861289e5a78e17ee3cf1c894f8bc"
+    }
+  ],
+  "ota": [
+    {
+      "name": "valid signed manifest",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "5e822bd09784b7ff9dc83abd8ee7dc7e1fa1386d1e67beddc8b54e92187402f7e83f48ee5bee959e7a3d3251606a7a22dbeef21cb90d15920a464192e83cc905",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "accept"
+    },
+    {
+      "name": "halted by kill.ota",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "5e822bd09784b7ff9dc83abd8ee7dc7e1fa1386d1e67beddc8b54e92187402f7e83f48ee5bee959e7a3d3251606a7a22dbeef21cb90d15920a464192e83cc905",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": true,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "halted"
+    },
+    {
+      "name": "device busy",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "5e822bd09784b7ff9dc83abd8ee7dc7e1fa1386d1e67beddc8b54e92187402f7e83f48ee5bee959e7a3d3251606a7a22dbeef21cb90d15920a464192e83cc905",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": false,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "not_idle"
+    },
+    {
+      "name": "tampered size",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000001,\"version_code\":5}",
+      "signature": "5e822bd09784b7ff9dc83abd8ee7dc7e1fa1386d1e67beddc8b54e92187402f7e83f48ee5bee959e7a3d3251606a7a22dbeef21cb90d15920a464192e83cc905",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "bad_signature"
+    },
+    {
+      "name": "signature from another key",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "8f687f7bb8c5bb8a9708f9eb45cfaf8ca871fb1de19dcf2990359fdad11c75db9b64c9c9e4d196f00bc25e7d92da6daf72d4488f3985cad9129d5a6ca8fd1309",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "bad_signature"
+    },
+    {
+      "name": "unknown key id",
+      "manifest": "{\"kid\":\"ota9\",\"rollback_counter\":2,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "a853c8b77d176601929e7ecdde35e97472618e1e611a1fb1c1e4f73e944950a47bfce88739a4f527f5e7d5bde4844bbf493b3da311db480096eee26b4941d401",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "bad_signature"
+    },
+    {
+      "name": "same version again",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":4}",
+      "signature": "088508c3ed30c04c3d4a572ceb7ebdff668481ccb40d4ed56db2c8afab42f8cf5c93ee65f5879c2ef65bd38a02dee5654b86d39d2cff361e7c4b84f40d211005",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "rollback"
+    },
+    {
+      "name": "older version",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":3}",
+      "signature": "d09c59e75049289333a7c799289babcf55a2ecbcd7a4e6e28745ceb2f97b430dfb9a6d29b5c71437e86c726b5ae19530206907c4d10a77b44987ba53fa8e4900",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "rollback"
+    },
+    {
+      "name": "anti rollback counter lower than the device's",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":0,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "0972fc88758bc2a9db90e0e366a09e87de9fb60867de33e89c147ef99a512a403f174120137fed11be08c93e8361256b52715f6864f27a0e4051f46d10a55003",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "rollback"
+    },
+    {
+      "name": "version blocked after a failed boot",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "5e822bd09784b7ff9dc83abd8ee7dc7e1fa1386d1e67beddc8b54e92187402f7e83f48ee5bee959e7a3d3251606a7a22dbeef21cb90d15920a464192e83cc905",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 5,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "blocked"
+    },
+    {
+      "name": "needs an intermediate build first",
+      "manifest": "{\"kid\":\"ota1\",\"min_version_code\":5,\"rollback_counter\":2,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "a273d1256d964f06c2e652cdd34664916092dc3d034f9d0ec97dac7db627de5aa580c0569d41e94dad19af0db0e3290c929b177eff0d4265a36e63f8c2dc6900",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "below_min_version"
+    },
+    {
+      "name": "outside the staged rollout share",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"rollout_pct\":0,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "c2218dd213da6798fe06296901a0734b65bff91a4c0ff2baae58208bb9863dca04154efef105ffe0e2b567abd97f0981e023c7c8cfdc5544314d0886b0c1da08",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "not_in_rollout"
+    },
+    {
+      "name": "inside the staged rollout share",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"rollout_pct\":100,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "e821a82e2ba96e8939fa85289f7e04c49faeb1c569e40c234d1260b4b63a8dff27fa6a6f7d13cb8668c205de892b15752993960a55a8db78cdcc35ca49a1fe04",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "accept"
+    },
+    {
+      "name": "image larger than the partition",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "5e822bd09784b7ff9dc83abd8ee7dc7e1fa1386d1e67beddc8b54e92187402f7e83f48ee5bee959e7a3d3251606a7a22dbeef21cb90d15920a464192e83cc905",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 500000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "too_large"
+    },
+    {
+      "name": "signed but not a manifest",
+      "manifest": "{\"size\":1}",
+      "signature": "56ddffbb4e0c05da41fdd819f591c042db9b7d3901ee17af092667d14bb1efcbb08e74df7675a48a1b0d601852d219e5fd66471f93cd252d75d4fd9147f81607",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "bad_manifest"
+    },
+    {
+      "name": "rollout share includes this device's bucket",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"rollout_pct\":15,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "feba541a58d48c6c74640092c552ee368eae59739714ae5399d3ab3276af14101baaab11b9ed76772b3d444311e3bc411143e5a61643f4f774cb6675641fc308",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0001"
+      },
+      "expect": "accept"
+    },
+    {
+      "name": "rollout share excludes this device's bucket",
+      "manifest": "{\"kid\":\"ota1\",\"rollback_counter\":2,\"rollout_pct\":15,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":1000000,\"version_code\":5}",
+      "signature": "feba541a58d48c6c74640092c552ee368eae59739714ae5399d3ab3276af14101baaab11b9ed76772b3d444311e3bc411143e5a61643f4f774cb6675641fc308",
+      "keys": [
+        {
+          "kid": "ota1",
+          "public_hex": "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56"
+        }
+      ],
+      "ctx": {
+        "halted": false,
+        "idle_and_safe": true,
+        "current_version_code": 4,
+        "max_image_size": 2000000,
+        "rollback_counter": 1,
+        "blocked_version_code": 0,
+        "device_id": "dev_fixture0002"
+      },
+      "expect": "not_in_rollout"
+    }
+  ],
   "acks": [
     {
       "input": {
@@ -133,6 +1311,18 @@
         "ts": 1800000000
       },
       "expected": "{\"command_id\":\"cmd-on-0003\",\"device_id\":\"dev_fixture0001\",\"reason\":\"bad \\\"reason\\\" é\",\"signature\":\"b40fc7fffa916634dbfa572378b920d48a1dabffe09d1a575d1b6687c77120bd\",\"state\":null,\"status\":\"rejected\",\"ts\":1800000000}"
+    },
+    {
+      "input": {
+        "command_id": "cmd-on-0004",
+        "accepted": true,
+        "state": true,
+        "reason": null,
+        "kid": "k2",
+        "device_id": "dev_fixture0001",
+        "ts": 1800000000
+      },
+      "expected": "{\"command_id\":\"cmd-on-0004\",\"device_id\":\"dev_fixture0001\",\"kid\":\"k2\",\"reason\":null,\"signature\":\"eef5602280e83425c506cbe748cab309eb1c236454ca776307cecffa8b5d393c\",\"state\":true,\"status\":\"accepted\",\"ts\":1800000000}"
     }
   ],
   "states": [
@@ -222,6 +1412,20 @@
         "ts": 1800000000
       },
       "expected": "{\"device_id\":\"dev_fixture0001\",\"firmware_version\":\"0.3.0\",\"online\":true,\"override\":true,\"power_w\":null,\"relay_on\":true,\"rssi\":-55,\"safety_timers\":{\"link_silent_s\":7,\"on_remaining_s\":42,\"override_remaining_s\":300},\"signature\":\"34a87d7227b0f2c525165cb6b08a33af88e9c96ee181a4e49aab87ba7206d1be\",\"ts\":1800000000,\"uptime_s\":99}"
+    },
+    {
+      "input": {
+        "relay_on": false,
+        "online": true,
+        "firmware_version": "0.4.0",
+        "uptime_s": 5,
+        "rssi": -60,
+        "override": false,
+        "kid": "k2",
+        "device_id": "dev_fixture0001",
+        "ts": 1800000000
+      },
+      "expected": "{\"device_id\":\"dev_fixture0001\",\"firmware_version\":\"0.4.0\",\"kid\":\"k2\",\"online\":true,\"override\":false,\"power_w\":null,\"relay_on\":false,\"rssi\":-60,\"signature\":\"0d18c4fbb7d28360b9dae0a6e1048b6d98e359408e8020d56c42621d28be5dd0\",\"ts\":1800000000,\"uptime_s\":5}"
     }
   ]
 }

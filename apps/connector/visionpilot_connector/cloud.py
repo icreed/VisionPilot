@@ -10,6 +10,7 @@ from typing import Protocol
 import httpx
 from visionpilot_core import connector as proto
 from visionpilot_core.devices import topics
+from visionpilot_core.devices.command_keys import Ed25519Key, HmacKey, VerifierKeys
 from visionpilot_core.devices.protocol import Rejection
 
 from . import __version__
@@ -39,7 +40,7 @@ class CloudApi(Protocol):
         self, source_id: str, jpeg: bytes, captured_at: float, motion: float = 0.0
     ) -> None: ...
 
-    async def fetch_device_keys(self) -> dict[str, list[bytes]]: ...
+    async def fetch_device_keys(self) -> dict[str, list[bytes] | VerifierKeys]: ...
 
 
 async def claim(api_url: str, token: str, *, client: httpx.AsyncClient | None = None) -> Credential:
@@ -229,13 +230,15 @@ class CloudClient:
         if response.status_code >= 400:
             raise CloudRejected(f"clip upload refused with HTTP {response.status_code}")
 
-    async def fetch_device_keys(self) -> dict[str, list[bytes]]:
+    async def fetch_device_keys(self) -> dict[str, list[bytes] | VerifierKeys]:
         """Fetch and open the device keys sealed for this connector, page by page.
 
-        Returns ``{device_id: [current, previous?]}``. A key that does not authenticate is
-        skipped. Keys are never logged and the caller keeps them in memory only.
+        Returns ``{device_id: [current, previous?]}`` for a device that only has the legacy
+        key. A device with key ids, a pushed key or Ed25519 keys gets a ``VerifierKeys``.
+        A key that does not authenticate is skipped. Keys are never logged and the caller
+        keeps them in memory only.
         """
-        result: dict[str, list[bytes]] = {}
+        result: dict[str, list[bytes] | VerifierKeys] = {}
         after = ""
         for _ in range(1000):  # hard bound on pages
             request = proto.sign_request(
@@ -268,6 +271,7 @@ class CloudClient:
                 if current is None:
                     continue
                 keys = [current]
+                key_set = VerifierKeys(hmac=[HmacKey(entry.key_id, current)])
                 if entry.previous_wrapped:
                     previous = proto.unwrap_device_key(
                         self._key,
@@ -279,7 +283,29 @@ class CloudClient:
                     )
                     if previous is not None:
                         keys.append(previous)
-                result[entry.device_id] = keys
+                        key_set.hmac.append(HmacKey(entry.previous_key_id, previous))
+                if entry.pending_wrapped and entry.pending_key_id:
+                    pending = proto.unwrap_device_key(
+                        self._key,
+                        entry.pending_wrapped,
+                        connector_id=self._credential.connector_id,
+                        device_id=entry.device_id,
+                        version=entry.version,
+                        slot="pending",
+                    )
+                    if pending is not None:
+                        key_set.hmac.append(HmacKey(entry.pending_key_id, pending))
+                key_set.ed25519 = [
+                    Ed25519Key(k.kid, bytes.fromhex(k.public_key)) for k in entry.command_keys
+                ]
+                key_set.require_ed25519 = entry.require_ed25519
+                legacy = (
+                    entry.key_id is None
+                    and not entry.pending_wrapped
+                    and not entry.command_keys
+                    and not entry.require_ed25519
+                )
+                result[entry.device_id] = keys if legacy else key_set
             if reply.next_cursor is None:
                 return result
             after = reply.next_cursor

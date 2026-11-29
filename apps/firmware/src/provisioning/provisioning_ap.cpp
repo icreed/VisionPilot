@@ -9,6 +9,7 @@
 #include "../config/ca_cert.h"
 #include "../config/config_store.h"
 #include "../protocol/json.h"
+#include "../protocol/keyring.h"
 #include "provisioning.h"
 
 namespace vp {
@@ -51,6 +52,13 @@ bool claim(DeviceConfig& cfg, const std::string& token) {
   cfg.mqtt_username = text("mqttUsername");
   cfg.mqtt_password = text("mqttPassword");
   cfg.signing_key_hex = text("signingKey");
+  // Present only when the platform issues Ed25519 commands for this device.
+  cfg.keyring_json.clear();
+  if (!text("commandPublicKey").empty()) {
+    KeyRing ring = KeyRing::legacy(cfg.signing_key_hex);
+    if (ring.add_ed25519(text("commandKeyId"), text("commandPublicKey")))
+      cfg.keyring_json = keyring_to_json(ring);
+  }
   // brokerUrl looks like mqtts://host:8883
   std::string broker = text("brokerUrl");
   size_t scheme = broker.find("://");

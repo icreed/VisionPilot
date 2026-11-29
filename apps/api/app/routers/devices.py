@@ -35,6 +35,9 @@ from ..schemas import (
     DeviceCommandOut,
     DeviceCommandRequest,
     DeviceCreate,
+    DeviceKeyRotateIn,
+    DeviceKeyRotateOut,
+    DeviceKeyStatusOut,
     DeviceOut,
     DeviceProvisionOut,
     DeviceStateOut,
@@ -49,6 +52,8 @@ from ..services.netguard import UnsafeUrl, resolve_public_url
 
 FLAG = "feature.devices"
 CERT_FLAG = "feature.device_client_certs"
+KEY_PUSH_FLAG = "feature.device_key_push"
+ED25519_FLAG = devices.FLAG_ED25519
 
 router = APIRouter(
     prefix="/devices",
@@ -128,6 +133,18 @@ async def _load_owned(session: SessionDep, user: CurrentUserDep, device_id: str)
 def _broker_url() -> str:
     settings = get_settings()
     return settings.MQTT_PUBLIC_URL or settings.MQTT_URL
+
+
+async def _flag_enabled(
+    request: Request, session: SessionDep, user: CurrentUserDep, key: str
+) -> bool:
+    plan = (await session.execute(select_plan(user.org_id))).scalar_one_or_none()
+    ctx = EvalContext(user_id=user.id, org_id=user.org_id, plan=plan)
+    return bool(await request.app.state.flags.is_enabled(session, key, ctx))
+
+
+def select_plan(org_id: str) -> sa.Select:
+    return sa.select(Organization.plan).where(Organization.id == org_id)
 
 
 def _bad_request(detail: str) -> HTTPException:
@@ -370,8 +387,17 @@ async def claim_device(
         ctx = EvalContext(org_id=device.org_id, plan=plan)
         return await request.app.state.flags.is_enabled(session, FLAG, ctx)
 
+    async def _ed25519_on(device: Device) -> bool:
+        plan = (
+            await session.execute(
+                sa.select(Organization.plan).where(Organization.id == device.org_id)
+            )
+        ).scalar_one_or_none()
+        ctx = EvalContext(org_id=device.org_id, plan=plan)
+        return await request.app.state.flags.is_enabled(session, ED25519_FLAG, ctx)
+
     credentials = await devices.claim_device(
-        session, body.token, broker_url=_broker_url(), allowed=_flag_on
+        session, body.token, broker_url=_broker_url(), allowed=_flag_on, ed25519=_ed25519_on
     )
     if credentials is None:
         # One answer for unknown, used, expired and revoked.
@@ -387,7 +413,12 @@ async def rotate_credentials(
 ) -> dict[str, object]:
     device = await _load_owned(session, user, device_id)
     try:
-        credentials = await devices.rotate_credentials(session, device, broker_url=_broker_url())
+        credentials = await devices.rotate_credentials(
+            session,
+            device,
+            broker_url=_broker_url(),
+            ed25519=await _flag_enabled(request, session, user, ED25519_FLAG),
+        )
     except devices.DeviceError as exc:
         raise _bad_request(str(exc)) from exc
     await audit.record(
@@ -402,6 +433,54 @@ async def rotate_credentials(
     await session.commit()
     await _nudge_broker(request)
     return credentials.as_dict()
+
+
+@router.post("/{device_id}/rotate-key", dependencies=[Depends(require_flag(KEY_PUSH_FLAG))])
+async def rotate_key(
+    device_id: str,
+    body: DeviceKeyRotateIn,
+    request: Request,
+    session: SessionDep,
+    user: AdminDep,
+    ip: ClientIpDep,
+) -> DeviceKeyRotateOut:
+    """Push a new key to the device over the signed command channel.
+
+    Nothing secret is returned: the device receives the key in a signed ``key.rotate`` command
+    (a new HMAC key arrives sealed under the one it holds). The old key keeps working until the
+    device confirms the new one, and then overlaps for 24 hours.
+    """
+    if body.kind == "ed25519" and not await _flag_enabled(request, session, user, ED25519_FLAG):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    device = await _load_owned(session, user, device_id)
+    try:
+        started = await request.app.state.devices.start_key_rotation(
+            session, device, kind=body.kind, actor_id=user.id
+        )
+    except devices.DeviceError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return DeviceKeyRotateOut(command_id=started.command_id, kind=started.kind, kid=started.kid)
+
+
+@router.get("/{device_id}/keys", response_model=DeviceKeyStatusOut)
+async def key_status(
+    device_id: str, session: SessionDep, user: CurrentUserDep
+) -> DeviceKeyStatusOut:
+    """Which keys the device is on. Key ids and states only, never key material."""
+    device = await _load_owned(session, user, device_id)
+    return DeviceKeyStatusOut(
+        command_alg=device.command_alg,
+        command_key_id=device.command_key_id,
+        retired_command_key_ids=list(device.retired_command_key_ids),
+        signing_key_id=device.signing_key_id,
+        key_version=device.key_version,
+        rotation_pending=device.pending_rotation_command_id is not None,
+        pending_signing_key_id=device.pending_signing_key_id,
+        pending_command_key_id=device.pending_command_key_id,
+        previous_signing_key_id=device.previous_signing_key_id,
+        previous_key_expires_at=device.previous_key_expires_at,
+    )
 
 
 @router.post("/{device_id}/issue-certificate", dependencies=[Depends(require_flag(CERT_FLAG))])

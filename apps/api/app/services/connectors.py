@@ -381,6 +381,22 @@ async def accept_state(
     return proto.sign_message(auth.key, receipt), allowed
 
 
+def _command_key_entries(device: Device) -> list[proto.CommandKeyEntry]:
+    """Public keys the device accepts: the active one, and a pushed one awaiting its ack."""
+    entries = []
+    if device.command_key_id and device.command_public_key:
+        entries.append(
+            proto.CommandKeyEntry(kid=device.command_key_id, public_key=device.command_public_key)
+        )
+    if device.pending_command_key_id and device.pending_command_public_key:
+        entries.append(
+            proto.CommandKeyEntry(
+                kid=device.pending_command_key_id, public_key=device.pending_command_public_key
+            )
+        )
+    return entries
+
+
 async def distribute_device_keys(
     session: AsyncSession, request: proto.DeviceKeysRequest, *, now: datetime | None = None
 ) -> proto.DeviceKeysReply | Rejection:
@@ -426,6 +442,9 @@ async def distribute_device_keys(
                 device, stamp
             ):
                 previous = bytes.fromhex(decrypt_secret(device.previous_signing_key_encrypted))
+            pending: bytes | None = None
+            if device.pending_signing_key_encrypted and device.pending_signing_key_id:
+                pending = bytes.fromhex(decrypt_secret(device.pending_signing_key_encrypted))
         except SecretDecryptionError:
             continue  # unreadable key: leave the device out, the connector will not forward
         expires = _aware(device.previous_key_expires_at)
@@ -455,6 +474,23 @@ async def distribute_device_keys(
                 previous_expires_at=int(expires.timestamp())
                 if previous is not None and expires is not None
                 else None,
+                key_id=device.signing_key_id,
+                previous_key_id=device.previous_signing_key_id if previous is not None else None,
+                pending_wrapped=(
+                    proto.wrap_device_key(
+                        auth.key,
+                        pending,
+                        connector_id=connector.id,
+                        device_id=device.id,
+                        version=device.key_version,
+                        slot="pending",
+                    )
+                    if pending is not None
+                    else None
+                ),
+                pending_key_id=device.pending_signing_key_id if pending is not None else None,
+                command_keys=_command_key_entries(device),
+                require_ed25519=device.command_alg == "ed25519",
             )
         )
     await audit.record(

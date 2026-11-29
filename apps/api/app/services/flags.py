@@ -102,6 +102,21 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         enabled=False,
     ),
     _feature(
+        "feature.device_ed25519",
+        "Sign device commands with a per-device Ed25519 key (the device holds only the public key)",
+        enabled=False,
+    ),
+    _feature(
+        "feature.device_key_push",
+        "Rotate device keys over the signed command channel, with an overlap window",
+        enabled=False,
+    ),
+    _feature(
+        "feature.ota",
+        "Signed firmware releases, staged rollout and per-device pins",
+        enabled=False,
+    ),
+    _feature(
         "feature.connector_clips",
         "Accept signed video clip uploads from a connector",
         enabled=False,

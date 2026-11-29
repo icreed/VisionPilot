@@ -11,7 +11,7 @@ the offending preset.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 from visionpilot_core.contracts import Schedule
@@ -630,6 +630,32 @@ DeliveryOut.model_rebuild()
 
 class ConnectorCreate(CamelModel):
     name: Annotated[str, Field(min_length=1, max_length=120)]
+
+
+class DeviceKeyRotateIn(CamelModel):
+    #: ``hmac`` replaces the shared key, ``ed25519`` installs or replaces the platform public key.
+    kind: Literal["hmac", "ed25519"]
+
+
+class DeviceKeyRotateOut(CamelModel):
+    command_id: str
+    kind: str
+    kid: str
+
+
+class DeviceKeyStatusOut(CamelModel):
+    """Key ids and rotation state of a device. No key material."""
+
+    command_alg: str
+    command_key_id: str | None
+    retired_command_key_ids: list[str]
+    signing_key_id: str | None
+    key_version: int
+    rotation_pending: bool
+    pending_signing_key_id: str | None
+    pending_command_key_id: str | None
+    previous_signing_key_id: str | None
+    previous_key_expires_at: datetime | None
 
 
 class DeviceKeyRotatedOut(CamelModel):

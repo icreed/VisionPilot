@@ -19,7 +19,8 @@ FIRMWARE  := apps/firmware
 FW_BUILD  := $(FIRMWARE)/build
 FW_SRCS   := $(wildcard $(FIRMWARE)/src/protocol/*.cpp) $(FIRMWARE)/src/safety/safety.cpp \
              $(FIRMWARE)/src/net/topics.cpp $(FIRMWARE)/src/provisioning/provisioning.cpp \
-             $(FIRMWARE)/src/ota/ota_policy.cpp $(FIRMWARE)/src/ble/ble_layout.cpp
+             $(FIRMWARE)/src/ota/ota_policy.cpp $(FIRMWARE)/src/ota/ota_state.cpp \
+             $(FIRMWARE)/src/ble/ble_layout.cpp
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-web install-models infra infra-down db-upgrade db-downgrade \

@@ -232,6 +232,15 @@ class StateReceipt(BaseModel):
 # device or version, fails to open. The whole reply is also signed.
 
 
+class CommandKeyEntry(BaseModel):
+    """A platform Ed25519 public key the device accepts commands under. Public, sent as is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kid: str = Field(min_length=1, max_length=32)
+    public_key: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class DeviceKeyEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -243,6 +252,16 @@ class DeviceKeyEntry(BaseModel):
     #: Previous key, sealed, present only during the rotation overlap.
     previous_wrapped: str | None = Field(default=None, max_length=300)
     previous_expires_at: int | None = None
+    #: Key ids of the HMAC keys above. ``None`` is the legacy key without an id.
+    key_id: str | None = Field(default=None, max_length=32)
+    previous_key_id: str | None = Field(default=None, max_length=32)
+    #: A key pushed to the device that has not been confirmed yet, sealed like the others. The
+    #: platform may sign with it right after confirmation, before the next key sync.
+    pending_wrapped: str | None = Field(default=None, max_length=300)
+    pending_key_id: str | None = Field(default=None, max_length=32)
+    #: Ed25519 public keys for commands, and whether the device requires them.
+    command_keys: list[CommandKeyEntry] = Field(default_factory=list, max_length=2)
+    require_ed25519: bool = False
 
 
 class DeviceKeysRequest(BaseModel):
@@ -508,6 +527,7 @@ def verify_frame(
 
 __all__ = [
     "CLIP_HEADER_DURATION",
+    "CommandKeyEntry",
     "DeviceKeyEntry",
     "DeviceKeysReply",
     "DeviceKeysRequest",

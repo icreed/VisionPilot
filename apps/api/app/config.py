@@ -187,6 +187,12 @@ class Settings(BaseSettings):
     #: A device is offline after this many missed heartbeats.
     DEVICE_MISSED_HEARTBEATS: int = 3
     DEVICE_PROVISIONING_TTL_SECONDS: int = 86_400
+    #: Ed25519 seed (64 hex) that signs firmware manifests. Empty disables release signing.
+    #: Keep it in a secret store, ideally an HSM or KMS, and never in the repository. It is a
+    #: different key from the per-device command keys.
+    OTA_SIGNING_KEY: str = ""
+    #: Id of that key as devices know it (the manifest names it in ``kid``).
+    OTA_KEY_ID: str = "ota1"
 
     # ---------------- browser cameras (MediaMTX) ----------------
     #: Internal RTSP base the ingest workers read from. Not exposed publicly.
@@ -311,6 +317,13 @@ class Settings(BaseSettings):
                 "must be 64 hex characters — generate with: "
                 'python -c "import secrets; print(secrets.token_hex(32))"'
             )
+        return value
+
+    @field_validator("OTA_SIGNING_KEY")
+    @classmethod
+    def _validate_ota_key(cls, value: str) -> str:
+        if value and not HEX_64.match(value):
+            raise ValueError("must be empty or 64 hex characters (an Ed25519 seed)")
         return value
 
     @field_validator("DATABASE_URL")
