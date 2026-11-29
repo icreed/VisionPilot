@@ -29,6 +29,7 @@ from .metering import (
     ACTIONS,
     CAMERAS,
     EMBEDDINGS,
+    EVAL_RUNS,
     FRAMES,
     GAUGES,
     METRICS,
@@ -64,6 +65,7 @@ DEFAULT_PLANS: tuple[dict[str, Any], ...] = (
             NL_DRAFTS: 20,
             EMBEDDINGS: 2_000,
             SEARCH_QUERIES: 200,
+            EVAL_RUNS: 20,
         },
     },
     {
@@ -79,6 +81,7 @@ DEFAULT_PLANS: tuple[dict[str, Any], ...] = (
             NL_DRAFTS: 200,
             EMBEDDINGS: 50_000,
             SEARCH_QUERIES: 5_000,
+            EVAL_RUNS: 200,
         },
     },
     {
@@ -94,6 +97,7 @@ DEFAULT_PLANS: tuple[dict[str, Any], ...] = (
             NL_DRAFTS: 1_000,
             EMBEDDINGS: 500_000,
             SEARCH_QUERIES: 50_000,
+            EVAL_RUNS: 2_000,
         },
     },
 )

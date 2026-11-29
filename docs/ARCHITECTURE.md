@@ -303,6 +303,12 @@ person confirms, and physical actions additionally need the owner role. Semantic
 (`services/semantic_search.py`) embeds sanitised text per organisation and always filters on
 `org_id`.
 
+**The harness gates custom detectors.** `visionpilot_core.evaluation` holds the judge interface,
+metrics and the identity denylist, so `make eval` and the API share one implementation.
+`services/evaluation.py` stores sets, runs and detectors per organisation. A detector is
+published only from a passing run of its current revision plus an admin confirm, and the result
+is a tenant-only preset, not a registry entry.
+
 **No autonomous offensive capability.** The platform will not implement actions whose
 purpose is to cause physical harm to a person. Beyond principle this is unsellable: no
 insurer underwrites autonomous force and it creates criminal exposure for the operator.

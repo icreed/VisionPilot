@@ -34,6 +34,7 @@ FEWSHOT_TOKENS = "fewshot_tokens"
 NL_DRAFTS = "nl_drafts"
 EMBEDDINGS = "embeddings"
 SEARCH_QUERIES = "search_queries"
+EVAL_RUNS = "eval_runs"
 
 METRICS = (
     CAMERAS,
@@ -45,6 +46,7 @@ METRICS = (
     NL_DRAFTS,
     EMBEDDINGS,
     SEARCH_QUERIES,
+    EVAL_RUNS,
 )
 GAUGES = frozenset({CAMERAS, STORAGE_BYTES})
 

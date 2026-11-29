@@ -132,6 +132,14 @@ Built behind `feature.semantic_search` (default off):
 
 Runs a labelled set of clips through a trigger configuration and reports precision, recall and cost per alert. Used to compare prompts, thresholds and models before rollout.
 
+Built behind `feature.eval_harness` (default off, admin only):
+
+- A labelled **set** belongs to one organisation and one preset (or `custom` for detector validation). Items are short scene descriptions marked as "should alert" or "should not". Descriptions are sanitised to one printable line. Frames and clips are represented by their text description, not stored images. Limits: 20 sets per organisation, 200 items per set.
+- `POST /api/eval/sets/{id}/runs` runs a prompt and threshold through a judge and stores the result: precision, recall, F1, alert count, total cost and **cost per alert** (total cost divided by alerts, in millionths of a dollar). Undefined ratios (no alerts, no positives) are `null`, not zero. `GET /api/eval/runs` and `/sets` and `/sets/{id}/items` are cursor paginated (`{items, nextCursor}`).
+- The judge is an interface in `visionpilot_core.evaluation`. The built-in `keyword` judge (`EVAL_PROVIDER`) is deterministic, offline and reports a simulated cost per call, so its numbers show that the harness works and say nothing about a real model. A model-backed judge using the binding's `cost_micros_per_call` is not built.
+- `make eval` runs the bundled fixtures (one small set per built-in preset) offline and prints precision, recall, F1 and cost per alert. It exits non-zero when a fixture misses the publish thresholds.
+- Runs are rate limited (30 per hour per organisation), metered and quota limited as `eval_runs`.
+
 ## Edge inference
 
 The connector runs a small detector locally (motion and person class) so only relevant frames are uploaded. This cuts bandwidth and cloud cost, and keeps working during short internet outages.
@@ -146,6 +154,14 @@ Built: Stage 0 motion gate and an optional Stage 1 OpenCV HOG person check on th
 ## Custom detectors
 
 A user supplies example images (positive and negative) for a thing the presets do not cover. The platform builds a detector configuration (few-shot VLM prompt first, a trained lightweight classifier later), validates it through the evaluation harness, then offers it as a trigger preset for that tenant.
+
+Built behind `feature.custom_detectors` (default off, admin only). Validation also needs `feature.eval_harness`:
+
+- A detector is a name, a prompt, a threshold and up to 20 positive and 20 negative example descriptions (text, not images). Examples are few-shot input to the judge. A trained lightweight classifier is **not built** and remains a later step.
+- `POST /api/detectors/{id}/validate` with an `evalSetId` runs the harness. It needs at least 3 examples of each label and an evaluation set of at least 8 items with at least 3 of each label. The run must reach precision 0.8 and recall 0.7 to count.
+- `POST /api/detectors/{id}/publish` with `{"confirm": true}` is the human confirm. It succeeds only when the last run passed for the **current revision**. Any later edit to the prompt, threshold or examples bumps the revision and withdraws the detector back to draft.
+- A published detector appears in `GET /api/detectors/presets` as `custom:<id>` with scope `tenant`, only for its own organisation. It is never added to the global preset registry. Wiring a published detector into the trigger builder and the inference worker is not built.
+- Identity, biometric and protected-trait detectors are refused (400) on name, prompt and examples by a denylist (face or facial, recognise, identify, who is, watchlist, fingerprint, iris, gait, voiceprint, same person, ethnicity, race, religion, gender and similar). The denylist is broad on purpose and can reject innocent wording.
 
 ## Actions
 

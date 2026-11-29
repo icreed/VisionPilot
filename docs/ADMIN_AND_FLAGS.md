@@ -200,6 +200,8 @@ All default off except `feature.consent_notices`. Editable in the admin flags pa
 | `feature.fewshot_examples` | Per-camera few-shot example endpoints and the example block in the bundle. Off: no block is attached |
 | `feature.nl_triggers` | `/api/nl/drafts` and its confirm and discard actions. Off: 404. Existing triggers made from drafts keep running |
 | `feature.semantic_search` | `/api/search/*` and the embedding sweep for the organisation. Off: 404 and no new embeddings (stored ones are kept) |
+| `feature.eval_harness` | `/api/eval/*` evaluation sets, items and runs. Off: 404 and `make eval` is unaffected (it needs no flag or database). Stored results are kept |
+| `feature.custom_detectors` | `/api/detectors/*`. Off: 404. Validation also needs `feature.eval_harness` (409 without it). Published detectors stay stored but are not listed while off |
 | `feature.privacy_masking` | `/api/sources/{id}/masks` editing. Existing masks keep applying when off |
 | `feature.consent_notices` | Consent and signage notice in the camera wizard and Data and privacy page |
 | `feature.metrics` | `GET /metrics` (default off; also needs `METRICS_TOKEN` or `METRICS_ALLOWED_NETWORKS`) |

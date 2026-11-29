@@ -160,3 +160,8 @@ Each run records the result, bottleneck and the capacity numbers that replace th
 - Search scans at most the newest 5,000 (`MAX_SCAN`) embeddings of one organisation in Python. That is fine for small tenants and is the first thing to replace with an index scan at scale.
 - Indexing runs every 5 minutes in bounded batches per organisation, only for organisations with the flag on, and is capped by the `embeddings` quota. A hosted provider adds per-token cost, which should be recorded in model usage before turning it on broadly.
 - NL drafts are rate limited (20 per hour per organisation) and quota metered.
+
+## Evaluation harness sizing (phase 6)
+
+- A set holds at most 200 items and a run judges them one by one inside the request. With the offline keyword judge that is milliseconds. A model-backed judge makes up to 200 calls per run, so move runs to a background job before enabling one broadly. Runs are limited to 30 per hour per organisation and counted as `eval_runs`.
+- A stored run is one row with a small JSON metrics object (a few hundred bytes). Runs older than `EVAL_RUN_RETENTION_DAYS` are deleted by the daily prune. Sets, items and detectors are bounded per organisation (20 sets, 200 items per set, 20 detectors, 20 examples per label).

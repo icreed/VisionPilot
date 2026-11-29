@@ -2153,3 +2153,122 @@ class EventEmbedding(Base):
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), default=_now, nullable=False
     )
+
+
+class EvalSet(Base):
+    """A labelled evaluation set for one preset (P6-05). Tenant data, owned by one organisation."""
+
+    __tablename__ = "eval_sets"
+    __table_args__ = (sa.Index("ix_eval_sets_org_created", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("evs")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    #: A registered preset id, or ``custom`` for a set used to validate a custom detector.
+    preset_id: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class EvalItem(Base):
+    """One sanitised scene description with its expected label."""
+
+    __tablename__ = "eval_items"
+    __table_args__ = (sa.Index("ix_eval_items_set_created", "set_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("evi")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    set_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("eval_sets.id", ondelete="CASCADE"), nullable=False
+    )
+    description: Mapped[str] = mapped_column(sa.String(240), nullable=False)
+    #: True when this item should raise an alert.
+    expected: Mapped[bool] = mapped_column(nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class CustomDetector(Base):
+    """A few-shot detector built from tenant examples (P6-08). Tenant-only, never global.
+
+    ``revision`` increases on every change to the prompt, threshold or examples, and a
+    publishable evaluation run must be for the current revision.
+    """
+
+    __tablename__ = "custom_detectors"
+    __table_args__ = (sa.Index("ix_custom_detectors_org_created", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("cdt")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    prompt: Mapped[str] = mapped_column(sa.String(400), nullable=False)
+    threshold: Mapped[float] = mapped_column(sa.Float, default=0.3, nullable=False)
+    #: draft | validated | published
+    status: Mapped[str] = mapped_column(sa.String(16), default="draft", nullable=False)
+    revision: Mapped[int] = mapped_column(default=1, nullable=False)
+    last_run_id: Mapped[str | None] = mapped_column(sa.String(32))
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    published_by: Mapped[str | None] = mapped_column(sa.String(32))
+    published_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class DetectorExample(Base):
+    __tablename__ = "detector_examples"
+    __table_args__ = (
+        sa.Index("ix_detector_examples_det_created", "detector_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("cde")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    detector_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("custom_detectors.id", ondelete="CASCADE"), nullable=False
+    )
+    #: positive | negative
+    label: Mapped[str] = mapped_column(sa.String(8), nullable=False)
+    description: Mapped[str] = mapped_column(sa.String(240), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class EvalRun(Base):
+    """Stored result of running a trigger configuration over an evaluation set."""
+
+    __tablename__ = "eval_runs"
+    __table_args__ = (sa.Index("ix_eval_runs_org_created", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("evr")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    set_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("eval_sets.id", ondelete="CASCADE"), nullable=False
+    )
+    detector_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("custom_detectors.id", ondelete="SET NULL")
+    )
+    detector_revision: Mapped[int | None] = mapped_column()
+    preset_id: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    prompt: Mapped[str] = mapped_column(sa.String(400), nullable=False)
+    threshold: Mapped[float] = mapped_column(sa.Float, nullable=False)
+    judge: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    passed: Mapped[bool] = mapped_column(default=False, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )

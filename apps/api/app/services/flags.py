@@ -266,6 +266,16 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         enabled=False,
     ),
     _feature(
+        "feature.eval_harness",
+        "Labelled evaluation sets per preset with precision, recall and cost per alert",
+        enabled=False,
+    ),
+    _feature(
+        "feature.custom_detectors",
+        "Few-shot custom detectors from examples, offered as a tenant preset after evaluation",
+        enabled=False,
+    ),
+    _feature(
         "feature.metrics",
         "Prometheus metrics at /metrics (also needs METRICS_TOKEN or METRICS_ALLOWED_NETWORKS)",
         enabled=False,

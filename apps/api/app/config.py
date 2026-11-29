@@ -274,6 +274,11 @@ class Settings(BaseSettings):
     #: Embedding provider for semantic search. ``hash`` is built in, deterministic and needs no
     #: network or key. Any other value is refused at use time until a provider is implemented.
     EMBEDDING_PROVIDER: str = "hash"
+    #: Judge behind the evaluation harness. ``keyword`` is built in, deterministic and offline.
+    #: Any other value is refused at use time until a model-backed judge is implemented.
+    EVAL_PROVIDER: str = "keyword"
+    #: Stored evaluation run results are deleted after this many days (held orgs excepted).
+    EVAL_RUN_RETENTION_DAYS: Annotated[int, Field(ge=1)] = 180
     #: Failed logins for one account from one client IP before that pair is throttled. The
     #: wait is progressive: the pair waits ``LOGIN_LOCKOUT_BASE_SECONDS`` after this many
     #: failures, 15 times as long after twice as many, and ``LOGIN_LOCKOUT_MAX_SECONDS`` after

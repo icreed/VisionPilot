@@ -32,6 +32,7 @@ from . import (
     compliance,
     connectors,
     costs,
+    evaluation,
     feedback_learning,
     metering,
     oncall,
@@ -524,6 +525,9 @@ class Sweeps:
                 embeddings = await semantic_search.prune_orphans(session)
                 if embeddings:
                     log.info("pruned %d orphan embedding(s)", embeddings)
+                runs = await evaluation.prune_runs(session)
+                if runs:
+                    log.info("pruned %d expired evaluation run(s)", runs)
         except Exception as exc:  # noqa: BLE001
             log.error("few-shot prune failed: %s", exc)
         finally:
