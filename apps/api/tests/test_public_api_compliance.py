@@ -587,7 +587,10 @@ class TestWebhooks:
                 for _ in range(5):
                     await webhooks.enqueue(session, seeded["org_id"], "event.created", {})
                 await session.commit()
-            await webhooks.deliver_due(Recorder([503]))
+            # A sweep stops at an endpoint's first failure, so each sweep adds one.
+            recorder = Recorder([503])
+            for _ in range(5):
+                await webhooks.deliver_due(recorder)
             async with session_factory() as session:
                 endpoint = (await session.execute(sa.select(WebhookEndpoint))).scalar_one()
             assert endpoint.active is False and endpoint.disabled_reason

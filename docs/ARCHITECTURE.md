@@ -135,9 +135,9 @@ Bearer token arrives as `token` or `password`; the hook accepts either), WHIP ne
 real browsers, the kick call, ffmpeg reading the `mpjpeg` and `hls` inputs, multicast
 discovery on a real network, and the Wake Lock and banner behaviour on devices.
 
-Limits: HLS and MJPEG URLs are checked against private ranges at creation, but ffmpeg resolves
-the name again when it connects. The ffmpeg protocol whitelist narrows this and the gap is
-listed in `docs/SECURITY.md`. Credentials in MJPEG or HLS URLs are not accepted, so cameras
+Limits: HLS and MJPEG URLs are checked against private ranges at creation, and ffmpeg fetches
+them through a loopback egress proxy that repeats the check at connect time. Not verified
+against a real ffmpeg build; see `docs/SECURITY.md`. Credentials in MJPEG or HLS URLs are not accepted, so cameras
 that need basic auth must go through the connector.
 
 ---

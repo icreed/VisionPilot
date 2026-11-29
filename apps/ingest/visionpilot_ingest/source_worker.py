@@ -32,9 +32,9 @@ from visionpilot_core import (
     TriggerBundle,
     is_within_schedule,
 )
+from visionpilot_core.egress_proxy import EgressProxy
 
 from .config import settings
-from .egress_proxy import EgressProxy
 from .inputs import HTTP_KINDS, input_args
 from .motion import MotionGate
 from .privacy import apply_masks, mask_jpeg

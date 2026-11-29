@@ -148,14 +148,14 @@ Tested here: metrics text rendering and escaping, the `/metrics` flag, token and
 
 ## Phase 5 review follow-up (2026-10-05)
 
-Fixed in code: fake billing refused in production, HTTP/HLS redirect and playlist vetting in the connection test, session cookies kept on upstream 5xx, 2FA code failure throttle, reset email sent after the response, cost row pruning (`COST_RETENTION_DAYS`), concurrent webhook delivery with a per-endpoint cap, ignored billing events retried on redelivery, public API failed-key throttle per IP, flag gating on admin compliance, consent acknowledgement and per-kind camera alerts, and a second factor for tenant deletion.
+Fixed in code: fake billing refused in production, the connection test's HTTP and HLS grabs routed through the connect-time egress proxy (the httpx pre-flight is gone), session cookies kept on upstream 5xx, 2FA code failure throttle, reset email sent after the response, cost row pruning (`COST_RETENTION_DAYS`, time budget instead of an iteration cap), concurrent webhook delivery with a per-endpoint cap and a per-endpoint row limit and early stop per sweep, ignored billing events retried on redelivery, public API failed-key throttle per IP, flag gating on admin compliance, consent acknowledgement and per-kind camera alerts, and a second factor for tenant deletion.
 
 Not fixed, and why:
 
 - [x] Export archive upload (issue 8): `run_export` now hands the spooled zip to `storage.put_file`, which calls boto3 `upload_fileobj` in a thread (multipart, bounded memory), instead of `put_bytes(spool.read())`. Tested with a fake that fails if `put_bytes` is used and reads the file in 4 KiB chunks. Still open: `upload_fileobj` has never run against a real S3 or MinIO, and the zip is still built by the process that runs the sweep (see the worker note in docs/SCALABILITY.md).
 - [x] Partition creation over a populated default partition (issue 13a): `metering.safe_partition_statements` locks the default partition, copies the month's rows to a temp table, deletes them, creates the partition and inserts them back, all in the sweep's one transaction. The SQL text is unit tested; `TestUsagePartitions` in `apps/api/tests/test_postgres.py` exercises it on Postgres. That pg test has never run here.
-- [x] Enum CHECK constraints (issue 13b): migration `f8b0d2e4a678` adds CHECKs on Postgres for `one_time_tokens.purpose`, `org_plan_state.status`, `billing_events.outcome`, `model_costs.kind`, `webhook_deliveries.status`, `data_exports.status` and `deletion_requests.status`, and is a no-op on SQLite. Verified here: single head, `upgrade head`, `downgrade -1`, `upgrade head` on a temporary SQLite database, the statement text, and that the value sets match `TokenPurpose` and `ModelUsage.kind`. Not verified: running it on Postgres. Check existing rows first (`SELECT DISTINCT status FROM data_exports` and so on) because ADD CONSTRAINT fails on rows outside the set. Older enum columns (events, sources, devices) still have no CHECK; that is outside the phase 5 scope of this fix.
-- [ ] Connection test DNS rebinding and ffmpeg's own name lookup: the pre-flight vets every redirect hop and playlist entry (two playlist levels), but ffmpeg resolves names again. Closing it needs an egress-restricted worker. RTSP server-side redirects are unchecked against the pinned ffmpeg version. The new vetting has run only against a mock transport.
+- [x] Enum CHECK constraints (issue 13b): migration `f8b0d2e4a678` adds CHECKs on Postgres for `one_time_tokens.purpose`, `org_plan_state.status`, `billing_events.outcome`, `model_costs.kind`, `webhook_deliveries.status`, `data_exports.status` and `deletion_requests.status`, and is a no-op on SQLite. Verified here: single head, `upgrade head`, `downgrade -1`, `upgrade head` on a temporary SQLite database, the statement text, and that the value sets match `TokenPurpose` and `ModelUsage.kind`. The constraints are added `NOT VALID` and validated outside the transaction (`autocommit_block`); that code path and the lock behaviour were not run on Postgres. Check existing rows first (`SELECT DISTINCT status FROM data_exports` and so on) because `VALIDATE CONSTRAINT` fails on rows outside the set. Older enum columns (events, sources, devices) still have no CHECK; that is outside the phase 5 scope of this fix.
+- [ ] Connection test through the egress proxy: the HTTP and HLS grabs pass `-http_proxy` and the proxy environment to ffmpeg and ffprobe, and the proxy refuses metadata addresses (stub programs, real proxy). Still to check with a real ffmpeg and ffprobe: that HLS variant, key and segment fetches and redirects all go through the proxy, that a 302 to a private address fails, and that camera basic auth in the URL still works through it. The API container has no egress policy, so a build that ignores the proxy option is unprotected; apply the ingest egress rules from SECURITY.md to the API container before enabling `feature.http_cameras`. RTSP server-side redirects are unchecked against the pinned ffmpeg version.
 - [ ] Network policy still admits `monitoring` to the whole API port and has no egress policy; images run as root.
 - [x] `/compliance/status` stays ungated (decision recorded in docs/SECURITY.md): it is member-only, returns static facts plus the consent flag value, and the UI needs it to learn whether to show notices. No gap found.
 - [x] Regression tests for the review fixes (2FA throttle, deletion second factor, reset mail after the response, public API failure throttle, admin compliance, consent and camera alert flag gates, saved HLS connection test flag, concurrent webhooks) are in `apps/api/tests/test_review_hardening.py` and `test_review_hardening2.py`. Reverting each fix by hand made at least one test fail (checked for the reset mail, webhook concurrency, deletion second factor, public throttle and camera alert kinds).
@@ -167,18 +167,28 @@ Not fixed, and why:
 | # | Issue | Resolution | Test |
 | --- | --- | --- | --- |
 | 1 | Fake billing in production | Settings validator rejects it; env template sets stripe | `test_review_hardening.py` |
-| 2 | SSRF via HLS/MJPEG redirects and playlists | Every hop and playlist entry vetted; DNS rebinding and ffmpeg's own lookup stay open (above) | `test_review_hardening.py`, mock transport only |
+| 2 | SSRF via HLS/MJPEG redirects and playlists | Connection test grab goes through the connect-time egress proxy (moved to `packages/core`); pre-flight removed | `test_review_hardening3.py` (stub ffmpeg, real proxy); real ffmpeg unverified |
 | 3 | Cookie wipe on upstream 5xx | Route clears cookies only on 401/403 | Code reviewed and type checked only: `apps/web` has no test runner |
 | 4 | No 2FA failure throttle | 5 failures wait 5 minutes, 10 in an hour wait one hour | `test_review_hardening2.py` |
 | 5 | Reset request timing | Mail sent from a background task | `test_review_hardening2.py` (observes send starts after the response finishes) |
-| 6 | Unbounded `model_costs` | Prune sweep, `COST_RETENTION_DAYS` | `test_review_hardening.py` |
-| 7 | Serial webhooks | Concurrent, one in flight per endpoint | `test_review_hardening2.py` (timing with a fake sender) |
+| 6 | Unbounded `model_costs` | Prune sweep, `COST_RETENTION_DAYS`, time budget | `test_review_hardening.py`, `test_review_hardening3.py` |
+| 7 | Serial webhooks | Concurrent, one in flight per endpoint, 5 rows per endpoint per sweep, endpoint skipped after its first failure | `test_review_hardening2.py`, `test_review_hardening3.py` (fake sender) |
 | 8 | Export in memory | `put_file` streaming upload | `test_public_api_compliance.py` |
 | 9 | Ignored billing events lost | Retried on redelivery | `test_review_hardening.py` |
 | 10 | Public API key throttle | Per-IP failure tiers (30 a minute, 100 an hour) | `test_review_hardening2.py` |
 | 11 | Flag gating gaps | Admin compliance, consent acknowledgement, per-kind alerts, saved HLS test; `/compliance/status` deliberately ungated | `test_review_hardening2.py` |
 | 12 | Deletion without second factor | Code or recovery code required with 2FA enrolled | `test_review_hardening2.py` |
 | 13 | Partition and CHECK | See above | text and SQLite tests here; pg tests never run |
+
+### Review v2 issues and where each ended up
+
+| # | Issue | Resolution | Test |
+| --- | --- | --- | --- |
+| 1, 2 | Connection test pre-flight bypassable, playlist vetting skipped non-`.m3u8` and deeper levels | Pre-flight removed. HTTP and HLS grabs run through the connect-time egress proxy (moved from `apps/ingest` to `packages/core`, ingest imports it from there). Real ffmpeg not run | `test_review_hardening3.py`, `packages/core/tests/test_egress_proxy.py` |
+| 3 | Dead webhook endpoint stalls the sweep | At most 5 rows per endpoint per sweep (window function), and one failure skips that endpoint's remaining rows in the sweep | `test_review_hardening3.py` |
+| 4 | Cost prune capped at 500k rows a day | Loops until empty or a 300 s budget is spent. Not measured at production volume | `test_review_hardening3.py` |
+| 5 | CHECK migration locks and scans | `NOT VALID` add, then `VALIDATE CONSTRAINT` in an autocommit block. Statement text tested; not run on Postgres | `test_phase5_schema.py` |
+| 6 | Unrun Postgres and S3 paths | Not fixable here (no Postgres, MinIO or ffmpeg). Still listed above as open; run `make test-pg`, the migration up and down, and one export upload before release | none possible |
 
 ### Phase 5 flag audit
 

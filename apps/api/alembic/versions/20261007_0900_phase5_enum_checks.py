@@ -38,15 +38,28 @@ def constraint_name(table: str, column: str) -> str:
 
 
 def add_statements() -> list[str]:
-    """``ALTER TABLE ... ADD CONSTRAINT`` text for every check, in order."""
+    """``ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`` text for every check, in order.
+
+    ``NOT VALID`` takes only a brief lock and checks new writes at once. The scan of existing rows
+    happens in ``VALIDATE CONSTRAINT``, which holds a weaker lock and runs outside the DDL
+    transaction (see ``upgrade``), so a large table is not blocked while it is read.
+    """
     out = []
     for table, column, values in CHECKS:
         allowed = ", ".join(f"'{v}'" for v in values)
         out.append(
             f"ALTER TABLE {table} ADD CONSTRAINT {constraint_name(table, column)} "
-            f"CHECK ({column} IN ({allowed}))"
+            f"CHECK ({column} IN ({allowed})) NOT VALID"
         )
     return out
+
+
+def validate_statements() -> list[str]:
+    """``VALIDATE CONSTRAINT`` text for every check, in order."""
+    return [
+        f"ALTER TABLE {table} VALIDATE CONSTRAINT {constraint_name(table, column)}"
+        for table, column, _ in CHECKS
+    ]
 
 
 def drop_statements() -> list[str]:
@@ -61,6 +74,10 @@ def upgrade() -> None:
         return
     for statement in add_statements():
         op.execute(statement)
+    # Outside the migration transaction, so the ADD locks are released before the table scan.
+    with op.get_context().autocommit_block():
+        for statement in validate_statements():
+            op.execute(statement)
 
 
 def downgrade() -> None:

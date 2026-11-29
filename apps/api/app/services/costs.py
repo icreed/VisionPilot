@@ -7,6 +7,7 @@ platform admin; a binding without it reports zero.
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
@@ -44,19 +45,32 @@ async def record_usage(
     return len(usage)
 
 
-async def prune_costs(*, now: datetime | None = None) -> int:
-    """Delete cost rows past ``COST_RETENTION_DAYS`` in bounded batches. Returns rows removed."""
+PRUNE_BATCH = 5000
+PRUNE_TIME_BUDGET_SECONDS = 300.0
+
+
+async def prune_costs(
+    *, now: datetime | None = None, time_budget_s: float = PRUNE_TIME_BUDGET_SECONDS
+) -> int:
+    """Delete cost rows past ``COST_RETENTION_DAYS`` in batches. Returns rows removed.
+
+    Runs until nothing is left or ``time_budget_s`` is spent, so the rate is bounded by the
+    database and not by an iteration cap. A run that hits the budget continues on the next one.
+    """
     from ..config import get_settings
     from ..db import session_scope
 
     cutoff = (now or datetime.now(UTC)) - timedelta(days=get_settings().COST_RETENTION_DAYS)
     removed = 0
-    for _ in range(100):
+    deadline = time.monotonic() + time_budget_s
+    while time.monotonic() < deadline:
         async with session_scope() as session:
             ids = list(
                 (
                     await session.execute(
-                        sa.select(ModelCost.id).where(ModelCost.created_at < cutoff).limit(5000)
+                        sa.select(ModelCost.id)
+                        .where(ModelCost.created_at < cutoff)
+                        .limit(PRUNE_BATCH)
                     )
                 )
                 .scalars()

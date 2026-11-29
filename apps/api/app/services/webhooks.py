@@ -50,6 +50,8 @@ EVENT_TYPES = ("event.created", "webhook.test")
 BACKOFF_SECONDS = (30, 120, 600, 3600, 21600)
 CLAIM_SECONDS = 120
 BATCH = 100
+#: Rows one endpoint contributes to a sweep. A dead receiver cannot fill the batch.
+MAX_ROWS_PER_ENDPOINT = 5
 SEND_CONCURRENCY = 10
 #: One at a time per endpoint: failure counters on the endpoint row are read-modify-write.
 PER_ENDPOINT_CONCURRENCY = 1
@@ -193,32 +195,53 @@ async def enqueue_one(
 async def deliver_due(sender: Sender, *, now: datetime | None = None) -> int:
     """Send every due delivery once, concurrently. Returns how many were attempted.
 
-    At most ``SEND_CONCURRENCY`` sends run at once and at most ``PER_ENDPOINT_CONCURRENCY`` to
+    A sweep takes at most ``MAX_ROWS_PER_ENDPOINT`` rows per endpoint, so a dead receiver cannot
+    fill the batch and hold up the others; its backlog drains over later sweeps. At most
+    ``SEND_CONCURRENCY`` sends run at once and at most ``PER_ENDPOINT_CONCURRENCY`` to
     one endpoint, so a slow receiver delays only its own deliveries.
     """
     settings = get_settings()
     when = now or datetime.now(UTC)
     async with session_scope() as session:
+        ranked = (
+            sa.select(
+                WebhookDelivery.id.label("id"),
+                WebhookDelivery.endpoint_id.label("endpoint_id"),
+                WebhookDelivery.next_attempt_at.label("next_attempt_at"),
+                sa.func.row_number()
+                .over(
+                    partition_by=WebhookDelivery.endpoint_id,
+                    order_by=WebhookDelivery.next_attempt_at.asc(),
+                )
+                .label("rn"),
+            )
+            .where(
+                WebhookDelivery.status == "pending",
+                WebhookDelivery.next_attempt_at <= when,
+            )
+            .subquery()
+        )
         due = [
             (row[0], row[1])
             for row in (
                 await session.execute(
-                    sa.select(WebhookDelivery.id, WebhookDelivery.endpoint_id)
-                    .where(
-                        WebhookDelivery.status == "pending",
-                        WebhookDelivery.next_attempt_at <= when,
-                    )
-                    .order_by(WebhookDelivery.next_attempt_at.asc())
+                    sa.select(ranked.c.id, ranked.c.endpoint_id)
+                    .where(ranked.c.rn <= MAX_ROWS_PER_ENDPOINT)
+                    .order_by(ranked.c.next_attempt_at.asc())
                     .limit(BATCH)
                 )
             ).all()
         ]
     overall = asyncio.Semaphore(SEND_CONCURRENCY)
     per_endpoint: dict[str, asyncio.Semaphore] = {}
+    failed_endpoints: set[str] = set()
 
     async def one(delivery_id: str, endpoint_id: str) -> bool:
         gate = per_endpoint.setdefault(endpoint_id, asyncio.Semaphore(PER_ENDPOINT_CONCURRENCY))
         async with gate, overall:
+            if endpoint_id in failed_endpoints:
+                # One failure is enough for this sweep; the rest stay pending for the next one.
+                return False
             async with session_scope() as session:
                 claimed = await session.execute(
                     sa.update(WebhookDelivery)
@@ -232,7 +255,9 @@ async def deliver_due(sender: Sender, *, now: datetime | None = None) -> int:
                 if rowcount(claimed) != 1:
                     return False
             async with session_scope() as session:
-                await _attempt(session, delivery_id, sender, settings, when)
+                ok = await _attempt(session, delivery_id, sender, settings, when)
+            if not ok:
+                failed_endpoints.add(endpoint_id)
             return True
 
     results = await asyncio.gather(*(one(d, e) for d, e in due))
@@ -241,17 +266,18 @@ async def deliver_due(sender: Sender, *, now: datetime | None = None) -> int:
 
 async def _attempt(
     session: AsyncSession, delivery_id: str, sender: Sender, settings, now: datetime
-) -> None:  # noqa: ANN001
+) -> bool:  # noqa: ANN001
+    """Attempt one delivery. False when the send failed, so the sweep can skip the endpoint."""
     delivery = await session.get(WebhookDelivery, delivery_id)
     if delivery is None or delivery.status != "pending":
-        return
+        return True
     endpoint = await session.get(WebhookEndpoint, delivery.endpoint_id)
     delivery.attempts += 1
     if endpoint is None or not endpoint.active:
         delivery.status = "failed"
         delivery.last_error = "endpoint disabled or removed"
         delivery.next_attempt_at = None
-        return
+        return True
 
     body = _body(delivery)
     timestamp = int(now.timestamp())
@@ -289,7 +315,7 @@ async def _attempt(
         delivery.last_error = None
         delivery.next_attempt_at = None
         endpoint.consecutive_failures = 0
-        return
+        return True
 
     delivery.last_error = error
     endpoint.consecutive_failures += 1
@@ -304,6 +330,7 @@ async def _attempt(
         endpoint.active = False
         endpoint.disabled_reason = "Too many consecutive failures"
         log.warning("webhook endpoint %s disabled after repeated failures", endpoint.id)
+    return False
 
 
 async def prune_log(*, now: datetime | None = None) -> int:

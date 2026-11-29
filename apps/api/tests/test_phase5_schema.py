@@ -46,6 +46,10 @@ def test_statements_are_one_per_column_and_reversible() -> None:
     assert len(add) == len(drop) == len(migration.CHECKS)
     assert add[0] == (
         "ALTER TABLE one_time_tokens ADD CONSTRAINT ck_one_time_tokens_purpose_values "
-        "CHECK (purpose IN ('INVITE', 'PASSWORD_RESET', 'EMAIL_VERIFY'))"
+        "CHECK (purpose IN ('INVITE', 'PASSWORD_RESET', 'EMAIL_VERIFY')) NOT VALID"
     )
+    assert all(s.endswith("NOT VALID") for s in add)
+    validate = migration.validate_statements()
+    assert len(validate) == len(migration.CHECKS)
+    assert all("VALIDATE CONSTRAINT ck_" in s for s in validate)
     assert all("DROP CONSTRAINT IF EXISTS ck_" in s for s in drop)
