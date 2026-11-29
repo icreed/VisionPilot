@@ -69,10 +69,19 @@ def drop_statements() -> list[str]:
     ]
 
 
+def upgrade_statements() -> list[str]:
+    """Each ``DROP CONSTRAINT IF EXISTS`` directly followed by its ``ADD``, in order.
+
+    The ADD statements commit before ``VALIDATE`` runs. If a validate fails, the revision stays
+    unstamped and constraints from the failed run remain, so dropping first makes a re-run safe.
+    """
+    return [s for pair in zip(drop_statements(), add_statements(), strict=True) for s in pair]
+
+
 def upgrade() -> None:
     if op.get_bind().dialect.name != "postgresql":
         return
-    for statement in add_statements():
+    for statement in upgrade_statements():
         op.execute(statement)
     # Outside the migration transaction, so the ADD locks are released before the table scan.
     with op.get_context().autocommit_block():

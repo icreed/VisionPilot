@@ -53,3 +53,8 @@ def test_statements_are_one_per_column_and_reversible() -> None:
     assert len(validate) == len(migration.CHECKS)
     assert all("VALIDATE CONSTRAINT ck_" in s for s in validate)
     assert all("DROP CONSTRAINT IF EXISTS ck_" in s for s in drop)
+    # Retry-safe: every ADD is directly preceded by the DROP ... IF EXISTS of the same constraint.
+    up = migration.upgrade_statements()
+    assert len(up) == 2 * len(migration.CHECKS)
+    assert up[0::2] == drop
+    assert up[1::2] == add
