@@ -29,6 +29,7 @@ Target: 500k registered users, 300k active users. "Active" here means at least o
 - **Web and Socket.IO.** 30k concurrent connections. Each API or Socket.IO node handles about 5k to 10k, so 6 to 8 nodes with headroom, behind a load balancer with sticky sessions or a Redis adapter.
 - **Object storage.** 1.2M events x 3 frames x 100 KB = 360 GB/day promoted. With 14 day default retention that is about 5 TB steady state. Video clips are extra and plan limited.
 - **Notifications.** If 1.2M events/day trigger on average 1.5 messages, 1.8M/day, 21/s average. SMS and voice are cost-gated. Voice caps use one counter row per org and window, claimed with a conditional UPDATE, so cost is one indexed write per call and old hourly rows are pruned on the way.
+- **Camera health and alerts.** One health report per camera per 30 seconds: 10k cameras is about 330 messages/s and as many single-row `last_frame_at` updates, which is the first thing to move to a Redis liveness key if cameras grow past that (the stream is trimmed to 50k entries). The offline sweep runs every minute over `ix_camera_sources_liveness`, bounded to 200 rows per batch and 10 batches per tick, and records state even for organisations with the flag off so they cannot fill a batch. Escalation reads `ix_oncall_pages_due` (30 s, 100 per batch, claimed by conditional UPDATE), held alerts `ix_held_notifications_due` (1 min, 200 per batch). Preferences are one primary-key read per notified user; at 300k active users with a quiet-hours release at the same local time, the held sweep drains 200 per batch, so a large single time zone can take minutes to flush. Not load tested.
 - **Ingest egress.** The egress proxy runs once per ingest process and serves HTTP_MJPEG and HLS sources only (512 concurrent connections, 60 s idle timeout). It relays bytes without parsing them, so it adds no decode cost, but it does add one hop for those sources.
 
 ## Pagination
@@ -97,16 +98,20 @@ Quotas protect the platform and the margin. Limits on cameras, frame rate, VLM c
 
 Tooling: k6 for HTTP and WebSocket, a custom MQTT load generator (or `emqtt-bench`) for devices, a frame replay tool for ingest. Run against a production-like staging environment with Postgres, never SQLite.
 
-| Scenario | Target |
+Scripts live in `tools/loadtest/` (`run.py` for every scenario, `sessions.k6.js` for the HTTP one). The pass criteria below were fixed before any run and live in `tools/loadtest/criteria.json`, which the runner reads. A test checks that this table and the file agree. Change a number only with a written reason added here.
+
+| Scenario (`run.py` name) | Pass criteria |
 |---|---|
-| Login and list events with cursor paging | 30k concurrent sessions, p95 under 300 ms |
-| Ingest frames | 6,250 frames/s sustained for 30 min, no loss |
-| MQTT heartbeats | 150k connections, 2,500 msg/s, p99 broker latency under 200 ms |
-| Command round trip (command, ack, state) | p95 under 2 s |
-| Event burst (storm at one site, and a regional outage recovery) | queues drain within 10 min |
-| Webhook delivery | 100/s with receiver failures, retries behave |
-| Soak | 24 hours, memory and connection counts flat |
-| Failover | kill primary DB, Redis, one API node and one broker node, verify recovery |
+| `sessions`: login and list events with cursor paging | `concurrent_sessions` >= 30000, `list_events_p95_ms` <= 300, `error_rate` <= 0.001 |
+| `ingest`: frames into `vp:candidates` | `frames_per_second` >= 6250 for `duration_seconds` >= 1800, `lost_frames` <= 0 |
+| `mqtt`: heartbeats through the broker | `connections` >= 150000, `messages_per_second` >= 2500, `broker_latency_p99_ms` <= 200 |
+| `command`: command, ack, state | `round_trip_p95_ms` <= 2000, `failed_commands` <= 0 |
+| `burst`: event storm and regional recovery | `drain_seconds` <= 600, `lost_events` <= 0 |
+| `webhooks`: receiver failing at least 10% of requests | `deliveries_per_second` >= 100, `delivered_eventually_ratio` >= 0.99, no duplicates beyond the retry policy |
+| `soak`: 24 hours | `memory_growth_ratio` <= 1.1, `connection_growth_ratio` <= 1.05 (end versus start) |
+| `failover`: kill one component at a time | database <= 120 s, Redis <= 60 s, API node <= 30 s, broker node <= 60 s to `/api/health/ready` ok; `lost_acknowledged_writes` <= 0 |
+
+Tooling: k6 for HTTP, `run.py` for Redis, MQTT, webhooks, soak and failover (the MQTT scenario measures broker latency with synthetic `vp/loadtest/...` topics, so the broker ACL must allow them). One process cannot hold 150k connections, so run many load generators and sum their results. `run.py` exits non-zero when a criterion is missed or not measured. Metrics from `/metrics` (`feature.metrics`) show the bottleneck during a run. See `tools/loadtest/README.md`.
 
 Each run records the result, bottleneck and the capacity numbers that replace the assumptions above. Pass criteria are set before the run.
 
@@ -120,3 +125,21 @@ Each run records the result, bottleneck and the capacity numbers that replace th
 
 - `app/pagination.py` signs cursors with HMAC (keyed from `JWT_SECRET`) and binds a filter hash. Admin lists return `{items, nextCursor}`.
 - **Breaking API change:** `GET /api/sources`, `/api/triggers` and `/api/deliveries` now return `{items, nextCursor}` like every other list. They used to return a bare array with the cursor in the `X-Next-Cursor` header. The header is gone and no longer exposed through CORS. Clients must read `items` and pass `nextCursor` back as `cursor`. Pages default to 50 rows and cap at 200. The bundled web app was updated. `GET /api/deliveries/awaiting-confirmation` is still a bare array (a bounded queue).
+
+## Metering and cost (phase 5)
+
+- Counting is batched. Each increment is a dict update (or `HINCRBY` with `METER_BUFFER=redis`); one flush per `METER_FLUSH_SECONDS` writes 500-row multi-row upserts. Database writes scale with distinct (org, metric, dimension) counters touched per interval, not with frames. At 300k active orgs, expect at most a few counters per active org per interval.
+- `usage_meter` primary key is `(period, org_id, metric, dimension)`, so a quota check is a primary-key range read. On Postgres it is partitioned by month; a monthly job creates the next 14 partitions and a default partition catches stragglers. If the default partition already holds rows for a month being created, the job moves them (lock, copy to a temp table, delete, create partition, insert back) in one transaction; not yet run on Postgres. Drop or archive old partitions instead of deleting rows.
+- Camera and storage gauges come from two grouped scans every 15 minutes. At 300k orgs that is a full scan of `camera_sources` and a join over `event_media`. Move it to a replica or a per-org incremental count if it shows up in load tests.
+- `model_costs` gets one row per model call entry per published result. Index `(org_id, created_at)` serves the margin report. Raw rows are pruned daily past `COST_RETENTION_DAYS` in batches of 5000 until none are left or a 300 second budget is spent (the remainder goes on the next run). Not measured at production row rates. Monthly partitions would be the next step if deletes show in database load.
+- Quota checks read one plan row, one override row and one usage range per metered operation. Add a short per-org cache before turning quotas on for the whole fleet if these show in profiles.
+
+## Public API, export, deletion (phase 5)
+
+- Webhook delivery is a table (`webhook_deliveries`) with `(status, next_attempt_at)` indexed. A 15 second sweep reads up to 100 due rows, at most 5 per endpoint, and stops sending to an endpoint after its first failure in that sweep (the rest stay pending), so a dead receiver costs one timeout per sweep and cannot hold up other tenants. Auto-disable counts one failure per sweep for a dead endpoint, so it takes `WEBHOOK_DISABLE_AFTER_FAILURES` sweeps (15 s apart) to trip. A backlog for one healthy endpoint drains at 5 per sweep (20 per minute) per endpoint, which is a ceiling for a very busy single receiver. The sweep claims each due row with a conditional UPDATE that pushes `next_attempt_at` 2 minutes out (so replicas never double-send, and a crashed sender is retried), then sends. At 500k users the sweep stays small unless many orgs use webhooks; raise the batch or run more replicas then. The log is pruned daily in batches of 1000 after 30 days. Enqueue is one INSERT per matching endpoint per event, inside a separate short transaction after the event commits.
+- API key lookup reads by `key_prefix` (indexed); `last_used_at` is written at most once a minute per key.
+- Public API rate limits use the shared Redis sliding window, two keys per request (key and org). Lists use keyset pagination on indexed `(created_at, id)` or `(detected_at, id)`.
+- Export streams events 1000 at a time into a spooled temp file (memory capped at 64 MiB, then disk) and reads media one object at a time. One export runs per org; the sweep takes five per tick. Media copying is capped by `EXPORT_MAX_MEDIA_BYTES`; the finished zip is uploaded with `put_file` (boto3 `upload_fileobj`, multipart) so it is never read into one bytes object. Exports run from the `run_exports` sweep inside whichever process runs sweeps. The existing split is `RUN_BACKGROUND_WORKERS`: run HTTP replicas with it `false` and a separate replica with it `true` so a large export (CPU for compression, disk for the spool) cannot starve request handling. No new deployment was added for this and the split has not been run here.
+- Deletion walks every table with `org_id` in batches of 1000 primary keys and deletes event media objects in batches of 1000 (S3 limit). A large tenant takes many short transactions rather than one long one. The reaper query for expired media now joins `events` to skip held orgs; it is still bounded by `LIMIT 1000` and the `expires_at` index.
+- Lowering retention rewrites `expires_at` for the org's media in batches of 1000 inside the request (at most 200 batches). A tenant with more than 200k media rows needs this moved to a background job.
+- Masks add one small query to each trigger bundle publish and a polygon fill (and a Gaussian blur for blur masks) per sampled frame in ingest; measure on the target CPU.

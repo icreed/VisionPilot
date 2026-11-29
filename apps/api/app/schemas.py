@@ -48,6 +48,9 @@ class LoginRequest(CamelModel):
     password: str
     #: Token from the step-up (CAPTCHA) widget, needed only after the server asks for one.
     step_up_token: str | None = Field(default=None, max_length=4096)
+    #: Authenticator code or a recovery code, needed once two-factor is enrolled.
+    totp_code: str | None = Field(default=None, max_length=16)
+    recovery_code: str | None = Field(default=None, max_length=40)
 
 
 class RefreshRequest(CamelModel):
@@ -64,6 +67,10 @@ class UserOut(CamelModel):
     email: str
     role: UserRole
     platform_role: PlatformRole
+    email_verified: bool = False
+    two_factor_enabled: bool = False
+    #: An admin role that must enrol before using anything but the enrolment routes.
+    two_factor_required: bool = False
 
 
 class TokenResponse(CamelModel):

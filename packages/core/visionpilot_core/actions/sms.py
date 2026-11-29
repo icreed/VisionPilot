@@ -154,7 +154,11 @@ def _render_body(ctx: ActionContext, config: SmsConfig) -> str:
     """
     prefix = "VisionPilot: "
     suffix = f"\n{ctx.event_url}" if config.include_link and ctx.event_url else ""
-    meta = f" ({ctx.source_name}, {format_confidence(ctx.confidence)})"
+    meta = (
+        f" ({ctx.source_name}, {format_confidence(ctx.confidence)})"
+        if ctx.show_confidence
+        else f" ({ctx.source_name})"
+    )
 
     available = SMS_SEGMENT_LIMIT - len(prefix) - len(suffix) - len(meta)
     summary = ctx.summary

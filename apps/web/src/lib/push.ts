@@ -1,4 +1,5 @@
 import { api } from './api';
+import { kv } from './idb-kv';
 
 const ID_KEY = 'vp.pushSubscriptionId';
 
@@ -52,20 +53,20 @@ export async function enablePush(): Promise<void> {
     userAgent: navigator.userAgent.slice(0, 300),
   });
   // The API never returns the endpoint, so remember the record id to be able to delete it.
-  window.localStorage.setItem(ID_KEY, saved.id);
+  await kv.set(ID_KEY, saved.id);
 }
 
 /** Unsubscribe this browser and delete its server record. */
 export async function disablePush(): Promise<void> {
   const subscription = await currentSubscription();
   if (subscription) await subscription.unsubscribe();
-  const id = window.localStorage.getItem(ID_KEY);
+  const id = await kv.get(ID_KEY);
   if (id) {
-    window.localStorage.removeItem(ID_KEY);
+    await kv.delete(ID_KEY);
     await api.delete(`/push/subscriptions/${id}`).catch(() => undefined);
   }
 }
 
-export function storedSubscriptionId(): string | null {
-  return typeof window === 'undefined' ? null : window.localStorage.getItem(ID_KEY);
+export async function storedSubscriptionId(): Promise<string | null> {
+  return typeof window === 'undefined' ? null : ((await kv.get(ID_KEY)) ?? null);
 }

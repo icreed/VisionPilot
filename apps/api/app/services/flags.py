@@ -113,6 +113,133 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
     ),
     _feature("feature.http_cameras", "MJPEG and HLS URL camera sources", enabled=False),
     _feature("feature.onvif_discovery", "ONVIF WS-Discovery of IP cameras", enabled=False),
+    _feature("feature.invites", "Invite teammates by email with a role", enabled=False),
+    _feature("feature.password_reset", "Self-service password reset by email", enabled=False),
+    _feature(
+        "feature.email_verification",
+        "Email verification; unverified accounts cannot add actions that send messages",
+        enabled=False,
+    ),
+    _feature(
+        "feature.two_factor",
+        "TOTP two-factor sign-in with recovery codes (admin roles must enrol)",
+        enabled=False,
+    ),
+    _feature(
+        "feature.cookie_sessions",
+        "Short-lived Socket.IO tickets for the httpOnly-cookie web session",
+        enabled=True,
+    ),
+    _feature(
+        "feature.metering",
+        "Per-org usage counters: cameras, frames, VLM calls, actions by channel, storage",
+        enabled=False,
+    ),
+    _feature(
+        "feature.quotas",
+        "Plan limits with soft warning, hard block and admin override",
+        enabled=False,
+    ),
+    _feature(
+        "feature.billing",
+        "Hosted checkout and portal, plan state from processor webhooks",
+        enabled=False,
+    ),
+    _feature(
+        "feature.cost_tracking",
+        "Per-tenant model cost records and the margin report",
+        enabled=False,
+    ),
+    _feature(
+        "feature.oncall",
+        "On-call schedules with escalation to the next person when a page is not acknowledged",
+        enabled=False,
+    ),
+    _feature(
+        "feature.quiet_hours",
+        "Per-user quiet hours: hold or downgrade non-critical alerts, critical may bypass",
+        enabled=False,
+    ),
+    _feature(
+        "feature.channel_prefs",
+        "Per-user choice of email, SMS, voice and push for each alert severity",
+        enabled=False,
+    ),
+    _feature(
+        "feature.onvif_profiles",
+        "Read ONVIF media profiles and stream URIs from a camera address",
+        enabled=False,
+    ),
+    _feature(
+        "feature.connection_test",
+        "Camera connection test: grab one frame and report codec, resolution and latency",
+        enabled=False,
+    ),
+    _feature(
+        "feature.onboarding_wizard",
+        "Guided camera setup: pick, credentials, test, zones, preset trigger, review",
+        enabled=False,
+    ),
+    _feature(
+        "feature.camera_offline_alerts",
+        "Raise an alert and notify admins when a camera stops sending frames",
+        enabled=False,
+    ),
+    _feature(
+        "feature.tamper_alerts",
+        "Raise an alert and notify admins when a camera is blocked or moved",
+        enabled=False,
+    ),
+    _feature(
+        "feature.public_api",
+        "Customer API keys and the versioned public API at /api/public/v1",
+        enabled=False,
+    ),
+    _feature(
+        "feature.outbound_webhooks",
+        "Signed outbound webhook endpoints with retries and a delivery log",
+        enabled=False,
+    ),
+    _feature(
+        "feature.public_api_rate_limits",
+        "Per-key and per-organisation rate limits by plan on the public API",
+        enabled=False,
+    ),
+    _feature(
+        "feature.tenant_export",
+        "Asynchronous tenant data export delivered by a time-limited signed link",
+        enabled=False,
+    ),
+    _feature(
+        "feature.tenant_deletion",
+        "Tenant deletion with a grace period, hard delete and a receipt",
+        enabled=False,
+    ),
+    _feature(
+        "feature.retention_settings",
+        "Per-organisation and per-camera retention settings bounded by plan",
+        enabled=False,
+    ),
+    _feature(
+        "feature.privacy_masking",
+        "Polygon privacy masks applied by ingest before analysis and storage",
+        enabled=False,
+    ),
+    _feature(
+        "feature.metrics",
+        "Prometheus metrics at /metrics (also needs METRICS_TOKEN or METRICS_ALLOWED_NETWORKS)",
+        enabled=False,
+    ),
+    _feature(
+        "feature.tracing",
+        "OpenTelemetry spans (also needs OTEL_EXPORTER_OTLP_ENDPOINT and the tracing extra)",
+        enabled=False,
+    ),
+    _feature(
+        "feature.consent_notices",
+        "Recording consent and signage warnings when adding cameras",
+        enabled=True,
+    ),
     _ui("ui.nav.devices", "Devices entry in the main navigation"),
     _ui("ui.nav.rules", "Rules entry in the main navigation"),
     _ui("ui.dashboard.stats", "Dashboard statistics cards"),

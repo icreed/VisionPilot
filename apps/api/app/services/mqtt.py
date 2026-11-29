@@ -125,6 +125,10 @@ class AiomqttTransport:
     def set_handler(self, handler: InboundHandler) -> None:
         self._handler = handler
 
+    @property
+    def connected(self) -> bool:
+        return self._client is not None
+
     async def start(self) -> None:
         try:
             import aiomqtt  # noqa: F401

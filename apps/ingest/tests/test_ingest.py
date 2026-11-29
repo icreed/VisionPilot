@@ -23,6 +23,7 @@ MODULES = [
     "visionpilot_ingest.storage",
     "visionpilot_ingest.inputs",
     "visionpilot_ingest.motion",
+    "visionpilot_ingest.tamper",
     "visionpilot_ingest.ring_buffer",
     "visionpilot_ingest.source_worker",
     "visionpilot_ingest.clip_worker",

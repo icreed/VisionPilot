@@ -1,20 +1,15 @@
 /**
  * API client.
  *
- * Token storage: sessionStorage, deliberately rather than localStorage — it dies with
- * the tab, which limits exposure on shared machines (a real concern for a security
- * console sitting in a guard room).
+ * Session model (docs/SECURITY.md, Cookie sessions):
  *
- * KNOWN LIMITATION, tracked for hardening before production: tokens readable from JS
- * means an XSS bug becomes a session compromise. The fix is a thin Next route-handler
- * proxy that keeps the refresh token in an httpOnly cookie and mints short-lived
- * WebSocket tickets, so no token is ever exposed to page scripts. That is a
- * self-contained change to this file plus a handful of route handlers; it was left out
- * of the first slice to keep the surface small, not because it is optional.
+ * - The refresh token lives only in an httpOnly `__Host-` cookie, set and read by the Next route
+ *   handlers under `/api/session/*`. Page scripts cannot read it.
+ * - The access token and the CSRF token are module variables, never written to browser storage
+ *   or to a script-readable cookie. A reload starts empty and `restoreSession()` gets a new
+ *   access token from the cookie.
+ * - Live updates use a 30 second Socket.IO ticket from the API instead of the access token.
  */
-
-const ACCESS_KEY = 'vp.access';
-const REFRESH_KEY = 'vp.refresh';
 
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
@@ -33,66 +28,123 @@ export class ApiError extends Error {
   }
 }
 
-export const tokens = {
+let accessToken: string | null = null;
+let csrfToken: string | null = null;
+
+/** In-memory session state. Nothing here survives a reload. */
+export const session = {
   get access(): string | null {
-    if (typeof window === 'undefined') return null;
-    return window.sessionStorage.getItem(ACCESS_KEY);
-  },
-  get refresh(): string | null {
-    if (typeof window === 'undefined') return null;
-    return window.sessionStorage.getItem(REFRESH_KEY);
-  },
-  set(access: string, refresh: string): void {
-    window.sessionStorage.setItem(ACCESS_KEY, access);
-    window.sessionStorage.setItem(REFRESH_KEY, refresh);
+    return accessToken;
   },
   clear(): void {
-    window.sessionStorage.removeItem(ACCESS_KEY);
-    window.sessionStorage.removeItem(REFRESH_KEY);
+    accessToken = null;
+    csrfToken = null;
   },
 };
+
+interface SessionBody {
+  accessToken: string;
+  csrfToken: string;
+  user: unknown;
+}
+
+function adopt(body: SessionBody): void {
+  accessToken = body.accessToken;
+  csrfToken = body.csrfToken;
+}
+
+async function readError(response: Response): Promise<ApiError> {
+  let message = `Request failed (${response.status})`;
+  let fieldErrors: { field: string; message: string }[] | undefined;
+  let code: string | undefined;
+
+  try {
+    const payload = (await response.json()) as {
+      message?: string | string[];
+      errors?: { field: string; message: string }[];
+      detail?: { code?: string; message?: string } | string;
+    };
+    if (payload.detail && typeof payload.detail === 'object') {
+      code = payload.detail.code;
+      if (payload.detail.message && !payload.message) message = payload.detail.message;
+    } else if (typeof payload.detail === 'string') {
+      message = payload.detail;
+    }
+    if (Array.isArray(payload.message)) message = payload.message.join(', ');
+    else if (payload.message) message = payload.message;
+    fieldErrors = payload.errors;
+  } catch {
+    // Non-JSON error body; the status-based message stands.
+  }
+  return new ApiError(response.status, message, fieldErrors, code);
+}
+
+/** Sign in through the cookie proxy. Returns the user; the refresh token stays in the cookie. */
+export async function signIn<U>(body: Record<string, unknown>): Promise<U> {
+  const response = await fetch('/api/session/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw await readError(response);
+  const data = (await response.json()) as SessionBody;
+  adopt(data);
+  return data.user as U;
+}
 
 /**
  * Single in-flight refresh.
  *
  * Without this, a page that fires six parallel requests on mount would trigger six
  * refreshes. Since the API rotates and revokes refresh tokens on every use, five of
- * them would present an already-revoked token and log the user out — so sharing one
+ * them would present an already-revoked token and log the user out, so sharing one
  * promise is a correctness requirement, not an optimisation.
  */
-let refreshInFlight: Promise<boolean> | null = null;
+let refreshInFlight: Promise<SessionBody | null> | null = null;
 
-async function refreshTokens(): Promise<boolean> {
+function refreshSession(): Promise<SessionBody | null> {
   if (refreshInFlight) return refreshInFlight;
-
   refreshInFlight = (async () => {
-    const refresh = tokens.refresh;
-    if (!refresh) return false;
-
     try {
-      const response = await fetch(`${API_URL}/api/auth/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken: refresh }),
-      });
+      const response = await fetch('/api/session/refresh', { method: 'POST' });
       if (!response.ok) {
-        tokens.clear();
-        return false;
+        session.clear();
+        return null;
       }
-      const data = (await response.json()) as {
-        accessToken: string;
-        refreshToken: string;
-      };
-      tokens.set(data.accessToken, data.refreshToken);
-      return true;
+      const data = (await response.json()) as SessionBody;
+      adopt(data);
+      return data;
     } catch {
-      return false;
+      return null;
     } finally {
       refreshInFlight = null;
     }
   })();
-
   return refreshInFlight;
+}
+
+/** Page load: trade the cookie for an access token. Returns the user, or null when signed out. */
+export async function restoreSession<U>(): Promise<U | null> {
+  const data = await refreshSession();
+  return data ? (data.user as U) : null;
+}
+
+/** Revoke the session server-side and clear the cookies. Always clears local state. */
+export async function signOut(): Promise<void> {
+  try {
+    await fetch('/api/session/logout', {
+      method: 'POST',
+      headers: csrfToken ? { 'x-csrf-token': csrfToken } : {},
+    });
+  } finally {
+    session.clear();
+  }
+}
+
+/** Ticket for the Socket.IO handshake: 30 seconds, single use, not a bearer token. */
+export async function fetchSocketTicket(): Promise<string> {
+  const data = await apiFetch<{ ticket: string }>('/auth/ws-ticket', { method: 'POST' });
+  return data.ticket;
 }
 
 interface RequestOptions {
@@ -101,19 +153,20 @@ interface RequestOptions {
   /** Internal: prevents infinite recursion on a 401 after refreshing. */
   _retried?: boolean;
   signal?: AbortSignal;
+  /** Public endpoint: send no credentials and never try to refresh a session. */
+  anonymous?: boolean;
 }
 
 export async function apiFetch<T>(
   path: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  const { method = 'GET', body, _retried = false, signal } = options;
+  const { method = 'GET', body, _retried = false, signal, anonymous = false } = options;
 
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
 
-  const access = tokens.access;
-  if (access) headers.Authorization = `Bearer ${access}`;
+  if (!anonymous && accessToken) headers.Authorization = `Bearer ${accessToken}`;
 
   const response = await fetch(`${API_URL}/api${path}`, {
     method,
@@ -122,40 +175,17 @@ export async function apiFetch<T>(
     signal,
   });
 
-  if (response.status === 401 && !_retried && tokens.refresh) {
-    if (await refreshTokens()) {
+  if (response.status === 401 && !_retried && !anonymous) {
+    if (await refreshSession()) {
       return apiFetch<T>(path, { ...options, _retried: true });
     }
-    // Refresh failed — the session is genuinely over.
-    tokens.clear();
+    // Refresh failed: the session is genuinely over.
+    session.clear();
     if (typeof window !== 'undefined') window.location.href = '/login';
     throw new ApiError(401, 'Your session expired. Please sign in again.');
   }
 
-  if (!response.ok) {
-    let message = `Request failed (${response.status})`;
-    let fieldErrors: { field: string; message: string }[] | undefined;
-    let code: string | undefined;
-
-    try {
-      const payload = (await response.json()) as {
-        message?: string | string[];
-        errors?: { field: string; message: string }[];
-        detail?: { code?: string; message?: string } | string;
-      };
-      if (payload.detail && typeof payload.detail === 'object') {
-        code = payload.detail.code;
-        if (payload.detail.message && !payload.message) message = payload.detail.message;
-      }
-      if (Array.isArray(payload.message)) message = payload.message.join(', ');
-      else if (payload.message) message = payload.message;
-      fieldErrors = payload.errors;
-    } catch {
-      // Non-JSON error body; the status-based message stands.
-    }
-
-    throw new ApiError(response.status, message, fieldErrors, code);
-  }
+  if (!response.ok) throw await readError(response);
 
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
@@ -171,4 +201,7 @@ export const api = {
   patch: <T>(path: string, body?: unknown) =>
     apiFetch<T>(path, { method: 'PATCH', body }),
   delete: <T>(path: string) => apiFetch<T>(path, { method: 'DELETE' }),
+  /** For public routes (password reset, invite accept): no credentials, no refresh. */
+  anonymousPost: <T>(path: string, body?: unknown) =>
+    apiFetch<T>(path, { method: 'POST', body, anonymous: true }),
 };

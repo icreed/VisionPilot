@@ -1,0 +1,19 @@
+# Only the ingress controller namespace may reach the API, and only the monitoring namespace may
+# scrape workers. Adjust the namespace labels to your cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: visionpilot-api-ingress
+  namespace: visionpilot
+spec:
+  podSelector:
+    matchLabels: {app: visionpilot-api}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: monitoring}
+      ports:
+        - {protocol: TCP, port: 4000}

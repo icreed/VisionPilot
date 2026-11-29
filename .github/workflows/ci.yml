@@ -1,0 +1,67 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: make install
+      - run: make lint
+      - run: make typecheck
+      - run: make test-py
+      - run: make firmware-test
+
+  postgres:
+    # Runs the migrations on a real database, then the tests that only mean something there
+    # (JSONB, constraints, concurrent transactions). The rest of the suite runs on SQLite above.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: visionpilot
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: visionpilot
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U visionpilot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://visionpilot:ci-only-password@localhost:5432/visionpilot
+      JWT_SECRET: ci-only-jwt-secret-that-is-long-enough-to-pass-validation
+      CREDENTIAL_ENCRYPTION_KEY: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: make install
+      - name: Single alembic head
+        run: |
+          cd apps/api
+          test "$(../../.venv/bin/alembic heads | grep -c '(head)')" = "1"
+      - name: Migrate an empty database
+        run: make db-upgrade
+      - name: Postgres tests
+        run: .venv/bin/python -m pytest apps/api -m pg -q -rs
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: corepack enable
+      - run: make install-web
+      - run: make test-web

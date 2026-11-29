@@ -26,6 +26,7 @@ from visionpilot_core import (
     SourceControl,
     Streams,
 )
+from visionpilot_core.telemetry import init_tracing, serve_metrics_from_env
 
 from .clip_worker import ClipWorker
 from .config import settings
@@ -217,6 +218,8 @@ def run() -> None:
         stream=sys.stdout,
     )
 
+    init_tracing("visionpilot-ingest")
+    serve_metrics_from_env()
     supervisor = IngestSupervisor()
 
     async def main() -> None:

@@ -172,7 +172,8 @@ class VoiceActionHandler(ActionHandler):
 
 def _script(ctx: ActionContext) -> str:
     where = f" at {ctx.source_location}" if ctx.source_location else ""
+    confidence = f" Confidence {format_confidence(ctx.confidence)}." if ctx.show_confidence else ""
     return (
         f"VisionPilot alert. {ctx.preset_label} on camera {ctx.source_name}{where}. "
-        f"{ctx.summary}. Confidence {format_confidence(ctx.confidence)}."
+        f"{ctx.summary}.{confidence}"
     )

@@ -94,7 +94,14 @@ artifact, not a new pipeline, it terminates at the same Redis stream contract.
 | `HLS` | HLS playlist over public http(s) | `feature.http_cameras` |
 
 ONVIF WS-Discovery (`feature.onvif_discovery`) finds cameras on the API host's network and
-returns their addresses. It does not create sources by itself.
+returns their addresses. It does not create sources by itself. Profiles and stream URIs are read with
+`POST /api/sources/onvif/profiles` (`feature.onvif_profiles`) for cameras with a public address.
+
+Camera health: ingest publishes a `CameraHealthReport` to `vp:cameras:health` about every 30 seconds
+per camera (newest frame time and confirmed tamper findings). `CameraHealthConsumer` records
+`last_frame_at` and opens or closes tamper alerts; a minute sweep raises offline and recovery alerts.
+All of it ends in `Dispatcher`, which honours per-user channel choices and quiet hours, or in an
+on-call page when `feature.oncall` is on.
 
 #### Browser camera: why MediaMTX
 
@@ -128,9 +135,9 @@ Bearer token arrives as `token` or `password`; the hook accepts either), WHIP ne
 real browsers, the kick call, ffmpeg reading the `mpjpeg` and `hls` inputs, multicast
 discovery on a real network, and the Wake Lock and banner behaviour on devices.
 
-Limits: HLS and MJPEG URLs are checked against private ranges at creation, but ffmpeg resolves
-the name again when it connects. The ffmpeg protocol whitelist narrows this and the gap is
-listed in `docs/SECURITY.md`. Credentials in MJPEG or HLS URLs are not accepted, so cameras
+Limits: HLS and MJPEG URLs are checked against private ranges at creation, and ffmpeg fetches
+them through a loopback egress proxy that repeats the check at connect time. Not verified
+against a real ffmpeg build; see `docs/SECURITY.md`. Credentials in MJPEG or HLS URLs are not accepted, so cameras
 that need basic auth must go through the connector.
 
 ---
@@ -349,13 +356,14 @@ Named so they aren't mistaken for oversights. The agreed plan to close these, in
 - Per-preset fine-tuning (blocked on data; capture is live)
 - Multi-region GPU failover, ONVIF auto-discovery, live WebRTC preview
 
-Two that are security-relevant rather than merely unbuilt, and should be closed before
-real customer footage exists:
+Items that are security-relevant rather than merely unbuilt, and should be closed before
+real customer footage exists (the web session item is now closed):
 
-- **Web session storage.** `apps/web` keeps tokens in `sessionStorage`, so an XSS bug
-  escalates to a session compromise. The fix is a Next route-handler proxy holding the
-  refresh token in an httpOnly cookie, plus short-lived tickets for the WebSocket
-  handshake. Contained to `apps/web/src/lib/api.ts` and a few route handlers.
+- **Web session storage.** Closed in phase 5 (see SECURITY.md, Cookie sessions). The refresh
+  token is in a `__Host-` httpOnly cookie managed by Next route handlers under
+  `apps/web/src/app/api/session`, the access token is in memory only, and Socket.IO uses 30 second
+  tickets from `POST /api/auth/ws-ticket`. Browser behaviour is not verified here, see
+  VERIFICATION.md.
 - **`_candidates/` lifecycle rule.** Ingest uploads every motion-gated frame under this
   prefix, but only frames promoted to an `Event` get an `expires_at` and are seen by the
   retention reaper. `docker compose` sets a 1-day rule locally; production buckets need the

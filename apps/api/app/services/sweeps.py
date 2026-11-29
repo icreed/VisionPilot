@@ -12,16 +12,19 @@ from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.orm import selectinload
-from visionpilot_core.enums import DeliveryStatus
+from visionpilot_core.enums import DeliveryStatus, HeldStatus
 
 from ..db import rowcount, session_scope
 from ..models import (
     ActionDelivery,
     Event,
     EventMedia,
+    HeldNotification,
+    OneTimeToken,
     Organization,
     TriggerAction,
 )
+from . import compliance, costs, metering, oncall, webhooks
 from .storage import Storage
 
 log = logging.getLogger(__name__)
@@ -36,8 +39,18 @@ class Sweeps:
         storage: Storage | None = None,
         devices=None,  # noqa: ANN001
         broker_sync=None,  # noqa: ANN001
+        dispatcher=None,  # noqa: ANN001
+        camera_health=None,  # noqa: ANN001
+        accounting=None,  # noqa: ANN001
+        redis=None,  # noqa: ANN001
+        email=None,  # noqa: ANN001
     ) -> None:
+        self.email = email
+        self.accounting = accounting
+        self.redis = redis
         self.broker_sync = broker_sync
+        self.dispatcher = dispatcher
+        self.camera_health = camera_health
         self.orchestrator = orchestrator
         self.storage = storage
         self.devices = devices
@@ -195,6 +208,63 @@ class Sweeps:
         finally:
             self._release("escalate")
 
+    # ------------------------------------------------------------------ notifications
+
+    async def escalate_oncall_pages(self) -> None:
+        """Every 30s: move unacknowledged on-call pages to the next tier."""
+        if self.dispatcher is None or not self._claim("oncall"):
+            return
+        try:
+            for _ in range(10):
+                async with session_scope() as session:
+                    moved = await oncall.escalate_due(session, self.dispatcher)
+                if moved < oncall.ESCALATION_BATCH:
+                    break
+        except Exception as exc:  # noqa: BLE001
+            log.error("on-call escalation sweep failed: %s", exc)
+        finally:
+            self._release("oncall")
+
+    async def release_held_notifications(self) -> None:
+        """Every minute: send alerts that quiet hours were holding, in bounded batches."""
+        if self.dispatcher is None or not self._claim("held"):
+            return
+        try:
+            for _ in range(10):
+                async with session_scope() as session:
+                    due = (
+                        await session.execute(
+                            sa.select(sa.func.count())
+                            .select_from(HeldNotification)
+                            .where(
+                                HeldNotification.status == HeldStatus.HELD,
+                                HeldNotification.release_at <= datetime.now(UTC),
+                            )
+                        )
+                    ).scalar_one()
+                    if not due:
+                        break
+                    await self.dispatcher.release_held(session)
+        except Exception as exc:  # noqa: BLE001
+            log.error("held notification sweep failed: %s", exc)
+        finally:
+            self._release("held")
+
+    async def sweep_camera_offline(self) -> None:
+        """Every minute: mark cameras with no recent frames offline and alert once."""
+        if self.camera_health is None or not self._claim("camera-offline"):
+            return
+        try:
+            for _ in range(10):
+                async with session_scope() as session:
+                    offline, recovered = await self.camera_health.sweep_offline(session)
+                if offline < 200 and recovered < 200:
+                    break
+        except Exception as exc:  # noqa: BLE001
+            log.error("camera offline sweep failed: %s", exc)
+        finally:
+            self._release("camera-offline")
+
     # ------------------------------------------------------------------ devices
 
     async def mark_stale_devices(self) -> None:
@@ -260,9 +330,12 @@ class Sweeps:
                     (
                         await session.execute(
                             sa.select(EventMedia.id, EventMedia.storage_key)
+                            .join(Event, Event.id == EventMedia.event_id)
                             .where(
                                 EventMedia.expires_at <= datetime.now(UTC),
                                 EventMedia.storage_key.is_not(None),
+                                # A legal hold freezes the org's media until it is released.
+                                Event.org_id.not_in(compliance.held_orgs_subquery()),
                             )
                             .limit(1000)
                         )
@@ -293,6 +366,37 @@ class Sweeps:
         finally:
             self._release("media")
 
+    async def prune_account_tokens(self) -> None:
+        """Daily: delete account tokens a week past expiry, in bounded batches.
+
+        Uses ``ix_ott_expires``. Spent and expired tokens are useless but accumulate with every
+        invite, reset and verification email.
+        """
+        if not self._claim("account-tokens"):
+            return
+        try:
+            cutoff = datetime.now(UTC) - timedelta(days=7)
+            for _ in range(100):
+                async with session_scope() as session:
+                    ids = (
+                        (
+                            await session.execute(
+                                sa.select(OneTimeToken.id)
+                                .where(OneTimeToken.expires_at < cutoff)
+                                .limit(1000)
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    if not ids:
+                        break
+                    await session.execute(sa.delete(OneTimeToken).where(OneTimeToken.id.in_(ids)))
+        except Exception as exc:  # noqa: BLE001
+            log.error("account token prune failed: %s", exc)
+        finally:
+            self._release("account-tokens")
+
     async def reap_expired_events(self) -> None:
         """Daily: prune event metadata past the tenant's longer event retention."""
         if not self._claim("events"):
@@ -302,7 +406,9 @@ class Sweeps:
                 orgs = (
                     (
                         await session.execute(
-                            sa.select(Organization.id, Organization.event_retention_days)
+                            sa.select(Organization.id, Organization.event_retention_days).where(
+                                Organization.id.not_in(compliance.held_orgs_subquery())
+                            )
                         )
                     )
                     .tuples()
@@ -326,3 +432,114 @@ class Sweeps:
             log.error("event retention sweep failed: %s", exc)
         finally:
             self._release("events")
+
+    # ------------------------------------------------------------------ public API, compliance
+
+    async def deliver_webhooks(self) -> None:
+        """Every 15s: send due outbound webhooks (first attempts and backoff retries)."""
+        if not self._claim("webhooks"):
+            return
+        try:
+            await webhooks.deliver_due(webhooks.https_sender)
+        except Exception as exc:  # noqa: BLE001
+            log.error("webhook sweep failed: %s", exc)
+        finally:
+            self._release("webhooks")
+
+    async def prune_webhook_log(self) -> None:
+        """Daily: drop finished deliveries past the log retention."""
+        if not self._claim("webhook-prune"):
+            return
+        try:
+            await webhooks.prune_log()
+        except Exception as exc:  # noqa: BLE001
+            log.error("webhook log prune failed: %s", exc)
+        finally:
+            self._release("webhook-prune")
+
+    async def prune_costs(self) -> None:
+        """Daily: drop model cost rows past the cost retention."""
+        if not self._claim("cost-prune"):
+            return
+        try:
+            await costs.prune_costs()
+        except Exception as exc:  # noqa: BLE001
+            log.error("cost prune failed: %s", exc)
+        finally:
+            self._release("cost-prune")
+
+    async def run_exports(self) -> None:
+        """Every 30s: build pending tenant export packages."""
+        if self.storage is None or not self._claim("exports"):
+            return
+        try:
+            await compliance.process_exports(self.storage)
+        except Exception as exc:  # noqa: BLE001
+            log.error("export sweep failed: %s", exc)
+        finally:
+            self._release("exports")
+
+    async def expire_exports(self) -> None:
+        """Hourly: delete export packages past their lifetime."""
+        if self.storage is None or not self._claim("export-expiry"):
+            return
+        try:
+            await compliance.expire_exports(self.storage)
+        except Exception as exc:  # noqa: BLE001
+            log.error("export expiry failed: %s", exc)
+        finally:
+            self._release("export-expiry")
+
+    async def run_deletions(self) -> None:
+        """Every 10 minutes: hard delete organisations whose grace period has ended."""
+        if self.storage is None or not self._claim("deletions"):
+            return
+        try:
+            await compliance.process_deletions(self.storage, self.email)
+        except Exception as exc:  # noqa: BLE001
+            log.error("deletion sweep failed: %s", exc)
+        finally:
+            self._release("deletions")
+
+    # ------------------------------------------------------------------ metering
+
+    async def flush_usage(self) -> None:
+        """Every few seconds: write buffered usage counters in one batch."""
+        if self.accounting is None or not self._claim("meter-flush"):
+            return
+        try:
+            async with session_scope() as session:
+                await self.accounting.flush(session, self.redis)
+        except Exception as exc:  # noqa: BLE001
+            log.error("usage flush failed: %s", exc)
+        finally:
+            self._release("meter-flush")
+
+    async def snapshot_usage_gauges(self) -> None:
+        """Every 15 minutes: refresh the camera and storage gauges from live tables."""
+        if self.accounting is None or not self._claim("meter-gauges"):
+            return
+        try:
+            async with session_scope() as session:
+                written = await metering.snapshot_gauges(session)
+            log.debug("usage gauges refreshed: %d counters", written)
+        except Exception as exc:  # noqa: BLE001
+            log.error("usage gauge snapshot failed: %s", exc)
+        finally:
+            self._release("meter-gauges")
+
+    async def ensure_usage_partitions(self) -> None:
+        """Monthly: create the next months' ``usage_meter`` partitions (Postgres only)."""
+        if not self._claim("meter-partitions"):
+            return
+        try:
+            async with session_scope() as session:
+                if session.get_bind().dialect.name != "postgresql":
+                    return
+                now = datetime.now(UTC)
+                for statement in metering.safe_partition_statements(now.year, now.month, 14):
+                    await session.execute(sa.text(statement))
+        except Exception as exc:  # noqa: BLE001
+            log.error("usage partition maintenance failed: %s", exc)
+        finally:
+            self._release("meter-partitions")

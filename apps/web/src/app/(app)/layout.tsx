@@ -18,6 +18,11 @@ const DEVICES_NAV = { href: '/devices', label: 'Devices' };
 const CONNECTORS_NAV = { href: '/connectors', label: 'Connectors' };
 const RULES_NAV = { href: '/rules', label: 'Rules' };
 const SENSORS_NAV = { href: '/sensors', label: 'Sensors' };
+const SECURITY_NAV = { href: '/settings/security', label: 'Security' };
+const TEAM_NAV = { href: '/settings/team', label: 'Team' };
+const USAGE_NAV = { href: '/settings/usage', label: 'Usage' };
+const DEVELOPERS_NAV = { href: '/settings/developers', label: 'Developers' };
+const DATA_NAV = { href: '/settings/data', label: 'Data and privacy' };
 const NOTIFICATIONS_NAV = { href: '/settings/notifications', label: 'Notifications' };
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -31,7 +36,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 }
 
 function AppShell({ children }: { children: React.ReactNode }) {
-  const { user, loading, logout, isPlatformAdmin } = useAuth();
+  const { user, loading, logout, isPlatformAdmin, canManage } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const { flags } = useFlags();
@@ -45,7 +50,11 @@ function AppShell({ children }: { children: React.ReactNode }) {
   // immediately fill with 401s.
   useEffect(() => {
     if (!loading && !user) router.replace('/login');
-  }, [user, loading, router]);
+    // An admin role without two-factor may only use the enrolment page; the API enforces it.
+    if (user?.twoFactorRequired && pathname !== '/settings/security') {
+      router.replace('/settings/security');
+    }
+  }, [user, loading, router, pathname]);
 
   if (loading || !user) {
     return (
@@ -55,21 +64,51 @@ function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  const showSecurity =
+    flags['feature.email_verification'] === true || flags['feature.two_factor'] === true;
   const showNotifications =
-    flags['feature.push'] === true || flags['feature.voice'] === true;
+    flags['feature.push'] === true ||
+    flags['feature.voice'] === true ||
+    flags['feature.oncall'] === true ||
+    flags['feature.quiet_hours'] === true ||
+    flags['feature.channel_prefs'] === true;
+  const showUsage = flags['feature.metering'] === true || flags['feature.billing'] === true;
+  const showDevelopers =
+    canManage &&
+    (flags['feature.public_api'] === true || flags['feature.outbound_webhooks'] === true);
+  const showData =
+    canManage &&
+    (flags['feature.retention_settings'] === true ||
+      flags['feature.tenant_export'] === true ||
+      flags['feature.tenant_deletion'] === true ||
+      flags['feature.consent_notices'] === true);
   const base = [
     ...NAV,
     ...(showDevices ? [DEVICES_NAV] : []),
     ...(showConnectors ? [CONNECTORS_NAV] : []),
     ...(showRules ? [RULES_NAV, SENSORS_NAV] : []),
     ...(showNotifications ? [NOTIFICATIONS_NAV] : []),
+    ...(showUsage ? [USAGE_NAV] : []),
+    ...(showSecurity ? [SECURITY_NAV] : []),
+    ...(showDevelopers ? [DEVELOPERS_NAV] : []),
+    ...(showData ? [DATA_NAV] : []),
+    ...(canManage && flags['feature.invites'] === true ? [TEAM_NAV] : []),
   ];
+  const showAdminBilling =
+    flags['feature.quotas'] === true ||
+    flags['feature.metering'] === true ||
+    flags['feature.cost_tracking'] === true ||
+    flags['feature.billing'] === true;
   const nav = isPlatformAdmin
     ? [
         ...base,
         { href: '/admin/models', label: 'AI models' },
         { href: '/admin/flags', label: 'Flags' },
         { href: '/admin/users', label: 'Users' },
+        ...(showAdminBilling ? [{ href: '/admin/billing', label: 'Plans and cost' }] : []),
+        ...(flags['feature.tenant_deletion'] === true
+          ? [{ href: '/admin/compliance', label: 'Compliance' }]
+          : []),
       ]
     : base;
 

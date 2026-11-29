@@ -1,0 +1,17 @@
+# Non-secret settings. Secrets come from the `visionpilot-secrets` Secret, which you create out of
+# band (see deploy/README.md). Nothing in this directory contains a secret value.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: visionpilot-config
+  namespace: visionpilot
+data:
+  ENVIRONMENT: production
+  LOG_LEVEL: info
+  S3_REGION: auto
+  S3_BUCKET: visionpilot-media
+  S3_ENDPOINT: https://s3.example.com
+  CORS_ORIGINS: '["https://app.example.com"]'
+  TRUSTED_PROXIES: '["10.0.0.0/8"]'
+  NOTIFICATIONS_DRY_RUN: "true"
+  METRICS_ALLOWED_NETWORKS: '["10.0.0.0/8"]'

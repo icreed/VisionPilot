@@ -4,6 +4,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { FlagGate } from '@/components/flag-gate';
+import { PreferencesCard } from '@/components/notification-prefs';
+import { OnCallCard } from '@/components/oncall';
+import { useFlag } from '@/lib/flags';
 import { formatRelative } from '@/lib/format';
 import {
   currentSubscription,
@@ -38,9 +41,13 @@ export default function NotificationSettingsPage() {
       <div>
         <h1 className="text-xl font-semibold text-slate-900">Notifications</h1>
         <p className="mt-1 text-sm text-slate-500">
-          Where alerts reach you besides email and SMS.
+          Where alerts reach you, when they stay quiet, and who is on call.
         </p>
       </div>
+      <PreferencesGate />
+      <FlagGate flag="feature.oncall">
+        <OnCallCard />
+      </FlagGate>
       <FlagGate flag="feature.push">
         <PushCard />
       </FlagGate>
@@ -51,6 +58,13 @@ export default function NotificationSettingsPage() {
       )}
     </div>
   );
+}
+
+function PreferencesGate() {
+  const prefs = useFlag('feature.channel_prefs');
+  const quiet = useFlag('feature.quiet_hours');
+  if (prefs.loading || quiet.loading) return null;
+  return prefs.enabled || quiet.enabled ? <PreferencesCard /> : null;
 }
 
 // ---------------- Push ----------------
@@ -77,7 +91,7 @@ function PushCard() {
     void (async () => {
       try {
         await load(null);
-        setSubscribed(Boolean(await currentSubscription()) && Boolean(storedSubscriptionId()));
+        setSubscribed(Boolean(await currentSubscription()) && Boolean(await storedSubscriptionId()));
       } catch (exception) {
         setError(message(exception, 'Could not load push subscriptions.'));
       }
@@ -90,7 +104,7 @@ function PushCard() {
     try {
       await action();
       await load(null);
-      setSubscribed(Boolean(await currentSubscription()) && Boolean(storedSubscriptionId()));
+      setSubscribed(Boolean(await currentSubscription()) && Boolean(await storedSubscriptionId()));
     } catch (exception) {
       setError(message(exception, 'That did not work.'));
     } finally {

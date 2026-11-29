@@ -31,8 +31,10 @@ from sqlalchemy.orm import (
 from visionpilot_core.enums import (
     ActionTier,
     ActionType,
+    AlertSeverity,
     ArmingMode,
     ArmingSource,
+    CameraAlertKind,
     Capability,
     CommandStatus,
     ConnectorStatus,
@@ -42,14 +44,18 @@ from visionpilot_core.enums import (
     DeviceTransport,
     EventStatus,
     FeedbackVerdict,
+    HeldStatus,
     MediaKind,
     MediaStatus,
     ModelProvider,
+    NotificationChannel,
+    PageStatus,
     PipelineStage,
     PlatformRole,
     SensorKind,
     SourceKind,
     SourceStatus,
+    TokenPurpose,
     UserRole,
 )
 
@@ -147,6 +153,8 @@ class User(Base, TimestampMixin):
     __table_args__ = (
         sa.Index("ix_users_org", "org_id"),
         sa.Index("ix_users_created_id", "created_at", "id"),
+        # Delivery gating resolves an SMS or voice target to a user by (org, phone).
+        sa.Index("ix_users_org_phone", "org_id", "phone_e164"),
     )
 
     id: Mapped[str] = _id_column("usr")
@@ -184,12 +192,77 @@ class User(Base, TimestampMixin):
     failed_login_count: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
     locked_until: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
+    #: Set when the owner of the mailbox proves control (verification link, invite accept, or a
+    #: completed password reset). Unverified accounts cannot create actions that send messages.
+    email_verified_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    #: TOTP secret, AES-GCM encrypted. Present from enrolment start; 2FA is active only once
+    #: ``totp_enabled_at`` is set by a confirming code.
+    totp_secret_encrypted: Mapped[str | None] = mapped_column(sa.String(255))
+    totp_enabled_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Last accepted 30 second time step, so a code cannot be replayed within its window.
+    totp_last_step: Mapped[int | None] = mapped_column(sa.BigInteger)
+
     org: Mapped[Organization] = relationship(back_populates="users")
     refresh_tokens: Mapped[list[RefreshToken]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
     feedback: Mapped[list[Feedback]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class OneTimeToken(Base):
+    """Single-use account token (invite, password reset, email verification), stored hashed.
+
+    The raw token exists only in the email. Consuming it is one conditional UPDATE on
+    ``used_at IS NULL AND expires_at > now``, so two concurrent submissions cannot both win.
+    Invites carry the target ``org_id``, ``role`` and ``email``; the other purposes carry
+    ``user_id``.
+    """
+
+    __tablename__ = "one_time_tokens"
+    __table_args__ = (
+        sa.Index("ix_ott_user_purpose", "user_id", "purpose"),
+        sa.Index("ix_ott_org_created", "org_id", "created_at", "id"),
+        sa.Index("ix_ott_expires", "expires_at"),
+    )
+
+    id: Mapped[str] = _id_column("ott")
+    purpose: Mapped[TokenPurpose] = mapped_column(
+        _enum(TokenPurpose, "token_purpose"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(sa.String(64), unique=True, nullable=False)
+    user_id: Mapped[str | None] = mapped_column(sa.ForeignKey("users.id", ondelete="CASCADE"))
+    org_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE")
+    )
+    #: Invite target address, lower case.
+    email: Mapped[str | None] = mapped_column(sa.String(320))
+    #: Invite role.
+    role: Mapped[UserRole | None] = mapped_column(_enum(UserRole, "user_role"))
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class RecoveryCode(Base):
+    """Two-factor recovery code, stored as a SHA-256 hash and spent at most once."""
+
+    __tablename__ = "recovery_codes"
+    __table_args__ = (sa.Index("ix_recovery_codes_user", "user_id"),)
+
+    id: Mapped[str] = _id_column("rec")
+    user_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    code_hash: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
     )
 
 
@@ -265,6 +338,8 @@ class CameraSource(Base, TimestampMixin):
         sa.Index("ix_camera_sources_org", "org_id"),
         sa.Index("ix_camera_sources_status", "status"),
         sa.Index("ix_camera_sources_org_created_id", "org_id", "created_at", "id"),
+        # The offline sweep scans on this every minute across every tenant.
+        sa.Index("ix_camera_sources_liveness", "offline_alerted_at", "last_frame_at"),
     )
 
     id: Mapped[str] = _id_column("src")
@@ -314,6 +389,15 @@ class CameraSource(Base, TimestampMixin):
     last_error_text: Mapped[str | None] = mapped_column(sa.String(500))
     #: Consecutive connect failures; drives backoff and the OFFLINE transition.
     failure_count: Mapped[int] = mapped_column(default=0, nullable=False)
+    #: Set when an offline alert was raised, cleared when frames return. Keeps the sweep from
+    #: alerting every minute for the same outage.
+    offline_alerted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Per-camera media retention in days. Null uses the organisation default.
+    retention_days: Mapped[int | None]
+    #: Tamper kinds currently reported by ingest and already alerted (BLOCKED_LENS, MOVED).
+    tamper_active: Mapped[list[Any]] = mapped_column(
+        JSON_TYPE, default=list, server_default="[]", nullable=False
+    )
 
     org: Mapped[Organization] = relationship(back_populates="sources")
     zones: Mapped[list[Zone]] = relationship(back_populates="source", cascade="all, delete-orphan")
@@ -1240,3 +1324,495 @@ class RuleFiring(Base):
         sa.DateTime(timezone=True), default=_now, nullable=False
     )
     arming_mode: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+
+
+# ============================================================ notifications and on-call
+
+
+class NotificationPrefs(Base, TimestampMixin):
+    """One row per user, created on first save. No row means defaults."""
+
+    __tablename__ = "notification_prefs"
+    __table_args__ = (sa.Index("ix_notification_prefs_org", "org_id"),)
+
+    user_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    quiet_enabled: Mapped[bool] = mapped_column(
+        default=False, server_default=sa.false(), nullable=False
+    )
+    #: Local wall clock "HH:MM". A range with start after end wraps midnight.
+    quiet_start: Mapped[str] = mapped_column(sa.String(5), default="22:00", nullable=False)
+    quiet_end: Mapped[str] = mapped_column(sa.String(5), default="07:00", nullable=False)
+    quiet_tz: Mapped[str] = mapped_column(sa.String(64), default="UTC", nullable=False)
+    #: Critical alerts ignore quiet hours when true.
+    critical_bypass: Mapped[bool] = mapped_column(
+        default=True, server_default=sa.true(), nullable=False
+    )
+    #: HOLD queues non-critical alerts until quiet hours end. PUSH sends them as push only.
+    quiet_mode: Mapped[str] = mapped_column(sa.String(8), default="HOLD", nullable=False)
+    #: ``{"INFO": ["PUSH"], ...}``. A missing severity uses the defaults.
+    channels: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+
+class OnCallSchedule(Base, TimestampMixin):
+    __tablename__ = "oncall_schedules"
+    __table_args__ = (sa.Index("ix_oncall_schedules_org_created_id", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("ocs")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    timezone: Mapped[str] = mapped_column(sa.String(64), default="UTC", nullable=False)
+    #: Seconds without acknowledgement before the page moves to the next tier.
+    escalate_after_seconds: Mapped[int] = mapped_column(default=300, nullable=False)
+    enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+
+
+class OnCallShift(Base, TimestampMixin):
+    """One person on call for a time range. Tier 0 is paged first, then tier 1, and so on."""
+
+    __tablename__ = "oncall_shifts"
+    __table_args__ = (
+        sa.Index("ix_oncall_shifts_schedule_range", "schedule_id", "starts_at", "ends_at"),
+        sa.Index("ix_oncall_shifts_schedule_created_id", "schedule_id", "created_at", "id"),
+        sa.Index("ix_oncall_shifts_user", "user_id"),
+    )
+
+    id: Mapped[str] = _id_column("ocw")
+    schedule_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("oncall_schedules.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    tier: Mapped[int] = mapped_column(default=0, nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+
+
+class OnCallPage(Base, TimestampMixin):
+    """An alert sent to whoever is on call, escalating until somebody acknowledges it."""
+
+    __tablename__ = "oncall_pages"
+    __table_args__ = (
+        # The escalation sweep reads exactly this predicate every minute.
+        sa.Index("ix_oncall_pages_due", "status", "next_escalation_at"),
+        sa.Index("ix_oncall_pages_org_created_id", "org_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("pge")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    schedule_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("oncall_schedules.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="SET NULL")
+    )
+    severity: Mapped[AlertSeverity] = mapped_column(
+        _enum(AlertSeverity, "alert_severity"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    body: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    url: Mapped[str | None] = mapped_column(sa.String(500))
+    status: Mapped[PageStatus] = mapped_column(
+        _enum(PageStatus, "page_status"), default=PageStatus.OPEN, nullable=False
+    )
+    tier: Mapped[int] = mapped_column(default=0, nullable=False)
+    #: Users notified at the current tier. Any of them, or an admin, may acknowledge.
+    notified_user_ids: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    next_escalation_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    escalation_count: Mapped[int] = mapped_column(default=0, nullable=False)
+    acked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    acked_by_id: Mapped[str | None] = mapped_column(sa.ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class HeldNotification(Base, TimestampMixin):
+    """A non-critical alert held back by quiet hours, released by a sweep when they end."""
+
+    __tablename__ = "held_notifications"
+    __table_args__ = (
+        sa.Index("ix_held_notifications_due", "status", "release_at"),
+        sa.Index("ix_held_notifications_user_created_id", "user_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("hld")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    severity: Mapped[AlertSeverity] = mapped_column(
+        _enum(AlertSeverity, "alert_severity"), nullable=False
+    )
+    channel: Mapped[NotificationChannel] = mapped_column(
+        _enum(NotificationChannel, "notification_channel"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    body: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    url: Mapped[str | None] = mapped_column(sa.String(500))
+    release_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    status: Mapped[HeldStatus] = mapped_column(
+        _enum(HeldStatus, "held_status"), default=HeldStatus.HELD, nullable=False
+    )
+
+
+class CameraAlert(Base, TimestampMixin):
+    """Offline and tamper findings. Separate from ``events``, which belong to a trigger."""
+
+    __tablename__ = "camera_alerts"
+    __table_args__ = (
+        sa.Index("ix_camera_alerts_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_camera_alerts_source_open", "source_id", "kind", "resolved_at"),
+    )
+
+    id: Mapped[str] = _id_column("cal")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[CameraAlertKind] = mapped_column(
+        _enum(CameraAlertKind, "camera_alert_kind"), nullable=False
+    )
+    severity: Mapped[AlertSeverity] = mapped_column(
+        _enum(AlertSeverity, "alert_severity"), nullable=False
+    )
+    summary: Mapped[str] = mapped_column(sa.String(300), nullable=False)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+# ---------------------------------------------------------------- plans, metering, billing
+
+
+class Plan(Base, TimestampMixin):
+    """A commercial plan. ``limits`` maps a metric name to a monthly cap (or a cap on cameras
+    and storage). A metric absent from ``limits`` is unlimited."""
+
+    __tablename__ = "plans"
+
+    id: Mapped[str] = _id_column("pln")
+    key: Mapped[str] = mapped_column(sa.String(32), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    price_cents: Mapped[int] = mapped_column(default=0, nullable=False)
+    #: Percent of a limit at which the soft warning starts.
+    soft_threshold_pct: Mapped[int] = mapped_column(default=80, nullable=False)
+    limits: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    #: The processor's price id for hosted checkout. Empty for plans that are not sold online.
+    processor_price_id: Mapped[str | None] = mapped_column(sa.String(120))
+    active: Mapped[bool] = mapped_column(default=True, nullable=False)
+
+
+class OrgPlanState(Base):
+    """Which plan an org is on and the processor ids that tie it to a subscription.
+
+    Only opaque processor ids are kept. No card number, expiry or billing address is stored; the
+    hosted checkout and portal pages collect and hold them.
+    """
+
+    __tablename__ = "org_plan_state"
+    __table_args__ = (sa.Index("ix_org_plan_state_customer", "customer_id"),)
+
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    plan_key: Mapped[str] = mapped_column(sa.String(32), default="free", nullable=False)
+    #: active | trialing | past_due | canceled
+    status: Mapped[str] = mapped_column(sa.String(16), default="active", nullable=False)
+    provider: Mapped[str | None] = mapped_column(sa.String(24))
+    customer_id: Mapped[str | None] = mapped_column(sa.String(120))
+    subscription_id: Mapped[str | None] = mapped_column(sa.String(120))
+    current_period_end: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Provider timestamp of the newest event applied. Older events are ignored.
+    last_event_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, onupdate=_now, nullable=False
+    )
+
+
+class UsageMeter(Base):
+    """Monthly per-org counters. Partitioned by ``period`` on Postgres (see the migration).
+
+    The primary key leads with ``period`` because Postgres requires the partition key in every
+    unique constraint. ``dimension`` is the action channel for ``actions`` and empty otherwise.
+    Counters are additive except the gauges (``cameras``, ``storage_bytes``), which are
+    overwritten with the latest snapshot.
+    """
+
+    __tablename__ = "usage_meter"
+    __table_args__ = {"info": {"partitioned": True}}
+
+    period: Mapped[str] = mapped_column(sa.String(6), primary_key=True)
+    org_id: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    metric: Mapped[str] = mapped_column(sa.String(24), primary_key=True)
+    dimension: Mapped[str] = mapped_column(sa.String(24), primary_key=True, default="")
+    value: Mapped[int] = mapped_column(sa.BigInteger, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class QuotaOverride(Base, TimestampMixin):
+    """A platform-admin override of one metric's limit for one org. ``limit_value`` null means
+    unlimited. An expired override is ignored."""
+
+    __tablename__ = "quota_overrides"
+    __table_args__ = (sa.UniqueConstraint("org_id", "metric", name="uq_quota_override_org_metric"),)
+
+    id: Mapped[str] = _id_column("qov")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    metric: Mapped[str] = mapped_column(sa.String(24), nullable=False)
+    limit_value: Mapped[int | None] = mapped_column(sa.BigInteger)
+    expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    reason: Mapped[str] = mapped_column(sa.String(300), nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class BillingEvent(Base):
+    """One processor webhook event. ``(provider, event_id)`` is unique, which is what makes
+    redelivery harmless. The payload is not kept, only its hash, so nothing the processor sent
+    beyond the fields we act on is stored."""
+
+    __tablename__ = "billing_events"
+    __table_args__ = (
+        sa.UniqueConstraint("provider", "event_id", name="uq_billing_event_provider_event"),
+        sa.Index("ix_billing_events_received_id", "received_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("bev")
+    provider: Mapped[str] = mapped_column(sa.String(24), nullable=False)
+    event_id: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    type: Mapped[str] = mapped_column(sa.String(60), nullable=False)
+    org_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: applied | ignored
+    outcome: Mapped[str] = mapped_column(sa.String(40), nullable=False)
+    payload_sha256: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class ModelCost(Base):
+    """Cost of model calls for one inference result, by org, camera and trigger.
+
+    ``cost_micros`` is millionths of a US dollar. Rows are append-only and meant to be rolled up
+    and pruned (see docs/SCALABILITY.md); the margin report reads them with a ``created_at``
+    range and the ``(org_id, created_at)`` index.
+    """
+
+    __tablename__ = "model_costs"
+    __table_args__ = (
+        sa.Index("ix_model_costs_org_created", "org_id", "created_at"),
+        sa.Index("ix_model_costs_created", "created_at"),
+    )
+
+    id: Mapped[str] = _id_column("mco")
+    org_id: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    source_id: Mapped[str | None] = mapped_column(sa.String(32))
+    trigger_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: detect | pose | vlm
+    kind: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    binding_id: Mapped[str | None] = mapped_column(sa.String(32))
+    calls: Mapped[int] = mapped_column(default=1, nullable=False)
+    cost_micros: Mapped[int] = mapped_column(sa.BigInteger, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+# ============================================================ public API and compliance
+
+
+class PublicApiKey(Base):
+    """Customer-issued credential for ``/api/public/v1``.
+
+    Distinct from ``ApiKey`` (connector credentials). The full key is shown once at creation;
+    only its SHA-256 and a short prefix are stored. The key is 32 random bytes, so a plain hash
+    (not a slow password hash) is appropriate and keeps the per-request check cheap.
+    """
+
+    __tablename__ = "public_api_keys"
+    __table_args__ = (
+        sa.Index("ix_public_api_keys_org_created", "org_id", "created_at", "id"),
+        sa.Index("ix_public_api_keys_prefix", "key_prefix"),
+    )
+
+    id: Mapped[str] = _id_column("pak")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    key_prefix: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    key_hash: Mapped[str] = mapped_column(sa.String(64), unique=True, nullable=False)
+    scopes: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    #: Optional per-key ceiling in requests per minute, never above the plan limit.
+    rate_limit_per_minute: Mapped[int | None]
+    created_by_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="SET NULL")
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class WebhookEndpoint(Base, TimestampMixin):
+    """Customer URL that receives signed event notifications."""
+
+    __tablename__ = "webhook_endpoints"
+    __table_args__ = (sa.Index("ix_webhook_endpoints_org_created", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("whe")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    url: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    description: Mapped[str | None] = mapped_column(sa.String(200))
+    #: Event types delivered. ``["*"]`` means all.
+    event_types: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    #: AES-GCM sealed signing secret (it must be readable to sign).
+    secret_encrypted: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    #: Previous secret, still used to sign until ``previous_secret_expires_at`` (rotation overlap).
+    previous_secret_encrypted: Mapped[str | None] = mapped_column(sa.Text)
+    previous_secret_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    active: Mapped[bool] = mapped_column(default=True, nullable=False)
+    consecutive_failures: Mapped[int] = mapped_column(default=0, nullable=False)
+    disabled_reason: Mapped[str | None] = mapped_column(sa.String(200))
+
+
+class WebhookDelivery(Base):
+    """One attempt series for one (endpoint, event). The delivery log."""
+
+    __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        sa.Index("ix_webhook_deliveries_endpoint_created", "endpoint_id", "created_at", "id"),
+        # The retry sweep scans on this every few seconds across every tenant.
+        sa.Index("ix_webhook_deliveries_due", "status", "next_attempt_at"),
+        sa.Index("ix_webhook_deliveries_created", "created_at"),
+    )
+
+    id: Mapped[str] = _id_column("whd")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    endpoint_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("webhook_endpoints.id", ondelete="CASCADE"), nullable=False
+    )
+    event_type: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    #: pending | delivered | failed
+    status: Mapped[str] = mapped_column(sa.String(16), default="pending", nullable=False)
+    attempts: Mapped[int] = mapped_column(default=0, nullable=False)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    last_status_code: Mapped[int | None]
+    last_error: Mapped[str | None] = mapped_column(sa.String(300))
+    delivered_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class DataExport(Base, TimestampMixin):
+    """Tenant data export job (GDPR Art. 15/20, CCPA right to know)."""
+
+    __tablename__ = "data_exports"
+    __table_args__ = (
+        sa.Index("ix_data_exports_org_created", "org_id", "created_at", "id"),
+        sa.Index("ix_data_exports_status", "status", "created_at"),
+    )
+
+    id: Mapped[str] = _id_column("exp")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    requested_by_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="SET NULL")
+    )
+    #: pending | running | ready | failed | expired
+    status: Mapped[str] = mapped_column(sa.String(16), default="pending", nullable=False)
+    storage_key: Mapped[str | None] = mapped_column(sa.String(500))
+    size_bytes: Mapped[int | None] = mapped_column(sa.BigInteger)
+    counts: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    error: Mapped[str | None] = mapped_column(sa.String(300))
+    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: The package is deleted from storage after this instant.
+    expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+class DeletionRequest(Base, TimestampMixin):
+    """Tenant deletion. ``org_id`` is deliberately not a foreign key: the receipt must outlive
+    the organisation, and it holds no personal data."""
+
+    __tablename__ = "deletion_requests"
+    __table_args__ = (
+        sa.Index("ix_deletion_requests_due", "status", "scheduled_for"),
+        sa.Index("ix_deletion_requests_org", "org_id"),
+        sa.Index("ix_deletion_requests_created_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("del")
+    org_id: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    requested_by_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: scheduled | cancelled | running | completed
+    status: Mapped[str] = mapped_column(sa.String(16), default="scheduled", nullable=False)
+    scheduled_for: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Counts per table and the number of objects removed. No personal data.
+    receipt: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+
+class LegalHold(Base, TimestampMixin):
+    """While active, retention reapers skip the org and its deletion cannot run."""
+
+    __tablename__ = "legal_holds"
+    __table_args__ = (
+        sa.Index("ix_legal_holds_org", "org_id", "released_at"),
+        sa.Index("ix_legal_holds_created_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("hld")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(sa.String(300), nullable=False)
+    placed_by_id: Mapped[str | None] = mapped_column(sa.ForeignKey("users.id", ondelete="SET NULL"))
+    released_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    released_by_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class PrivacyMask(Base, TimestampMixin):
+    """A polygon in normalised 0..1 coordinates, filled black or blurred by ingest."""
+
+    __tablename__ = "privacy_masks"
+    __table_args__ = (sa.Index("ix_privacy_masks_source", "source_id"),)
+
+    id: Mapped[str] = _id_column("msk")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    #: black | blur
+    mode: Mapped[str] = mapped_column(sa.String(8), default="black", nullable=False)
+    polygon: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)

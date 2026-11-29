@@ -11,7 +11,7 @@ import re
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MEDIAMTX_SECRET_MIN_LENGTH = 32
@@ -73,6 +73,49 @@ class Settings(BaseSettings):
     VOICE_MAX_CALLS_PER_HOUR: Annotated[int, Field(ge=1)] = 10
     VOICE_MONTHLY_CAP: Annotated[int, Field(ge=1)] = 100
 
+    # ---------------- camera health (feature.camera_offline_alerts) ----------------
+    #: No frame for this long marks a camera offline and raises an alert.
+    CAMERA_OFFLINE_SECONDS: Annotated[int, Field(ge=30)] = 180
+
+    # ---------------- connection test (feature.connection_test) ----------------
+    FFMPEG_BINARY: str = "ffmpeg"
+    FFPROBE_BINARY: str = "ffprobe"
+
+    # ---------------- billing (feature.billing) ----------------
+    #: ``fake`` is for development and tests. ``stripe`` talks to Stripe Checkout and the portal.
+    BILLING_PROVIDER: str = "fake"
+    #: Processor secret API key. Server side only; never returned or logged.
+    BILLING_API_KEY: str = ""
+    #: Shared secret the processor signs webhooks with.
+    BILLING_WEBHOOK_SECRET: str = ""
+    #: Where hosted pages send the customer afterwards. Must be an https URL of this product.
+    BILLING_RETURN_URL: str = "http://localhost:3000/settings/usage"
+    #: Webhook timestamps older than this are rejected (replay window).
+    BILLING_WEBHOOK_TOLERANCE_SECONDS: Annotated[int, Field(ge=30)] = 300
+
+    # ---------------- metering (feature.metering) ----------------
+    #: Counters are buffered and written in one batch per interval, not per frame.
+    METER_FLUSH_SECONDS: Annotated[int, Field(ge=1)] = 10
+    #: ``memory`` buffers in the API process, ``redis`` buffers in Redis so replicas share it.
+    METER_BUFFER: str = "memory"
+
+    # ---------------- public API, webhooks, export and deletion ----------------
+    #: Webhook delivery gives up after this many attempts (backoff schedule in services/webhooks).
+    WEBHOOK_MAX_ATTEMPTS: Annotated[int, Field(ge=1, le=12)] = 6
+    WEBHOOK_TIMEOUT_SECONDS: Annotated[float, Field(ge=1, le=30)] = 8.0
+    #: An endpoint is switched off after this many failed deliveries in a row.
+    WEBHOOK_DISABLE_AFTER_FAILURES: Annotated[int, Field(ge=5)] = 50
+    WEBHOOK_LOG_RETENTION_DAYS: Annotated[int, Field(ge=1)] = 30
+    #: Per-call model cost rows older than this are deleted daily (the margin report is monthly).
+    COST_RETENTION_DAYS: Annotated[int, Field(ge=31)] = 400
+    #: How long an export package and the links to it stay valid.
+    EXPORT_PACKAGE_TTL_HOURS: Annotated[int, Field(ge=1)] = 168
+    EXPORT_URL_TTL_SECONDS: Annotated[int, Field(ge=60, le=86400)] = 900
+    #: Media files above this total are listed in the manifest but not copied into the package.
+    EXPORT_MAX_MEDIA_BYTES: Annotated[int, Field(ge=0)] = 2_000_000_000
+    #: Days between a deletion request and the hard delete. Minimum 1 (one chance to cancel).
+    DELETION_GRACE_DAYS: Annotated[int, Field(ge=1)] = 14
+
     # ---------------- pipeline ----------------
     CLIP_PRE_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0
     CLIP_POST_SECONDS: Annotated[float, Field(ge=0, le=30)] = 5.0
@@ -80,6 +123,27 @@ class Settings(BaseSettings):
     #: Set false on a replica that should serve HTTP only. Lets the stream consumers and cron
     #: sweeps be scaled separately from the API once traffic justifies it.
     RUN_BACKGROUND_WORKERS: bool = True
+
+    # ---------------- account email (invites, password reset, verification) ----------------
+    #: ``console`` logs the message (development only; production logs a suppression notice).
+    #: ``smtp`` sends through the SMTP_* settings below.
+    EMAIL_BACKEND: Literal["console", "smtp"] = "console"
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_STARTTLS: bool = True
+    #: From address for account email. Falls back to ALERT_FROM_EMAIL when empty.
+    ACCOUNT_FROM_EMAIL: str = ""
+
+    # ---------------- account tokens ----------------
+    INVITE_TTL_SECONDS: int = 7 * 24 * 3600
+    PASSWORD_RESET_TTL_SECONDS: int = 30 * 60
+    EMAIL_VERIFY_TTL_SECONDS: int = 24 * 3600
+    #: Short-lived, single-use ticket the browser trades for a Socket.IO connection.
+    WS_TICKET_TTL_SECONDS: int = 30
+    #: Issuer label shown in authenticator apps.
+    TOTP_ISSUER: str = "VisionPilot"
 
     # ---------------- web ----------------
     WEB_BASE_URL: str = "http://localhost:3000"
@@ -165,6 +229,10 @@ class Settings(BaseSettings):
     #: Proxy addresses or CIDRs whose X-Forwarded-For is believed. Empty means the header is
     #: ignored and the socket peer is the client IP.
     TRUSTED_PROXIES: list[str] = Field(default_factory=list)
+    #: ``GET /metrics`` (behind ``feature.metrics``) answers only a bearer token equal to this
+    #: value, or a client inside ``METRICS_ALLOWED_NETWORKS``. With neither set it answers 403.
+    METRICS_TOKEN: str = ""
+    METRICS_ALLOWED_NETWORKS: list[str] = Field(default_factory=list)
     #: Failed logins for one account from one client IP before that pair is throttled. The
     #: wait is progressive: the pair waits ``LOGIN_LOCKOUT_BASE_SECONDS`` after this many
     #: failures, 15 times as long after twice as many, and ``LOGIN_LOCKOUT_MAX_SECONDS`` after
@@ -198,6 +266,23 @@ class Settings(BaseSettings):
     def _media_secret_strength(cls, value: str) -> str:
         if value and len(value) < MEDIAMTX_SECRET_MIN_LENGTH:
             raise ValueError(f"must be empty or at least {MEDIAMTX_SECRET_MIN_LENGTH} characters")
+        return value
+
+    @field_validator("METRICS_ALLOWED_NETWORKS")
+    @classmethod
+    def _metrics_networks_are_specific(cls, value: list[str]) -> list[str]:
+        for entry in value:
+            text = entry.strip()
+            if not text:
+                continue
+            try:
+                network = ipaddress.ip_network(text, strict=False)
+            except ValueError as exc:
+                raise ValueError(
+                    f"METRICS_ALLOWED_NETWORKS entry {text!r} is not an address or CIDR"
+                ) from exc
+            if network.prefixlen == 0:
+                raise ValueError("METRICS_ALLOWED_NETWORKS must not allow every address")
         return value
 
     @field_validator("TRUSTED_PROXIES")
@@ -239,6 +324,12 @@ class Settings(BaseSettings):
         if value.startswith("postgresql://"):
             return value.replace("postgresql://", "postgresql+asyncpg://", 1)
         return value
+
+    @model_validator(mode="after")
+    def _no_fake_billing_in_production(self) -> Settings:
+        if self.ENVIRONMENT == "production" and self.BILLING_PROVIDER == "fake":
+            raise ValueError("BILLING_PROVIDER=fake is not allowed when ENVIRONMENT=production")
+        return self
 
     @property
     def is_production(self) -> bool:

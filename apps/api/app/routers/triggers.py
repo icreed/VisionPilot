@@ -37,7 +37,7 @@ from ..schemas import (
     TriggerUpdate,
     ZoneOut,
 )
-from ..services import audit, devices
+from ..services import accounts, audit, devices
 from ..services.flags import EvalContext
 
 log = logging.getLogger(__name__)
@@ -526,6 +526,9 @@ async def add_action(
         ) from None
 
     await _check_action_flag(request, session, user, body.type)
+    await accounts.require_verified_for_message_action(
+        request, session, user.id, user.org_id, body.type
+    )
     config = _validate_action_config(body.type, body.config)
     await _check_relay_device(session, user.org_id, body.type, config)
 
@@ -611,6 +614,11 @@ async def update_action(
             status_code=status.HTTP_404_NOT_FOUND, detail="Trigger action not found"
         )
 
+    if body.config is not None or body.enabled:
+        # Enabling an existing message action counts as creating one.
+        await accounts.require_verified_for_message_action(
+            request, session, user.id, user.org_id, action.type
+        )
     if body.config is not None:
         await _check_action_flag(request, session, user, action.type)
         action.config = _validate_action_config(action.type, body.config)

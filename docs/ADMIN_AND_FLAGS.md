@@ -127,3 +127,55 @@ All default off and are editable in the admin flags page like any other flag.
 | `feature.browser_camera` | Creating `BROWSER_CAMERA` sources, publish tokens, stop, and MediaMTX publish authorisation (switching it off stops new publishing) |
 | `feature.http_cameras` | Creating `HTTP_MJPEG` and `HLS` sources |
 | `feature.onvif_discovery` | `GET /api/sources/onvif/discover` |
+| `feature.onvif_profiles` | `POST /api/sources/onvif/profiles` |
+| `feature.connection_test` | `POST /api/sources/test-connection` |
+| `feature.onboarding_wizard` | The guided camera setup in the web app (UI only; the routes it calls have their own flags) |
+| `feature.camera_offline_alerts` | Offline and recovery alerts from the offline sweep, and `GET /api/camera-alerts` |
+| `feature.tamper_alerts` | Tamper alerts from ingest health reports, and `GET /api/camera-alerts` |
+
+## Notification flags
+
+All default off and are editable in the admin flags page like any other flag.
+
+| Flag | Gates |
+|---|---|
+| `feature.oncall` | `/api/oncall/*` (schedules, shifts, pages, acknowledge) and paging of the on-call schedule by camera alerts |
+| `feature.quiet_hours` | Quiet hour fields of `/api/notifications/prefs`, `GET /api/notifications/held`, and holding or downgrading in the dispatcher and the delivery gate |
+| `feature.metering` | `/api/usage/*`, `/api/admin/orgs/{id}/usage`, and counting frames, VLM calls and actions |
+| `feature.quotas` | Plan limits (camera create, action planning, VLM block key), `/api/admin/plans`, `/api/admin/orgs/{id}/quota-overrides` |
+| `feature.billing` | `/api/billing/*`, the processor webhook and `/api/admin/billing/events` |
+| `feature.cost_tracking` | Writing `model_costs` rows and `/api/admin/cost/*` |
+| `feature.channel_prefs` | The channel choice of `/api/notifications/prefs`, and honouring it in the dispatcher and the delivery gate |
+
+With a flag off the stored values are kept but ignored, and the defaults apply. The settings page shows only the cards whose flag is on.
+
+## Account flags
+
+Editable in the admin flags page like any other. Default off except `feature.cookie_sessions`.
+
+| Flag | Gates |
+|---|---|
+| `feature.invites` | `/api/invites` (admin create, list, revoke) and `POST /api/auth/invites/accept` |
+| `feature.password_reset` | `POST /api/auth/password-reset/request` and `/confirm` |
+| `feature.email_verification` | `/api/auth/email-verification/send` and `/confirm`, and the 403 `email_unverified` check when adding or enabling EMAIL, SMS, VOICE and PUSH trigger actions |
+| `feature.two_factor` | `/api/auth/2fa/*`, the code prompt at login for enrolled users, and the forced enrolment of OWNER, ADMIN and platform admin users |
+| `feature.cookie_sessions` | `POST /api/auth/ws-ticket` (default on; the web app needs it for live events) |
+
+## Public API and compliance flags
+
+All default off except `feature.consent_notices`. Editable in the admin flags page. Platform staff also get `/admin/compliance` (legal holds, deletion receipts) while `feature.tenant_deletion` is on.
+
+| Flag | Gates |
+|---|---|
+| `feature.public_api` | `/api/api-keys` and every route under `/api/public/v1` (403 for a key whose org has it off) |
+| `feature.outbound_webhooks` | `/api/webhook-endpoints`, delivery queueing from new events |
+| `feature.public_api_rate_limits` | Per-key and per-org limits on the public API (off means no limit) |
+| `feature.tenant_export` | `/api/compliance/exports` |
+| `feature.tenant_deletion` | `/api/compliance/deletion` (owner) and the admin compliance view. The deletion sweep still runs for a request that was already scheduled |
+| `feature.retention_settings` | `/api/compliance/retention` |
+| `feature.privacy_masking` | `/api/sources/{id}/masks` editing. Existing masks keep applying when off |
+| `feature.consent_notices` | Consent and signage notice in the camera wizard and Data and privacy page |
+| `feature.metrics` | `GET /metrics` (default off; also needs `METRICS_TOKEN` or `METRICS_ALLOWED_NETWORKS`) |
+| `feature.tracing` | OpenTelemetry init in the API at startup (default off; also needs `OTEL_EXPORTER_OTLP_ENDPOINT` and the `tracing` extra) |
+
+Plan limits editable at `/api/admin/plans` accept three extra keys besides the usage metrics: `public_api_rpm`, `media_retention_max_days` and `event_retention_max_days`.

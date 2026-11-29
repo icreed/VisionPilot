@@ -8,18 +8,18 @@ Every feature below is gated by a feature flag (see [ADMIN_AND_FLAGS.md](ADMIN_A
 - **Password reset.** Request returns the same response whether or not the email exists. The token is single-use, hashed at rest, valid for 30 minutes. A successful reset revokes all sessions.
 - **Email verification.** New accounts must verify before they can create actions that send messages. Tokens are single-use and expire.
 - **Two-factor.** TOTP with recovery codes (hashed). Enrolment requires a confirming code. Admin roles can be required to enrol.
-- **httpOnly cookie sessions.** The refresh token lives in an httpOnly, Secure, SameSite=Lax cookie set by a Next route-handler proxy. The access token is short-lived and held in memory. WebSocket handshakes use short-lived tickets. This replaces the current `sessionStorage` tokens. CSRF handling is in SECURITY.md.
+- **httpOnly cookie sessions.** The refresh token lives in an httpOnly, Secure, SameSite=Lax cookie set by a Next route-handler proxy. The access token is short-lived and held in memory. WebSocket handshakes use short-lived tickets. This replaced the earlier `sessionStorage` tokens. CSRF handling is in SECURITY.md.
 
 ## Notifications
 
-- **On-call schedules.** Rotations with time ranges and escalation: if the first person does not acknowledge within a set time, the next is notified.
-- **Quiet hours.** Per user. Non-critical alerts are held or downgraded to push only. Critical severity can bypass if the user allows it.
-- **Per-user channel preferences.** Per severity, choose email, SMS, voice, push.
+- **On-call schedules** (`feature.oncall`). A schedule has shifts: a person, a tier and a time range. A page goes to the lowest tier on call now. If nobody acknowledges within the schedule's window (30 seconds to 24 hours, default 5 minutes) it moves to the next tier that has someone on call. With no tier left it is marked exhausted and the organisation's owners and admins are notified. Camera offline and tamper alerts page the organisation's oldest enabled schedule. Admins can send a test page. Detection triggers do not page by themselves; add a push or SMS action to them.
+- **Quiet hours** (`feature.quiet_hours`). Per user, with a time zone and a window that may wrap midnight. Non-critical alerts are held until the window ends or sent as push only. Critical severity bypasses unless the user turns that off. Severity: camera tamper and detections from safety and intrusion presets are critical, offline is a warning, recovery is information. The delivery gate applies the same rules to trigger actions whose target is a team member's email, phone or push id; a target that is not a team member is never gated.
+- **Per-user channel preferences** (`feature.channel_prefs`). Per severity, choose email, SMS, voice, push. Defaults without a choice: information push, warning push and email, critical push, SMS and email (voice is opt-in because it needs recorded consent). A channel turned off marks a trigger delivery suppressed with the reason.
 - **PWA push.** Web Push (VAPID) through a service worker. Subscriptions are stored per device and removed on 404/410 responses.
 
 ## Camera onboarding
 
-- **ONVIF discovery.** WS-Discovery (`feature.onvif_discovery`) finds cameras on the network of the API host and returns their addresses. It does not read profiles or stream URIs, and it does not create sources. Discovery from the connector, profiles and stream URIs are planned. Multicast discovery has not been run on a real network.
+- **ONVIF discovery.** WS-Discovery (`feature.onvif_discovery`) finds cameras on the network of the API host and returns their addresses. `POST /api/sources/onvif/profiles` (`feature.onvif_profiles`) then reads media profiles and RTSP stream URIs from a camera address, with the password sent only as a WS-Security digest. That request goes through the SSRF guard, so only cameras with a public address work from the API; a camera on a private network needs discovery and profile reads from the connector, which is not built. Neither route creates sources. Not run against a real network or camera.
 - **Browser camera.** A phone or laptop browser publishes its camera as a source (`BROWSER_CAMERA`, `feature.browser_camera`) over WebRTC (WHIP) to MediaMTX, which republishes it as internal RTSP for ingest. A persistent banner with a Stop button shows while streaming. Positioned for trials and temporary setups, not permanent installs. Limits:
   - HTTPS (a secure context) is required for `getUserMedia`. The page refuses to start otherwise.
   - iOS Safari and other mobile browsers pause or kill the stream when the tab is backgrounded or the screen locks. A Screen Wake Lock is requested to keep the screen on, which reduces this but does not give 24/7 operation.
@@ -28,9 +28,10 @@ Every feature below is gated by a feature flag (see [ADMIN_AND_FLAGS.md](ADMIN_A
   - The person holding the phone must consent, see [COMPLIANCE.md](COMPLIANCE.md).
   - Permanent installs should use IP cameras through the connector.
 - **MJPEG and HLS sources.** `HTTP_MJPEG` and `HLS` sources (`feature.http_cameras`) read a public http or https URL. URLs with credentials are refused, so cameras needing basic auth go through the connector. Not run against ffmpeg or real cameras.
-- **Wizard.** Steps: pick camera, enter credentials, test, choose zones, choose preset trigger, review.
-- **Connection test.** Grabs a frame and reports codec, resolution, latency and a snapshot. Credentials are stored encrypted. URLs pass SSRF checks.
-- **Tamper and offline alerts.** Offline when no frames arrive within a threshold. Blocked lens detected by sudden loss of image variance or an all-dark or all-uniform frame. Moved camera detected by a feature-match shift against a reference frame. Each produces an event and notification.
+- **Wizard** (`feature.onboarding_wizard`). Steps: pick camera (with ONVIF discovery), credentials (with ONVIF profiles), test, zones, preset trigger, review. The camera is created when the test step ends, so zones and the trigger use real ids. IP cameras only; a browser camera opens the classic dialog.
+- **Connection test** (`feature.connection_test`). `POST /api/sources/test-connection` grabs one frame and reports codec, resolution, latency and a snapshot. It tests a saved source (stored URL decrypted in memory) or an address with separate credentials, which are not stored. URLs pass the SSRF guard; the response, logs and audit entry never contain credentials.
+- **Offline alerts** (`feature.camera_offline_alerts`). Ingest sends a health report about every 30 seconds per camera that is producing frames. A camera with no frame for `CAMERA_OFFLINE_SECONDS` (default 180) is marked offline and one alert is raised per outage, then closed with a recovery alert when frames return. Cameras that never produced a frame, disabled cameras and browser cameras are not alerted.
+- **Tamper alerts** (`feature.tamper_alerts`). Blocked lens: a uniform frame, an all-dark frame without texture, or a sharp loss of detail against the camera's own baseline. Moved camera: Harris corners in a reference frame are searched for again by normalised cross-correlation, and a consistent shift (or most points missing) means the view moved. A finding must hold for 30 seconds. Each raises a critical alert. Alerts are `camera_alerts` rows listed at `GET /api/camera-alerts` (cursor paged) and pushed through the dispatcher. They are not detection events, which belong to a trigger. Thresholds are untuned.
 
 ## Plans, limits, billing, cost tracking
 
@@ -39,27 +40,38 @@ Every feature below is gated by a feature flag (see [ADMIN_AND_FLAGS.md](ADMIN_A
 - **Billing.** A payment processor handles cards (checkout, portal, webhooks). Plan state follows processor webhooks. The platform never stores card data.
 - **Per-tenant model cost tracking.** Each model call records tokens or compute cost by org, camera and trigger. Used for margin reports and for the evaluation harness.
 
+Built (flags `feature.metering`, `feature.quotas`, `feature.billing`, `feature.cost_tracking`, all default off):
+
+- `usage_meter` holds one row per org, month (`YYYYMM`), metric and dimension (the action channel for `actions`). It is range-partitioned by month on Postgres. Metrics: `cameras`, `frames`, `vlm_calls`, `actions`, `storage_bytes`. `GET /api/usage/summary` and `/api/usage/history` (paginated) read it.
+- Plans (`free`, `pro`, `business` seeded, editable at `/api/admin/plans`) define limits per metric and a soft threshold percent. A quota override per org and metric (`PUT /api/admin/orgs/{id}/quota-overrides/{metric}`) wins over the plan until it expires. A metric with no limit is unlimited.
+- Hard limit: creating a camera answers 403 `{code: "quota_exceeded", metric, used, limit, plan, message}`; planning actions for an event sends nothing; the inference worker skips the VLM stage. Soft limit: `X-Quota-Warning` on camera create and one `quota.soft_limit` audit row per org, metric and month.
+- Billing: `POST /api/billing/checkout` and `/portal` return a processor-hosted URL. Plan state changes only through `POST /api/billing/webhooks/{provider}` (signature checked over the raw body, duplicates answer `duplicate`). Cancelling returns the org to `free`.
+- Cost: `GET /api/admin/cost/margin?period=YYYYMM` (plan price against model cost per org) and `/api/admin/cost/breakdown?orgId=&groupBy=camera|trigger`. Set `cost_micros_per_call` (millionths of a dollar) in the model binding params to give a model a price.
+
 ## Public API
 
-- **API keys.** Prefix plus secret, secret shown once and stored hashed. Scoped (read, write, per resource), revocable, with last-used time.
-- **Outbound webhooks.** Signed with HMAC-SHA256 over timestamp and body, retried with backoff, delivery log, secret rotation. Targets pass SSRF checks.
+- **API keys** (`feature.public_api`). `vpk_<prefix>_<secret>`, secret shown once and stored as SHA-256. Scopes `events:read` and `cameras:read`, revocable, last-used time (written at most once a minute), cursor-paginated list at `/api/api-keys` (admin). The public API is its own app at `/api/public/v1` (`/me`, `/events`, `/events/{id}`, `/cameras`) with docs at `/api/public/docs` and the schema at `/api/public/openapi.json`. Write scopes are not built.
+- **Outbound webhooks** (`feature.outbound_webhooks`). Endpoints at `/api/webhook-endpoints` (admin, HTTPS only, max 10). Header `X-VisionPilot-Signature: t=<unix>,v1=<hmac>` where the HMAC-SHA256 covers `<t>.<raw body>`. Retries at 30 s, 2 min, 10 min, 1 h and 6 h (6 attempts), then `failed`. Delivery log, test ping, secret rotation with a 24 hour overlap (both signatures sent), automatic disable after 50 consecutive failures. Targets pass the SSRF guard at creation and again at every send. Event type: `event.created`.
 - **Third-party device limits** (`feature.third_party_rate_limits`). On-commands to Home Assistant or Shelly devices are capped per device (`maxOnPerMinute`, default 6, and `maxOnPerHour`, default 60), counted from stored commands. The check takes a row lock on the device until the command is stored, which serialises replicas on Postgres. The lock is exercised only by a test that asserts it is requested; two real replicas are not tested (docs/VERIFICATION.md).
-- **Rate limits.** Per key and per org, token bucket in Redis, with `429` and `Retry-After`. Limits depend on plan.
+- **Rate limits** (`feature.public_api_rate_limits`). Per key and per org sliding window of 60 seconds from `services/ratelimit.py` (Redis when `RATE_LIMIT_BACKEND=redis`), `429` with `Retry-After`. The org limit is the plan's `public_api_rpm` (defaults free 60, pro 600, business 3000, editable in the admin plan limits); a key may set a lower ceiling.
 
 ## Compliance features
 
-- **Tenant export.** Async job that packages events, configuration and media into an archive, delivered through a time-limited signed URL.
-- **Tenant deletion.** Grace period, then hard delete of database rows and objects, with a deletion receipt. The audit log keeps a tombstone without personal data.
-- **Retention settings UI.** Per org and per camera retention, bounded by plan. The reaper applies it.
-- **Privacy masking.** Polygon blur or black zones applied before frames leave the connector or ingest, so masked regions never reach the VLM or storage.
+- **Tenant export** (`feature.tenant_export`). `POST /api/compliance/exports` queues a job (admin, one at a time). A sweep writes a ZIP (`config.json`, `events.jsonl`, `media_manifest.json`, media files up to `EXPORT_MAX_MEDIA_BYTES`) under `<org>/exports/`. `POST .../download-link` returns a signed URL valid for `EXPORT_URL_TTL_SECONDS` (default 15 minutes) and audits each issue. Packages are deleted after `EXPORT_PACKAGE_TTL_HOURS`. Password hashes, encrypted URLs, TOTP secrets and tokens are never included.
+- **Tenant deletion** (`feature.tenant_deletion`). Owner schedules with the org slug and password (`POST /api/compliance/deletion`), waits `DELETION_GRACE_DAYS` (default 14), can cancel. A sweep then deletes objects, rows in batches of 1000 and the organisation, issues a receipt (counts only, emailed to the requester, listed for platform staff at `/api/admin/compliance/deletions`) and leaves one audit tombstone with no actor, IP or address. A legal hold (platform admin, `/api/admin/compliance/legal-holds`) blocks deletion and both retention reapers until released.
+- **Retention settings** (`feature.retention_settings`). `/api/compliance/retention` for the org (media and event days) and `/cameras` for per-camera media overrides, bounded by plan (`media_retention_max_days`, `event_retention_max_days`; defaults free 7 and 30, pro 30 and 365, business 90 and 730). New media takes the camera value, else the org value. Lowering a value pulls forward `expires_at` of existing media; the hourly reaper deletes it.
+- **Privacy masking** (`feature.privacy_masking`). Black or blur polygons per camera (`/api/sources/{id}/masks`, up to 20), edited in the web app at `/cameras/{id}/masks`. Masks travel in the trigger bundle; ingest applies them first, so motion, tamper checks, the stored JPEG and the VLM only see the masked image, and a mask failure drops the frame. A masked camera records no clips (stream-copied video cannot be masked). `GET .../masks/connector-format` returns polygons in the connector's `CONNECTOR_MASKS_FILE` shape; the connector keeps using its local file. Existing masks keep applying if the flag is turned off.
+- **Consent notices** (`feature.consent_notices`, default on). Recording and signage reminder when adding a camera and on Data and privacy; `GET /api/compliance/status` states that audio is off and face recognition is not used. Public vulnerability disclosure page at `/security` and `/.well-known/security.txt`.
 
 ## Operations
 
-- **Metrics.** Prometheus endpoint (request rate and latency, queue depth, VLM latency, action outcomes, MQTT connections).
-- **Tracing.** OpenTelemetry across API, ingest, inference and workers, with the event id as a trace attribute.
-- **Deployment config.** Production compose or Kubernetes manifests, environment templates, health and readiness probes, migration job.
-- **Load testing.** Scripted scenarios, see SCALABILITY.md.
-- **Postgres test run.** CI job runs the suite against real Postgres to cover JSONB, CHECK constraints and concurrent transactions.
+Built, with nothing run against real infrastructure (see VERIFICATION.md):
+
+- **Metrics** (`feature.metrics`, default off). `GET /metrics` in the Prometheus text format: `vp_http_requests_total` and `vp_http_request_duration_seconds` by route template, `vp_queue_depth` per Redis stream, `vp_vlm_latency_seconds` and `vp_vlm_calls_total` (inference worker), `vp_action_outcomes_total` by action type and status, `vp_mqtt_connected` (the platform bridge, not the broker client count). 404 while the flag is off, then 403 unless the caller sends `Authorization: Bearer $METRICS_TOKEN` or comes from `METRICS_ALLOWED_NETWORKS`. Workers expose their own registry on `METRICS_PORT` (loopback by default). No `prometheus_client` dependency.
+- **Tracing** (`feature.tracing`, default off). OpenTelemetry spans through `visionpilot_core.telemetry.span`, with the event id as `vp.event_id`. Active only with `OTEL_EXPORTER_OTLP_ENDPOINT` set and the `tracing` extra installed (`pip install visionpilot-api[tracing]`); otherwise a no-op. Spans cover event delivery and action execution in the API and each inference batch. Sweeps and ingest sources are not instrumented yet. The API reads the flag at startup, so changing it needs a restart.
+- **Deployment config.** `docker-compose.prod.yml` (migrate service, health checks, optional `bundled-data` profile), `deploy/env.production.example`, `deploy/k8s/` (namespace, config map, API and worker deployments, probes, migration job, network policy) and `deploy/README.md`. No secret values anywhere.
+- **Load testing.** `tools/loadtest/` with a runner for sessions, ingest, MQTT heartbeats, command round trip, event burst, webhooks, soak and failover, a k6 sessions script and `criteria.json`. Pass criteria are in SCALABILITY.md.
+- **Postgres test run.** `make test-pg` and the `postgres` job in `.github/workflows/ci.yml` run `alembic upgrade head` and the `pg` marked tests (JSONB column types and operators, constraint errors, concurrent row locks and inserts) on a Postgres service. Those tests skip on SQLite. The rest of the suite still runs on SQLite.
 
 ## Rules engine
 

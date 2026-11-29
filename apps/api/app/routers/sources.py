@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import selectinload
 from visionpilot_core.constants import Streams
 from visionpilot_core.contracts import SourceControl
@@ -199,6 +199,7 @@ async def get_source(source_id: str, session: SessionDep, user: CurrentUserDep) 
 async def create_source(
     body: SourceCreate,
     request: Request,
+    response: Response,
     session: SessionDep,
     user: AdminDep,
     ip: ClientIpDep,
@@ -219,6 +220,12 @@ async def create_source(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(f"Camera limit reached ({org.max_cameras}). Contact support to raise it."),
         )
+
+    quotas = getattr(request.app.state, "quotas", None)
+    if quotas is not None:
+        decision = await quotas.enforce(session, user.org_id, "cameras", add=1)
+        if decision is not None and decision.state == "warn":
+            response.headers["X-Quota-Warning"] = f"cameras {decision.used + 1}/{decision.limit}"
 
     settings = get_settings()
 

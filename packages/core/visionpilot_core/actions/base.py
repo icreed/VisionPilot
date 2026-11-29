@@ -48,6 +48,9 @@ class ActionContext:
     #: Recipient-specific acknowledgement link, which stops escalation when opened.
     ack_url: str | None = None
     timezone: str = "UTC"
+    #: False for system alerts (camera offline, tamper), where a detection confidence is
+    #: meaningless and must not be read out or texted.
+    show_confidence: bool = True
 
 
 @dataclass(slots=True)

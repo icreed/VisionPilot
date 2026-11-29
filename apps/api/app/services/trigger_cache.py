@@ -22,6 +22,7 @@ from visionpilot_core.constants import RedisKeys
 from visionpilot_core.contracts import (
     ModelRouting,
     ModelRoutingEntry,
+    PrivacyMaskRef,
     Schedule,
     TriggerBundle,
     TriggerBundleEntry,
@@ -33,7 +34,7 @@ from visionpilot_core.presets import UnknownPresetError, require_preset
 
 from ..config import get_settings
 from ..db import session_scope
-from ..models import CameraSource, ModelBinding, Trigger
+from ..models import CameraSource, ModelBinding, PrivacyMask, Trigger
 
 log = logging.getLogger(__name__)
 
@@ -140,6 +141,24 @@ class TriggerCache:
                         exc,
                     )
 
+            # Masks apply whenever they exist, whatever the flag says: removing the editor must
+            # never silently un-hide a region someone chose to hide.
+            mask_rows = (
+                (
+                    await session.execute(
+                        sa.select(PrivacyMask)
+                        .where(PrivacyMask.source_id == source.id)
+                        .order_by(PrivacyMask.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            masks = [
+                PrivacyMaskRef.model_validate({"mode": m.mode, "polygon": list(m.polygon or [])})
+                for m in mask_rows
+            ]
+
             self._revision += 1
             bundle = TriggerBundle(
                 source_id=source.id,
@@ -150,6 +169,7 @@ class TriggerCache:
                 burst_fps=source.burst_fps,
                 timezone=source.timezone,
                 triggers=entries,
+                masks=masks,
                 revision=self._revision,
             )
 

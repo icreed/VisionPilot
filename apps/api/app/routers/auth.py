@@ -27,7 +27,8 @@ from ..security import (
     rotate_refresh_token,
     verify_password,
 )
-from ..services import audit
+from ..services import accounts, audit
+from ..services.flags import EvalContext
 
 log = logging.getLogger(__name__)
 
@@ -136,6 +137,48 @@ async def login(
             detail="Invalid email or password",
         )
 
+    if user.totp_enabled_at is not None and await accounts.flag_on(
+        request, session, "feature.two_factor", EvalContext(user_id=user.id, org_id=user.org_id)
+    ):
+        if not body.totp_code and not body.recovery_code:
+            # The password was right, so asking for the second factor reveals nothing new.
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "two_factor_required", "message": "Enter your verification code"},
+            )
+        if not await accounts.verify_second_factor(
+            session, user, totp_code=body.totp_code, recovery_code=body.recovery_code
+        ):
+            await limiter.record(ip_key, float(settings.LOGIN_IP_FAIL_WINDOW_SECONDS))
+            await limiter.record(pair_key, window)
+            await limiter.record(acct_key, float(settings.LOGIN_IP_FAIL_WINDOW_SECONDS))
+            user.failed_login_count += 1
+            await audit.record(
+                session,
+                action="auth.two_factor_failed",
+                target_type="user",
+                target_id=user.id,
+                org_id=user.org_id,
+                ip=ip,
+                user_agent=agent,
+            )
+            await session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "two_factor_invalid", "message": "Invalid verification code"},
+            )
+        if body.recovery_code and not body.totp_code:
+            await audit.record(
+                session,
+                action="auth.recovery_code_used",
+                target_type="user",
+                target_id=user.id,
+                org_id=user.org_id,
+                actor_id=user.id,
+                ip=ip,
+                user_agent=agent,
+            )
+
     user.failed_login_count = 0
     user.locked_until = None
     user.last_login_at = now
@@ -157,18 +200,13 @@ async def login(
         access_token=pair.access_token,
         refresh_token=pair.refresh_token,
         expires_in=pair.expires_in,
-        user=UserOut(
-            id=user.id,
-            org_id=user.org_id,
-            email=user.email,
-            role=user.role,
-            platform_role=user.platform_role,
-        ),
+        user=await accounts.user_out(request, session, user),
     )
 
 
 @router.post("/refresh", response_model=TokenResponse)
 async def refresh(
+    request: Request,
     body: RefreshRequest,
     session: SessionDep,
     ip: ClientIpDep,
@@ -195,13 +233,7 @@ async def refresh(
         access_token=pair.access_token,
         refresh_token=pair.refresh_token,
         expires_in=pair.expires_in,
-        user=UserOut(
-            id=user.id,
-            org_id=user.org_id,
-            email=user.email,
-            role=user.role,
-            platform_role=user.platform_role,
-        ),
+        user=await accounts.user_out(request, session, user),
     )
 
 
@@ -218,11 +250,6 @@ async def logout(body: LogoutRequest, session: SessionDep) -> OkResponse:
 
 
 @router.get("/me", response_model=UserOut)
-async def me(user: CurrentUserDep) -> UserOut:
-    return UserOut(
-        id=user.id,
-        org_id=user.org_id,
-        email=user.email,
-        role=user.role,
-        platform_role=user.platform_role,
-    )
+async def me(request: Request, session: SessionDep, user: CurrentUserDep) -> UserOut:
+    row = (await session.execute(sa.select(User).where(User.id == user.id))).scalar_one()
+    return await accounts.user_out(request, session, row)

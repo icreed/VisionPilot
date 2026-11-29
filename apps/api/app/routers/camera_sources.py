@@ -12,16 +12,21 @@ from typing import Annotated
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from visionpilot_core.crypto import decrypt_secret
+from visionpilot_core.devices.adapters import UnsafeTarget
 from visionpilot_core.enums import SourceKind
+from visionpilot_core.schema import CamelModel
 
 from ..config import get_settings
 from ..deps import AdminDep, ClientIpDep, SessionDep, require_flag, require_member
 from ..models import CameraSource
 from ..pagination import Page, clamp_limit
 from ..schemas import DiscoveredCameraOut, OkResponse, PublishTokenOut
-from ..services import audit, onvif
+from ..services import audit, connection_test, onvif, onvif_media
 from ..services import camera_sources as cams
+from ..services.netguard import UnsafeUrl
+from ..services.safefetch import safe_request
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +40,8 @@ router = APIRouter(
 media_router = APIRouter(prefix="/media", tags=["media"])
 
 TOKEN_LIMIT = (10, 60.0)
+PROFILE_LIMIT = (6, 60.0)
+TEST_LIMIT = (10, 60.0)
 DISCOVER_LIMIT = (6, 60.0)
 HOOK_FAILURE_LIMIT = (30, 60.0)
 #: Wrong ?secret= values per source address. MediaMTX always sends the right one.
@@ -178,6 +185,222 @@ async def discover_onvif(
             for c in chunk
         ],
         next_cursor=next_cursor,
+    )
+
+
+# ---------------------------------------------------------------- ONVIF profiles
+
+
+class OnvifProfilesRequest(CamelModel):
+    xaddr: Annotated[str, Field(min_length=8, max_length=500)]
+    username: Annotated[str | None, Field(max_length=120)] = None
+    password: Annotated[str | None, Field(max_length=200)] = None
+
+
+class OnvifProfileOut(CamelModel):
+    token: str
+    name: str
+    codec: str | None
+    width: int | None
+    height: int | None
+    fps: float | None
+    stream_uri: str | None
+
+
+@router.post(
+    "/onvif/profiles",
+    response_model=Page[OnvifProfileOut],
+    dependencies=[Depends(require_flag(cams.ONVIF_PROFILES_FLAG))],
+)
+async def onvif_profiles(
+    body: OnvifProfilesRequest,
+    request: Request,
+    user: AdminDep,
+    ip: ClientIpDep,
+    session: SessionDep,
+) -> Page[OnvifProfileOut]:
+    """Media profiles and stream URIs of the camera at ``xaddr``.
+
+    The request goes through the SSRF guard, so only public camera addresses work from the API.
+    A camera on a private network needs the on-site connector. The password is used for this one
+    call and is not stored, logged or returned. Stream URIs come back without credentials.
+    """
+    await _limit(request, f"onvif-profiles:{user.id}", PROFILE_LIMIT)
+
+    async def sender(req):  # noqa: ANN001, ANN202
+        return await safe_request(req, schemes=frozenset({"http", "https"}))
+
+    try:
+        profiles = await onvif_media.fetch_profiles(
+            body.xaddr, body.username, body.password, sender
+        )
+    except UnsafeTarget as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"That address cannot be reached from the server: {exc}. "
+            "Cameras on a private network need the on-site connector.",
+        ) from None
+    except onvif_media.OnvifError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from None
+    except Exception as exc:  # noqa: BLE001 - network, TLS, timeout
+        log.info("onvif profile fetch failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="The camera did not answer"
+        ) from None
+    await audit.record(
+        session,
+        action="source.onvif_profiles_read",
+        target_type="camera_source",
+        org_id=user.org_id,
+        actor_id=user.id,
+        metadata={"profiles": len(profiles)},
+        ip=ip,
+    )
+    await session.commit()
+    return Page[OnvifProfileOut](
+        items=[
+            OnvifProfileOut(
+                token=p.token,
+                name=p.name,
+                codec=p.codec,
+                width=p.width,
+                height=p.height,
+                fps=p.fps,
+                stream_uri=p.stream_uri,
+            )
+            for p in profiles
+        ],
+        next_cursor=None,
+    )
+
+
+# ---------------------------------------------------------------- connection test
+
+
+class ConnectionTestRequest(CamelModel):
+    """Test a saved source (``source_id``) or an address not yet saved (``stream_url``)."""
+
+    source_id: Annotated[str | None, Field(max_length=32)] = None
+    stream_url: Annotated[str | None, Field(max_length=1000)] = None
+    kind: SourceKind = SourceKind.RTSP_DIRECT
+    #: Used when the URL carries no credentials of its own.
+    username: Annotated[str | None, Field(max_length=120)] = None
+    password: Annotated[str | None, Field(max_length=200)] = None
+
+    @model_validator(mode="after")
+    def _one_target(self) -> ConnectionTestRequest:
+        if (self.source_id is None) == (self.stream_url is None):
+            raise ValueError("send either sourceId or streamUrl")
+        return self
+
+
+class ConnectionTestOut(CamelModel):
+    ok: bool
+    codec: str | None = None
+    width: int | None = None
+    height: int | None = None
+    latency_ms: int | None = None
+    snapshot_base64: str | None = None
+    error: str | None = None
+
+
+@router.post(
+    "/test-connection",
+    response_model=ConnectionTestOut,
+    dependencies=[Depends(require_flag(connection_test.FLAG))],
+)
+async def test_connection(
+    body: ConnectionTestRequest,
+    request: Request,
+    session: SessionDep,
+    user: AdminDep,
+    ip: ClientIpDep,
+) -> ConnectionTestOut:
+    """Grab one frame and report codec, resolution, latency and a snapshot.
+
+    Credentials are never returned or logged. A saved source's URL is decrypted in memory only.
+    """
+    await _limit(request, f"conn-test:{user.id}", TEST_LIMIT)
+    settings = get_settings()
+    source: CameraSource | None = None
+    kind = body.kind
+    if body.source_id is not None:
+        source = (
+            await session.execute(
+                sa.select(CameraSource).where(
+                    CameraSource.id == body.source_id, CameraSource.org_id == user.org_id
+                )
+            )
+        ).scalar_one_or_none()
+        if source is None:
+            raise _not_found("Camera source not found")
+        if source.kind not in (SourceKind.RTSP_DIRECT, SourceKind.HTTP_MJPEG, SourceKind.HLS):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="This kind of source cannot be tested from the server",
+            )
+        kind = source.kind
+        needed = cams.KIND_FLAGS.get(kind)
+        if needed and not await cams.flag_on(
+            request.app.state.flags, session, user.org_id, user.id, needed
+        ):
+            raise _not_found()
+        url = decrypt_secret(source.encrypted_url, settings.CREDENTIAL_ENCRYPTION_KEY)
+    else:
+        assert body.stream_url is not None  # enforced by the model validator
+        if kind not in (SourceKind.RTSP_DIRECT, SourceKind.HTTP_MJPEG, SourceKind.HLS):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="This kind of source cannot be tested from the server",
+            )
+        needed = cams.KIND_FLAGS.get(kind)
+        if needed and not await cams.flag_on(
+            request.app.state.flags, session, user.org_id, user.id, needed
+        ):
+            raise _not_found()
+        try:
+            url = cams.check_url_syntax(kind, body.stream_url)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from None
+        if body.username and "@" not in url.split("/", 3)[2]:
+            url = connection_test.with_credentials(url, body.username, body.password)
+
+    try:
+        report = await connection_test.run_test(request.app.state.frame_grabber, kind, url)
+    except (UnsafeUrl, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"That address is not allowed: {exc}",
+        ) from None
+
+    if report.ok and source is not None:
+        source.codec = source.codec or report.codec
+        source.width = source.width or report.width
+        source.height = source.height or report.height
+    await audit.record(
+        session,
+        action="source.connection_tested",
+        target_type="camera_source",
+        target_id=source.id if source else None,
+        org_id=user.org_id,
+        actor_id=user.id,
+        # Never the URL: it may carry a password.
+        metadata={"ok": report.ok, "kind": kind.value, "latencyMs": report.latency_ms},
+        ip=ip,
+    )
+    await session.commit()
+    return ConnectionTestOut(
+        ok=report.ok,
+        codec=report.codec,
+        width=report.width,
+        height=report.height,
+        latency_ms=report.latency_ms,
+        snapshot_base64=report.snapshot_base64,
+        error=report.error,
     )
 
 

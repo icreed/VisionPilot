@@ -18,12 +18,15 @@ import jwt
 import socketio
 
 from .security import decode_access_token
+from .services.ratelimit import RateLimiter
 
 log = logging.getLogger(__name__)
 
 
 class Realtime:
-    def __init__(self, cors_origins: list[str]) -> None:
+    def __init__(self, cors_origins: list[str], limiter: RateLimiter | None = None) -> None:
+        #: Used to make a connect ticket single use across replicas.
+        self.limiter = limiter
         self.server = socketio.AsyncServer(
             async_mode="asgi",
             cors_allowed_origins=cors_origins,
@@ -40,22 +43,40 @@ class Realtime:
             The HTTP dependencies do not cover a Socket.IO handshake, so without this the feed
             would be readable by anyone who knew the URL.
             """
-            token = (auth or {}).get("token")
-            if not token:
-                # Never explain why: an unauthenticated socket gets no oracle.
-                return False
+            auth = auth or {}
+            ticket = auth.get("ticket")
+            token = auth.get("token")
+            if ticket:
+                # Browser path: a 30 second single-use ticket from POST /auth/ws-ticket.
+                from .routers.account import decode_ws_ticket
 
-            try:
-                claims = decode_access_token(token)
-            except jwt.PyJWTError:
+                try:
+                    data = decode_ws_ticket(ticket)
+                except (jwt.PyJWTError, KeyError, ValueError):
+                    return False
+                if self.limiter is not None:
+                    decision = await self.limiter.check(
+                        f"ws-ticket:{data['jti']}", 1, 120.0, fail_closed=True
+                    )
+                    if not decision.allowed:
+                        return False
+                org_id, user_id = data["org"], data["sub"]
+            elif token:
+                try:
+                    claims = decode_access_token(token)
+                except (jwt.PyJWTError, KeyError, ValueError):
+                    return False
+                org_id, user_id = claims.org_id, claims.user_id
+            else:
+                # Never explain why: an unauthenticated socket gets no oracle.
                 return False
 
             await self.server.save_session(
                 sid,
-                {"org_id": claims.org_id, "user_id": claims.user_id},
+                {"org_id": org_id, "user_id": user_id},
                 namespace="/live",
             )
-            await self.server.enter_room(sid, _room(claims.org_id), namespace="/live")
+            await self.server.enter_room(sid, _room(org_id), namespace="/live")
             return True
 
         @self.server.event(namespace="/live")

@@ -60,6 +60,14 @@ class ZoneRef(_Model):
     polygon: Annotated[list[Point], Field(min_length=3)]
 
 
+class PrivacyMaskRef(_Model):
+    """A region ingest hides before a frame is analysed, stored or sent anywhere (P5-24)."""
+
+    mode: Literal["black", "blur"] = "black"
+    #: Normalised 0..1 corners, so a resolution change does not move the mask.
+    polygon: Annotated[list[Point], Field(min_length=3, max_length=64)]
+
+
 # ---------------------------------------------------------------- model output
 
 
@@ -214,6 +222,8 @@ class TriggerBundle(_Model):
     burst_fps: Annotated[float, Field(gt=0)]
     timezone: str = "UTC"
     triggers: list[TriggerBundleEntry] = Field(default_factory=list)
+    #: Privacy masks ingest must apply to every frame of this camera.
+    masks: list[PrivacyMaskRef] = Field(default_factory=list)
     #: Bumped on every publish so a worker can detect a stale cache.
     revision: int
 
@@ -250,6 +260,20 @@ class BindingIds(_Model):
     vision_language: str | None = None
 
 
+class ModelUsage(_Model):
+    """One model call (or batch share) and what it cost, for per-tenant cost tracking.
+
+    ``cost_micros`` is millionths of a US dollar, taken from the ``cost_micros_per_call`` key of
+    the serving binding's params. A binding without that key reports zero, which the margin
+    report shows as zero rather than guessing.
+    """
+
+    kind: Literal["detect", "pose", "vlm"]
+    binding_id: str | None = None
+    calls: Annotated[int, Field(ge=1)] = 1
+    cost_micros: Annotated[int, Field(ge=0)] = 0
+
+
 class InferenceResult(_Model):
     """Raw cascade output for one (frame, trigger) pair.
 
@@ -274,6 +298,8 @@ class InferenceResult(_Model):
     vlm: VlmVerdict | None = None
 
     binding_ids: BindingIds | None = None
+    #: Model calls made for this pair, for metering and cost tracking.
+    model_usage: list[ModelUsage] | None = None
     #: Total wall-clock ms in the cascade; watch for GPU saturation.
     latency_ms: float | None = None
     #: Non-fatal stage errors, so a partial result is still actionable.
@@ -316,6 +342,32 @@ class SourceControl(_Model):
     action: Literal["UPSERT", "REMOVE", "RELOAD_TRIGGERS"]
     source_id: str
     org_id: str
+
+
+# ---------------------------------------------------------------- camera health
+
+
+class TamperFinding(_Model):
+    """One tamper detector result. ``kind`` is BLOCKED_LENS or MOVED."""
+
+    kind: Literal["BLOCKED_LENS", "MOVED"]
+    #: Short machine-readable cause, e.g. ``dark``, ``uniform``, ``variance_loss``, ``shift``.
+    reason: str
+    #: Detector measurements (mean luma, variance, shift in pixels, matched fraction).
+    metrics: dict[str, float] = Field(default_factory=dict)
+
+
+class CameraHealthReport(_Model):
+    """Sent by ingest about every ``HEALTH_REPORT_SECONDS`` for a camera producing frames."""
+
+    version: Literal[1] = 1
+    source_id: str
+    org_id: str
+    #: Arrival time of the newest decoded frame, in epoch milliseconds.
+    last_frame_at_ms: int
+    reported_at_ms: int
+    #: Findings that held for the whole confirmation window. Empty means the view looks normal.
+    tamper: list[TamperFinding] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------- model routing

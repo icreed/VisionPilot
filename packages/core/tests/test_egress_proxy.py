@@ -11,7 +11,7 @@ import asyncio
 
 import pytest
 
-from visionpilot_ingest.egress_proxy import EgressProxy, Refused, parse_request_head, resolve_public
+from visionpilot_core.egress_proxy import EgressProxy, Refused, parse_request_head, resolve_public
 
 
 def _resolver(mapping: dict[str, list[str]]):  # noqa: ANN202

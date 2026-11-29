@@ -18,7 +18,7 @@ import {
 } from '@/components/ui';
 import type { ActivityEntry, AdminUser, FeatureUsage, Page } from '@/lib/types';
 
-const FEATURES = ['auth', 'flag', 'user', 'trigger', 'source', 'model_binding', 'action'];
+const FEATURES = ['auth', 'flag', 'user', 'trigger', 'source', 'model_binding', 'action', 'plan', 'quota', 'billing'];
 
 function message(exception: unknown, fallback: string): string {
   return exception instanceof Error ? exception.message : fallback;

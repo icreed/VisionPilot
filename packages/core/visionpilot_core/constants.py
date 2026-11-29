@@ -22,6 +22,8 @@ class Streams:
     CLIPS_READY: Final = "vp:clips:ready"
     #: api -> ingest + api: configuration changed.
     SOURCE_CONTROL: Final = "vp:sources:control"
+    #: ingest -> api: per-camera liveness and tamper findings.
+    CAMERA_HEALTH: Final = "vp:cameras:health"
 
 
 class ConsumerGroups:
@@ -31,6 +33,7 @@ class ConsumerGroups:
     API_EVENTS: Final = "api-event-consumer"
     API_CLIPS: Final = "api-clip-consumer"
     API_CONTROL: Final = "api-control-consumer"
+    API_HEALTH: Final = "api-camera-health-consumer"
     INGEST_CLIPS: Final = "ingest-clip-workers"
     INGEST_CONTROL: Final = "ingest-control-workers"
 
@@ -71,6 +74,12 @@ class RedisKeys:
     def vlm_spend_window(org_id: str, bucket: str) -> str:
         """Stage 3 spend counter per org, for budget alarms."""
         return f"vp:spend:{org_id}:{bucket}"
+
+    @staticmethod
+    def quota_block(org_id: str, metric: str) -> str:
+        """Set by the API while an org is over a hard limit. The inference worker reads it
+        before an expensive call, so it needs no database access."""
+        return f"vp:quota-block:{org_id}:{metric}"
 
 
 class StorageKeys:

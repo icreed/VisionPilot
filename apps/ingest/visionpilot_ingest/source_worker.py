@@ -23,20 +23,24 @@ import cv2
 import numpy as np
 from visionpilot_core import (
     Bus,
+    CameraHealthReport,
     CandidateFrame,
     RedisKeys,
     StorageKeys,
     Streams,
+    TamperFinding,
     TriggerBundle,
     is_within_schedule,
 )
+from visionpilot_core.egress_proxy import EgressProxy
 
 from .config import settings
-from .egress_proxy import EgressProxy
 from .inputs import HTTP_KINDS, input_args
 from .motion import MotionGate
+from .privacy import apply_masks, mask_jpeg
 from .ring_buffer import RingBuffer
 from .storage import Storage
+from .tamper import TamperMonitor
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +92,12 @@ class SourceWorker:
             pixel_delta=settings.MOTION_PIXEL_DELTA,
             analysis_width=settings.MOTION_ANALYSIS_WIDTH,
         )
+        self.tamper = TamperMonitor(
+            interval=settings.TAMPER_SAMPLE_SECONDS,
+            confirm_seconds=settings.TAMPER_CONFIRM_SECONDS,
+        )
+        self._last_frame_ms = 0
+        self._last_report = 0.0
 
     # ---------------- lifecycle ----------------
 
@@ -130,6 +140,7 @@ class SourceWorker:
                 # The previous view is gone; a stale background would fire a burst of
                 # false candidates on the first frames back.
                 self.motion.reset()
+                self.tamper.reset()
                 await self._sleep_or_stop(delay)
         finally:
             await self._terminate_process()
@@ -172,23 +183,8 @@ class SourceWorker:
 
     # ---------------- capture ----------------
 
-    def _ffmpeg_args(
-        self, bundle: TriggerBundle, sample_fps: float, egress_proxy: str | None = None
-    ) -> list[str]:
-        scale = f"scale={settings.ANALYSIS_WIDTH}:-2"
+    def _ring_args(self) -> list[str]:
         return [
-            settings.FFMPEG_BINARY,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            # Input options include a timeout so a dead camera cannot block the task forever.
-            *input_args(
-                bundle.kind,
-                bundle.stream_url,
-                rtsp_transport=settings.RTSP_TRANSPORT,
-                egress_proxy=egress_proxy,
-            ),
-            # Output 1: ring buffer, stream-copied.
             "-map",
             "0:v",
             "-an",
@@ -208,6 +204,27 @@ class SourceWorker:
             "-strftime",
             "1",
             self.ring.segment_pattern(),
+        ]
+
+    def _ffmpeg_args(
+        self, bundle: TriggerBundle, sample_fps: float, egress_proxy: str | None = None
+    ) -> list[str]:
+        scale = f"scale={settings.ANALYSIS_WIDTH}:-2"
+        return [
+            settings.FFMPEG_BINARY,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            # Input options include a timeout so a dead camera cannot block the task forever.
+            *input_args(
+                bundle.kind,
+                bundle.stream_url,
+                rtsp_transport=settings.RTSP_TRANSPORT,
+                egress_proxy=egress_proxy,
+            ),
+            # Output 1: ring buffer, stream-copied. Skipped for a masked camera: copied video
+            # cannot be masked without a re-encode, so clips would show the hidden regions.
+            *([] if bundle.masks else self._ring_args()),
             # Output 2: sampled JPEGs for analysis.
             "-map",
             "0:v",
@@ -324,6 +341,20 @@ class SourceWorker:
         if image is None:
             return
 
+        # Privacy masks first: motion, tamper, upload and the VLM only ever see the masked image.
+        # Any failure drops the frame rather than letting an unmasked one through.
+        masks = self.bundle.masks if self.bundle is not None else []
+        if masks:
+            try:
+                image = apply_masks(image, masks)
+                frame_bytes = mask_jpeg(frame_bytes, image, masks, settings.JPEG_QUALITY)
+            except Exception as exc:  # noqa: BLE001
+                log.error("source %s mask failed, frame dropped: %s", self.source_id, exc)
+                return
+
+        self._last_frame_ms = captured_at_ms
+        await self._report_health(image)
+
         passed, score = self.motion.passes(image)
         if not passed:
             return
@@ -365,6 +396,51 @@ class SourceWorker:
                 trigger_ids=trigger_ids,
             ),
         )
+
+    # ---------------- health ----------------
+
+    async def _report_health(self, image: np.ndarray) -> None:
+        """Run the tamper detectors and send a liveness report about every 30 seconds.
+
+        The report is also the frame heartbeat the API uses to decide a camera is offline, so
+        it is sent whether or not tamper detection is enabled. A failure here must never stop
+        frame processing.
+        """
+        findings: list[TamperFinding] = []
+        try:
+            if settings.TAMPER_ENABLED:
+                height, width = image.shape[:2]
+                scale = settings.TAMPER_ANALYSIS_WIDTH / max(width, 1)
+                if scale < 1:
+                    small = cv2.resize(
+                        image,
+                        (settings.TAMPER_ANALYSIS_WIDTH, max(1, int(height * scale))),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                else:
+                    small = image
+                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                findings = [
+                    TamperFinding(kind=f.kind, reason=f.reason, metrics=f.metrics)  # type: ignore[arg-type]
+                    for f in self.tamper.observe(gray)
+                ]
+            now = time.monotonic()
+            bundle = self.bundle
+            if bundle is None or now - self._last_report < settings.HEALTH_REPORT_SECONDS:
+                return
+            self._last_report = now
+            await self.bus.publish(
+                Streams.CAMERA_HEALTH,
+                CameraHealthReport(
+                    source_id=self.source_id,
+                    org_id=bundle.org_id,
+                    last_frame_at_ms=self._last_frame_ms,
+                    reported_at_ms=int(time.time() * 1000),
+                    tamper=findings,
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("source %s health report failed: %s", self.source_id, exc)
 
     # ---------------- housekeeping ----------------
 

@@ -9,6 +9,10 @@ export interface AuthUser {
   email: string;
   role: UserRole;
   platformRole: PlatformRole;
+  emailVerified?: boolean;
+  twoFactorEnabled?: boolean;
+  /** An admin role that must enrol in two-factor before using the rest of the app. */
+  twoFactorRequired?: boolean;
 }
 
 export interface Zone {
@@ -534,4 +538,283 @@ export interface SensorHistoryItem {
   id: string;
   active: boolean;
   at: string;
+}
+
+// ---------------- Notifications and on-call ----------------
+
+export type AlertSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
+export type NotificationChannel = 'EMAIL' | 'SMS' | 'VOICE' | 'PUSH';
+
+export interface NotificationPrefs {
+  channels: Record<AlertSeverity, NotificationChannel[]>;
+  defaults: Record<AlertSeverity, NotificationChannel[]>;
+  quietEnabled: boolean;
+  quietStart: string;
+  quietEnd: string;
+  quietTz: string;
+  criticalBypass: boolean;
+  quietMode: 'HOLD' | 'PUSH';
+  channelPrefsEnabled: boolean;
+  quietHoursEnabled: boolean;
+}
+
+export interface OnCallSchedule {
+  id: string;
+  name: string;
+  timezone: string;
+  escalateAfterSeconds: number;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface OnCallShift {
+  id: string;
+  scheduleId: string;
+  userId: string;
+  userEmail: string | null;
+  tier: number;
+  startsAt: string;
+  endsAt: string;
+}
+
+export interface OnCallCurrent {
+  tier: number | null;
+  users: { id: string; email: string; name: string | null }[];
+}
+
+export type PageStatus = 'OPEN' | 'ACKED' | 'EXHAUSTED';
+
+export interface OnCallPage {
+  id: string;
+  scheduleId: string;
+  sourceId: string | null;
+  severity: AlertSeverity;
+  title: string;
+  body: string;
+  url: string | null;
+  status: PageStatus;
+  tier: number;
+  notifiedUserIds: string[];
+  nextEscalationAt: string | null;
+  escalationCount: number;
+  ackedAt: string | null;
+  createdAt: string;
+}
+
+// ---------------- Camera onboarding and health ----------------
+
+export interface OnvifProfile {
+  token: string;
+  name: string;
+  codec: string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  streamUri: string | null;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  codec: string | null;
+  width: number | null;
+  height: number | null;
+  latencyMs: number | null;
+  snapshotBase64: string | null;
+  error: string | null;
+}
+
+export type CameraAlertKind =
+  | 'OFFLINE'
+  | 'RECOVERED'
+  | 'BLOCKED_LENS'
+  | 'MOVED'
+  | 'TAMPER_CLEARED';
+
+export interface CameraAlert {
+  id: string;
+  sourceId: string;
+  sourceName: string | null;
+  kind: CameraAlertKind;
+  severity: AlertSeverity;
+  summary: string;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+// ---------------- Plans, usage, billing, cost ----------------
+
+export interface UsageMetric {
+  metric: string;
+  used: number;
+  limit: number | null;
+  state: 'ok' | 'warn' | 'blocked';
+  limitSource: 'plan' | 'override' | 'none';
+  dimensions: Record<string, number>;
+}
+
+export interface UsageSummary {
+  period: string;
+  plan: string;
+  quotasEnabled: boolean;
+  metrics: UsageMetric[];
+}
+
+export interface PlanInfo {
+  key: string;
+  name: string;
+  priceCents: number;
+  softThresholdPct: number;
+  limits: Record<string, number | null>;
+  purchasable: boolean;
+}
+
+export interface PlanState {
+  planKey: string;
+  status: string;
+  provider: string | null;
+  currentPeriodEnd: string | null;
+  hasCustomer: boolean;
+}
+
+export interface AdminPlan {
+  key: string;
+  name: string;
+  priceCents: number;
+  softThresholdPct: number;
+  limits: Record<string, number | null>;
+  processorPriceId: string | null;
+  active: boolean;
+  updatedAt: string;
+}
+
+export interface QuotaOverride {
+  id: string;
+  orgId: string;
+  metric: string;
+  limitValue: number | null;
+  expiresAt: string | null;
+  reason: string;
+  createdAt: string;
+}
+
+export interface BillingEventRow {
+  id: string;
+  provider: string;
+  eventId: string;
+  type: string;
+  orgId: string | null;
+  outcome: string;
+  receivedAt: string;
+}
+
+export interface MarginRow {
+  orgId: string;
+  orgName: string;
+  plan: string;
+  revenueMicros: number;
+  costMicros: number;
+  marginMicros: number;
+}
+
+// ---- public API, webhooks, compliance (phase 5)
+
+export interface PublicApiKey {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  scopes: string[];
+  rateLimitPerMinute: number | null;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface WebhookEndpoint {
+  id: string;
+  url: string;
+  description: string | null;
+  eventTypes: string[];
+  active: boolean;
+  consecutiveFailures: number;
+  disabledReason: string | null;
+  rotatingUntil: string | null;
+  createdAt: string;
+}
+
+export interface WebhookDeliveryRow {
+  id: string;
+  endpointId: string;
+  eventType: string;
+  status: 'pending' | 'delivered' | 'failed';
+  attempts: number;
+  nextAttemptAt: string | null;
+  lastStatusCode: number | null;
+  lastError: string | null;
+  deliveredAt: string | null;
+  createdAt: string;
+}
+
+export interface RetentionSettings {
+  mediaDays: number;
+  eventDays: number;
+  minDays: number;
+  mediaMaxDays: number;
+  eventMaxDays: number;
+  onHold: boolean;
+}
+
+export interface CameraRetention {
+  id: string;
+  name: string;
+  retentionDays: number | null;
+  effectiveDays: number;
+}
+
+export interface DataExportRow {
+  id: string;
+  status: 'pending' | 'running' | 'ready' | 'failed' | 'expired';
+  sizeBytes: number | null;
+  counts: Record<string, number>;
+  error: string | null;
+  createdAt: string;
+  completedAt: string | null;
+  expiresAt: string | null;
+}
+
+export interface DeletionStatus {
+  status: 'none' | 'scheduled';
+  scheduledFor: string | null;
+  onHold: boolean;
+  graceDays: number;
+}
+
+export interface ComplianceStatus {
+  audioEnabled: boolean;
+  faceRecognition: boolean;
+  consentNotices: boolean;
+  signageText: string;
+  notices: string[];
+}
+
+export interface PrivacyMask {
+  id: string;
+  mode: 'black' | 'blur';
+  polygon: { x: number; y: number }[];
+}
+
+export interface LegalHold {
+  id: string;
+  orgId: string;
+  reason: string;
+  createdAt: string;
+  releasedAt: string | null;
+}
+
+export interface DeletionAdminRow {
+  id: string;
+  orgId: string;
+  status: string;
+  scheduledFor: string;
+  completedAt: string | null;
+  receipt: Record<string, unknown>;
 }

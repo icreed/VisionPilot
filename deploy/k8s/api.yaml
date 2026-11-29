@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: visionpilot-api
+  namespace: visionpilot
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: visionpilot-api}
+  strategy:
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  template:
+    metadata:
+      labels: {app: visionpilot-api}
+    spec:
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: api
+          image: visionpilot-api:latest # pin to the release tag
+          ports:
+            - {name: http, containerPort: 4000}
+          envFrom:
+            - configMapRef:
+                name: visionpilot-config
+            - secretRef:
+                name: visionpilot-secrets
+          startupProbe:
+            httpGet: {path: /api/health, port: http}
+            periodSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            # Dependency free on purpose: a Redis blip must not restart the pod.
+            httpGet: {path: /api/health, port: http}
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            # Database and Redis. A failing check takes the pod out of the Service, nothing more.
+            httpGet: {path: /api/health/ready, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 250m, memory: 384Mi}
+            limits: {memory: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: visionpilot-api
+  namespace: visionpilot
+  labels: {app: visionpilot-api}
+spec:
+  selector: {app: visionpilot-api}
+  ports:
+    - {name: http, port: 4000, targetPort: http}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: visionpilot-api
+  namespace: visionpilot
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: visionpilot-api}

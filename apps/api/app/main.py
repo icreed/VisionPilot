@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from visionpilot_core import Bus
 from visionpilot_core.actions.relay import set_relay_dispatcher
 from visionpilot_core.actions.runtime import set_action_runtime
+from visionpilot_core.telemetry import init_tracing
 
 from .clientip import parse_networks
 from .config import get_settings
@@ -24,38 +25,64 @@ from .db import dispose_engine, session_scope
 from .logging_filters import install_redaction
 from .middleware import (
     BodySizeLimitMiddleware,
+    MetricsMiddleware,
     RateLimitConfig,
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
 )
 from .realtime import Realtime
 from .routers import (
+    account,
     admin,
+    admin_billing,
+    admin_compliance,
     admin_console,
     auth,
+    billing,
+    camera_alerts,
     camera_sources,
     catalog,
+    compliance,
     connectors,
     deliveries,
+    developer,
     devices,
     events,
     flags,
     health,
+    invites,
+    metrics,
+    notifications,
+    oncall,
+    privacy_masks,
+    public_v1,
     push,
     rules_engine,
     sources,
     triggers,
+    usage,
     voice,
 )
+from .services.accounting import Accounting
 from .services.action_runtime import ActionRuntimeService
 from .services.broker_control import CommandBrokerControl
-from .services.consumers import ClipConsumer, EventConsumer, SourceControlConsumer
+from .services.camera_health import CameraHealthService
+from .services.connection_test import FfmpegGrabber
+from .services.consumers import (
+    CameraHealthConsumer,
+    ClipConsumer,
+    EventConsumer,
+    SourceControlConsumer,
+)
 from .services.device_certs import CertError
 from .services.devices import DeviceService
+from .services.email import build_sender
 from .services.flags import EvalContext, FlagService
 from .services.leases import RedisLease
+from .services.metering import RedisBuffer
 from .services.mosquitto_export import BrokerSync, build_issuer
 from .services.mqtt import AiomqttTransport, MqttTransport, MqttUnavailable
+from .services.notifications import DeliveryGate, Dispatcher, default_senders
 from .services.orchestrator import ActionOrchestrator
 from .services.ratelimit import RateLimiter, RedisBackend
 from .services.rules_engine import WORKER_TICK_SECONDS, RulesWorker
@@ -151,10 +178,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if settings.MQTT_SYNC_DIR and settings.MQTT_PASSWORD
         else None
     )
+    try:
+        if await broker_flag("feature.tracing"):
+            init_tracing("visionpilot-api")
+    except Exception as exc:  # noqa: BLE001 - tracing must never block startup
+        log.warning("tracing not initialised: %s", exc)
     set_relay_dispatcher(device_service)
     action_runtime = ActionRuntimeService(app.state.flags, safe_request)
     app.state.action_runtime = action_runtime
     set_action_runtime(action_runtime)
+    dispatcher = Dispatcher(
+        default_senders(action_runtime, app.state.email_sender), app.state.flags
+    )
+    camera_health = CameraHealthService(dispatcher, app.state.flags)
+    app.state.dispatcher = dispatcher
+    app.state.frame_grabber = FfmpegGrabber(settings.FFMPEG_BINARY, settings.FFPROBE_BINARY)
+    app.state.camera_health = camera_health
+    orchestrator.gate = DeliveryGate(dispatcher)
+    accounting: Accounting = app.state.accounting
+    if settings.METER_BUFFER == "redis":
+        accounting.meter.buffer = RedisBuffer(bus.client)
+    orchestrator.accounting = accounting
     device_service.notifier = lambda org_id, message: action_runtime.push_send(org_id, "*", message)
     if transport is not None:
         try:
@@ -179,9 +223,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             log.error("initial config publish failed: %s", exc)
 
         consumers = [
-            EventConsumer(bus, orchestrator, realtime, app.state.flags),
+            EventConsumer(bus, orchestrator, realtime, app.state.flags, accounting),
             ClipConsumer(bus, orchestrator, realtime),
             SourceControlConsumer(bus, trigger_cache),
+            CameraHealthConsumer(bus, camera_health),
         ]
         for consumer in consumers:
             try:
@@ -189,7 +234,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             except Exception as exc:  # noqa: BLE001
                 log.error("could not start %s: %s", type(consumer).__name__, exc)
 
-        sweeps = Sweeps(orchestrator, storage, device_service, broker_sync=app.state.broker_sync)
+        sweeps = Sweeps(
+            orchestrator,
+            storage,
+            device_service,
+            broker_sync=app.state.broker_sync,
+            dispatcher=dispatcher,
+            camera_health=camera_health,
+            accounting=accounting,
+            redis=bus.client,
+            email=app.state.email_sender,
+        )
         scheduler = AsyncIOScheduler(timezone="UTC")
         scheduler.add_job(
             sweeps.retry_due_deliveries,
@@ -219,6 +274,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             sweeps.reap_expired_events,
             CronTrigger(hour=3, minute=0),
             id="reap-events",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.prune_account_tokens,
+            CronTrigger(hour=3, minute=30),
+            id="prune-account-tokens",
             max_instances=1,
         )
         scheduler.add_job(
@@ -276,13 +337,85 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_instances=1,
         )
         scheduler.add_job(
+            sweeps.escalate_oncall_pages,
+            IntervalTrigger(seconds=30),
+            id="oncall-escalation",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.release_held_notifications,
+            IntervalTrigger(minutes=1),
+            id="release-held",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.sweep_camera_offline,
+            IntervalTrigger(minutes=1),
+            id="camera-offline",
+            max_instances=1,
+        )
+        scheduler.add_job(
             sweeps.sync_broker,
             IntervalTrigger(seconds=10),
             id="broker-sync",
             max_instances=1,
         )
+        scheduler.add_job(
+            sweeps.flush_usage,
+            IntervalTrigger(seconds=settings.METER_FLUSH_SECONDS),
+            id="meter-flush",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.snapshot_usage_gauges,
+            IntervalTrigger(minutes=15),
+            id="meter-gauges",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.ensure_usage_partitions,
+            CronTrigger(day=1, hour=2, minute=0),
+            id="meter-partitions",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.deliver_webhooks,
+            IntervalTrigger(seconds=15),
+            id="webhook-delivery",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.prune_webhook_log,
+            CronTrigger(hour=4, minute=0),
+            id="webhook-prune",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.prune_costs,
+            CronTrigger(hour=4, minute=30),
+            id="cost-prune",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.run_exports,
+            IntervalTrigger(seconds=30),
+            id="tenant-exports",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.expire_exports,
+            IntervalTrigger(hours=1),
+            id="export-expiry",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            sweeps.run_deletions,
+            IntervalTrigger(minutes=10),
+            id="tenant-deletions",
+            max_instances=1,
+        )
         scheduler.start()
-        log.info("background workers running (consumers + %d sweeps)", 10)
+        log.info("background workers running (consumers + %d sweeps)", 21)
     else:
         log.info("RUN_BACKGROUND_WORKERS=false — serving HTTP only")
 
@@ -325,7 +458,10 @@ def create_app() -> FastAPI:
 
     install_redaction()
     app.state.flags = FlagService()
+    app.state.accounting = Accounting(app.state.flags)
+    app.state.quotas = app.state.accounting.quotas
     app.state.rate_limiter = RateLimiter()
+    app.state.email_sender = build_sender(settings)
     app.state.step_up_verifier = build_verifier(settings)
     rate_config = RateLimitConfig(
         enabled=settings.RATE_LIMIT_ENABLED,
@@ -349,13 +485,28 @@ def create_app() -> FastAPI:
         expose_headers=["Retry-After"],
         max_age=600,
     )
+    # Outermost, so 413 and 429 answers are counted too.
+    app.add_middleware(MetricsMiddleware)
 
     for router in (
         health.router,
         auth.router,
+        account.router,
+        billing.router,
+        billing.webhook_router,
+        usage.router,
+        compliance.status_router,
+        compliance.retention_router,
+        compliance.export_router,
+        compliance.deletion_router,
+        developer.keys_router,
+        developer.hooks_router,
+        privacy_masks.router,
+        invites.router,
         catalog.router,
         sources.router,
         camera_sources.router,
+        camera_alerts.router,
         camera_sources.media_router,
         triggers.router,
         events.router,
@@ -365,13 +516,26 @@ def create_app() -> FastAPI:
         connectors.router,
         connectors.agent_router,
         push.router,
+        notifications.router,
+        oncall.router,
         voice.router,
         rules_engine.router,
         flags.router,
         admin.router,
         admin_console.router,
+        admin_billing.router,
+        admin_compliance.router,
     ):
         app.include_router(router, prefix="/api")
+
+    # Scrape endpoint at the root, where Prometheus expects it. Flag, token and network gated.
+    app.include_router(metrics.router)
+
+    # Public API: its own app (own OpenAPI and docs at /api/public/docs) sharing flags and limits.
+    public_app = public_v1.build_public_app()
+    public_app.state.flags = app.state.flags
+    public_app.state.rate_limiter = app.state.rate_limiter
+    app.mount("/api/public", public_app)
 
     @app.exception_handler(Exception)
     async def unhandled(_request: Request, exc: Exception) -> JSONResponse:
@@ -388,7 +552,7 @@ def create_app() -> FastAPI:
 
     # Socket.IO is mounted by wrapping the ASGI app, so it owns /socket.io and passes everything
     # else through to FastAPI.
-    app.state.realtime = Realtime(settings.CORS_ORIGINS)
+    app.state.realtime = Realtime(settings.CORS_ORIGINS, limiter=app.state.rate_limiter)
     return app
 
 

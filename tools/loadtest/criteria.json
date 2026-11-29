@@ -1,0 +1,44 @@
+{
+  "_note": "Pass criteria. Set before a run and change only with a written reason in docs/SCALABILITY.md; the runner reads this file and fails the scenario if a value misses. Mirrors the table in docs/SCALABILITY.md.",
+  "sessions": {
+    "concurrent_sessions": {"min": 30000},
+    "list_events_p95_ms": {"max": 300},
+    "error_rate": {"max": 0.001}
+  },
+  "ingest": {
+    "frames_per_second": {"min": 6250},
+    "duration_seconds": {"min": 1800},
+    "lost_frames": {"max": 0}
+  },
+  "mqtt": {
+    "connections": {"min": 150000},
+    "messages_per_second": {"min": 2500},
+    "broker_latency_p99_ms": {"max": 200}
+  },
+  "command": {
+    "round_trip_p95_ms": {"max": 2000},
+    "failed_commands": {"max": 0}
+  },
+  "burst": {
+    "drain_seconds": {"max": 600},
+    "lost_events": {"max": 0}
+  },
+  "webhooks": {
+    "deliveries_per_second": {"min": 100},
+    "receiver_failure_rate": {"min": 0.1},
+    "delivered_eventually_ratio": {"min": 0.99},
+    "duplicate_deliveries_beyond_retry_policy": {"max": 0}
+  },
+  "soak": {
+    "duration_seconds": {"min": 86400},
+    "memory_growth_ratio": {"max": 1.1},
+    "connection_growth_ratio": {"max": 1.05}
+  },
+  "failover": {
+    "database_recovery_seconds": {"max": 120},
+    "redis_recovery_seconds": {"max": 60},
+    "api_node_recovery_seconds": {"max": 30},
+    "broker_node_recovery_seconds": {"max": 60},
+    "lost_acknowledged_writes": {"max": 0}
+  }
+}

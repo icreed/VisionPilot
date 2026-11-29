@@ -10,10 +10,12 @@ import hashlib
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 
 import jwt
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from visionpilot_core.telemetry import HTTP_LATENCY, HTTP_REQUESTS
 
 from .clientip import Network, resolve_client_ip
 from .security import decode_access_token
@@ -139,7 +141,10 @@ class RateLimitConfig:
     trusted_proxies: tuple[Network, ...] = field(default_factory=tuple)
 
 
-_AUTH_PATH = re.compile(r"^/api/(auth/(login|refresh)|devices/claim)$")
+_AUTH_PATH = re.compile(
+    r"^/api/(auth/(login|refresh|invites/accept|password-reset/(request|confirm)"
+    r"|email-verification/confirm)|devices/claim)$"
+)
 _MEDIA_HOOK_PATH = "/api/media/auth"
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -216,3 +221,54 @@ class RateLimitMiddleware:
             return
 
         await self.app(scope, receive, send)
+
+
+#: Prefixes the routers are included under. FastAPI reports a route's path relative to its
+#: include prefix, so the prefix is put back from this fixed list (never from the request).
+_ROUTE_PREFIXES = ("/api/public", "/api", "")
+
+
+def _route_template(scope: Scope) -> str:
+    route = scope.get("route")
+    relative = getattr(route, "path", None)
+    regex = getattr(route, "path_regex", None)
+    if not relative or regex is None:
+        return "unmatched"
+    path = str(scope.get("path", ""))
+    for prefix in _ROUTE_PREFIXES:
+        if path.startswith(prefix) and regex.match(path[len(prefix) :]):
+            return f"{prefix}{relative}"
+    return str(relative)
+
+
+class MetricsMiddleware:
+    """Counts requests and times them, labelled by route template.
+
+    The template (``/api/events/{event_id}``) bounds label cardinality. A request that matched no
+    route is recorded as ``unmatched`` rather than with its raw path, which a scanner could use
+    to grow the series without limit.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope.get("path") == "/metrics":
+            await self.app(scope, receive, send)
+            return
+        started = time.perf_counter()
+        status_code = 500
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = int(message["status"])
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        finally:
+            template = _route_template(scope)
+            method = str(scope.get("method", "GET"))
+            HTTP_REQUESTS.inc(method=method, route=template, status=str(status_code))
+            HTTP_LATENCY.observe(time.perf_counter() - started, method=method, route=template)

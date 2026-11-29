@@ -24,6 +24,7 @@ import numpy as np
 from visionpilot_core import (
     Capability,
     Detection,
+    ModelUsage,
     Pose,
     Stage1Request,
     Stage2Request,
@@ -32,6 +33,7 @@ from visionpilot_core import (
     VlmVerdict,
     overlaps_any_zone,
 )
+from visionpilot_core.telemetry import VLM_CALLS, VLM_LATENCY
 
 from .providers import ProviderError
 from .router import ModelRouter
@@ -54,6 +56,9 @@ class CascadeOutcome:
     binding_ids: dict[str, str | None] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     latency_ms: float = 0.0
+    #: Model calls this cascade run made itself (Stage 3). Shared Stage 1 and 2 cost is added by
+    #: the worker, which owns the batch.
+    usage: list[ModelUsage] = field(default_factory=list)
 
 
 class Cascade:
@@ -73,6 +78,9 @@ class Cascade:
         precomputed_detection_binding: str | None = None,
         precomputed_poses: list[Pose] | None = None,
         precomputed_pose_binding: str | None = None,
+        #: False while the org is over a hard VLM quota. Stage 3 is skipped and noted in
+        #: ``errors``; the geometry result still publishes, as it does for a provider failure.
+        vlm_allowed: bool = True,
     ) -> CascadeOutcome:
         started = time.perf_counter()
         outcome = CascadeOutcome(publish=False)
@@ -115,8 +123,15 @@ class Cascade:
             outcome.publish = True
 
         # ---------------- Stage 3 ----------------
-        if stage3 is not None and self._stage3_gate_open(trigger, stage3, outcome):
-            verdict, binding_id, error = await self._stage3(trigger, frame_jpeg, stage3)
+        if stage3 is not None and not vlm_allowed:
+            outcome.errors.append("Stage 3 skipped: vlm_calls quota reached")
+        elif stage3 is not None and self._stage3_gate_open(trigger, stage3, outcome):
+            vlm_started = time.perf_counter()
+            verdict, binding_id, error = await self._stage3(
+                trigger, frame_jpeg, stage3, outcome.usage
+            )
+            VLM_LATENCY.observe(time.perf_counter() - vlm_started)
+            VLM_CALLS.inc(outcome="ok" if verdict is not None else "error")
             outcome.binding_ids["VISION_LANGUAGE"] = binding_id
             if verdict is not None:
                 outcome.vlm = verdict
@@ -225,12 +240,21 @@ class Cascade:
         trigger: TriggerBundleEntry,
         frame_jpeg: bytes,
         request: Stage3Request,
+        usage: list[ModelUsage],
     ) -> tuple[VlmVerdict | None, str | None, str | None]:
         try:
             resolved = self.router.resolve(Capability.VISION_LANGUAGE, trigger.preset_id)
         except ProviderError as exc:
             return None, None, f"Stage 3 unavailable: {exc}"
 
+        # A call that was made is billed whether or not it parsed, so record it up front.
+        usage.append(
+            ModelUsage(
+                kind="vlm",
+                binding_id=resolved.binding_id,
+                cost_micros=call_cost_micros(resolved.params),
+            )
+        )
         try:
             verdict = await resolved.instance.judge(frame_jpeg, request.prompt, resolved.params)
             return verdict, resolved.binding_id, None
@@ -240,6 +264,14 @@ class Cascade:
         except Exception as exc:  # noqa: BLE001
             log.error("stage 3 raised for trigger %s: %s", trigger.id, exc)
             return None, resolved.binding_id, f"Stage 3 error: {type(exc).__name__}"
+
+
+def call_cost_micros(params: dict[str, Any]) -> int:
+    """Cost of one call in millionths of a dollar, from the binding's ``cost_micros_per_call``."""
+    try:
+        return max(0, int(params.get("cost_micros_per_call", 0)))
+    except (TypeError, ValueError):
+        return 0
 
 
 def union_stage1_request(triggers: list[TriggerBundleEntry]) -> Stage1Request | None:

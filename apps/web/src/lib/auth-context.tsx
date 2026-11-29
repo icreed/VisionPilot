@@ -9,17 +9,27 @@ import {
   type ReactNode,
 } from 'react';
 import { useRouter } from 'next/navigation';
-import { api, tokens, ApiError } from './api';
+import { api, restoreSession, signIn, signOut } from './api';
 import type { AuthUser } from './types';
 
 interface AuthState {
   user: AuthUser | null;
   /** True until the initial session check resolves. */
   loading: boolean;
-  login: (email: string, password: string, stepUpToken?: string) => Promise<void>;
+  login: (credentials: LoginCredentials) => Promise<void>;
   logout: () => Promise<void>;
+  /** Re-read the signed-in user, for example after enrolling in two-factor. */
+  refreshUser: () => Promise<void>;
   isPlatformAdmin: boolean;
   canManage: boolean;
+}
+
+export interface LoginCredentials {
+  email: string;
+  password: string;
+  stepUpToken?: string;
+  totpCode?: string;
+  recoveryCode?: string;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -29,22 +39,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const router = useRouter();
 
-  // Resolve the session once on mount. `/auth/me` re-reads the user server-side, so a
-  // role change or deactivation takes effect on the next page load rather than
-  // persisting in a stale client-side copy.
+  // Resolve the session once on mount. The access token is memory only, so a reload always
+  // starts by trading the httpOnly cookie for a new one. Role changes and deactivation take
+  // effect here because the API re-reads the user on every refresh.
   useEffect(() => {
     let cancelled = false;
 
     (async () => {
-      if (!tokens.access && !tokens.refresh) {
-        setLoading(false);
-        return;
-      }
       try {
-        const me = await api.get<AuthUser>('/auth/me');
-        if (!cancelled) setUser(me);
-      } catch {
-        tokens.clear();
+        const restored = await restoreSession<AuthUser>();
+        if (!cancelled) setUser(restored);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -56,30 +60,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(
-    async (email: string, password: string, stepUpToken?: string) => {
-      const result = await api.post<{
-        accessToken: string;
-        refreshToken: string;
-        user: AuthUser;
-      }>('/auth/login', { email, password, stepUpToken });
-
-      tokens.set(result.accessToken, result.refreshToken);
-      setUser(result.user);
-      router.push('/dashboard');
+    async (credentials: LoginCredentials) => {
+      const signedIn = await signIn<AuthUser>({
+        email: credentials.email,
+        password: credentials.password,
+        stepUpToken: credentials.stepUpToken,
+        totpCode: credentials.totpCode,
+        recoveryCode: credentials.recoveryCode,
+      });
+      setUser(signedIn);
+      // An admin who has not enrolled in two-factor can only reach the enrolment page.
+      router.push(signedIn.twoFactorRequired ? '/settings/security' : '/dashboard');
     },
     [router],
   );
 
+  const refreshUser = useCallback(async () => {
+    setUser(await api.get<AuthUser>('/auth/me'));
+  }, []);
+
   const logout = useCallback(async () => {
-    const refresh = tokens.refresh;
     try {
-      // Revoke server-side so a copied refresh token cannot outlive the session.
-      if (refresh) await api.post('/auth/logout', { refreshToken: refresh });
+      await signOut();
     } catch (error) {
       // A failed revoke must not trap the user in a signed-in UI.
-      if (!(error instanceof ApiError)) console.error(error);
+      console.error(error);
     } finally {
-      tokens.clear();
       setUser(null);
       router.push('/login');
     }
@@ -92,6 +98,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         loading,
         login,
         logout,
+        refreshUser,
         isPlatformAdmin: user?.platformRole === 'PLATFORM_ADMIN',
         // Mirrors the API's RolesGuard, where OWNER subsumes ADMIN. Hiding controls a
         // MEMBER cannot use is a UX nicety; the API is still the enforcement point.

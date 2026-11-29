@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,19 +30,27 @@ from visionpilot_core.constants import CLIP_URL_TTL_SECONDS, SIGNED_URL_TTL_SECO
 from visionpilot_core.dedup import backoff_delay_seconds, build_idempotency_key
 from visionpilot_core.enums import ActionType, DeliveryStatus, MediaKind, MediaStatus
 from visionpilot_core.presets import get_preset
+from visionpilot_core.telemetry import ACTION_OUTCOMES
 
 from ..config import get_settings
 from ..db import rowcount
 from ..models import ActionDelivery, Event, Trigger
 from . import audit, devices
+from .metering import ACTIONS as ACTIONS_METRIC
+from .notifications import AlertMessage, DeliveryGate, severity_for_preset
 from .storage import Storage
 
 log = logging.getLogger(__name__)
 
 
 class ActionOrchestrator:
-    def __init__(self, storage: Storage | None = None) -> None:
+    def __init__(self, storage: Storage | None = None, gate: DeliveryGate | None = None) -> None:
         self.storage = storage
+        #: Applies per-user channel preferences and quiet hours. Set at startup; ``None`` means
+        #: every delivery goes straight to its handler.
+        self.gate = gate
+        #: ``Accounting`` (quota check and action metering). ``None`` means no limits apply.
+        self.accounting: Any = None
 
     # ------------------------------------------------------------------ phase 1
 
@@ -60,6 +69,19 @@ class ActionOrchestrator:
             return 0
 
         rows: list[dict] = []
+
+        if self.accounting is not None:
+            decision = await self.accounting.quotas.check(session, event.org_id, ACTIONS_METRIC)
+            if decision is not None and decision.state == "blocked":
+                # Hard limit: the event is still recorded and visible, but nothing is sent.
+                log.warning(
+                    "actions quota reached for org %s; event %s not dispatched",
+                    event.org_id,
+                    event_id,
+                )
+                return 0
+
+        actions_by_id = {a.id: a.type.value for a in event.trigger.actions}
 
         for action in sorted(event.trigger.actions, key=lambda a: a.position):
             if not action.enabled:
@@ -114,6 +136,8 @@ class ActionOrchestrator:
         if not rows:
             return 0
 
+        planned: dict[str, int] = {}
+
         # Insert one at a time, tolerating the unique-key collision. Replanning the same event
         # is then a no-op, which is what lets the event consumer be safely at-least-once.
         inserted = 0
@@ -129,8 +153,13 @@ class ActionOrchestrator:
                 continue
             session.add(ActionDelivery(**row))
             inserted += 1
+            channel = actions_by_id.get(row["trigger_action_id"], "UNKNOWN")
+            planned[channel] = planned.get(channel, 0) + 1
 
         await session.flush()
+
+        if self.accounting is not None and planned:
+            await self.accounting.record_actions(session, event.org_id, planned)
 
         if inserted:
             log.info("planned %d delivery(ies) for event %s", inserted, event_id)
@@ -184,6 +213,9 @@ class ActionOrchestrator:
             await session.flush()
             return
 
+        if self.gate is not None and await self._gated(session, delivery):
+            return
+
         claimed = await session.execute(
             sa.update(ActionDelivery)
             .where(
@@ -205,6 +237,7 @@ class ActionOrchestrator:
             delivery.status = DeliveryStatus.FAILED
             delivery.error = f"No handler for {action.type.value}"
             await session.flush()
+            ACTION_OUTCOMES.inc(action=action.type.value, status=delivery.status.value)
             return
 
         ctx = await self._build_context(delivery.event, action)
@@ -222,6 +255,7 @@ class ActionOrchestrator:
                 else datetime.now(UTC) + timedelta(seconds=backoff_delay_seconds(attempts))
             )
             await session.flush()
+            ACTION_OUTCOMES.inc(action=action.type.value, status=delivery.status.value)
             log.error("delivery %s raised: %s", delivery_id, exc)
             return
 
@@ -233,6 +267,7 @@ class ActionOrchestrator:
             delivery.provider_message_id = result.provider_message_id
             delivery.error = None
             await session.flush()
+            ACTION_OUTCOMES.inc(action=action.type.value, status=delivery.status.value)
             return
 
         exhausted = attempts >= delivery.max_attempts
@@ -248,6 +283,7 @@ class ActionOrchestrator:
             else datetime.now(UTC) + timedelta(seconds=backoff_delay_seconds(attempts))
         )
         await session.flush()
+        ACTION_OUTCOMES.inc(action=action.type.value, status=delivery.status.value)
 
         log.warning(
             "delivery %s (%s -> %s) failed: %s%s",
@@ -257,6 +293,50 @@ class ActionOrchestrator:
             result.error,
             " [permanent]" if permanent else f" [retry {attempts}/{delivery.max_attempts}]",
         )
+
+    async def _gated(self, session: AsyncSession, delivery: ActionDelivery) -> bool:
+        """Apply the recipient's preferences. True when the delivery must not be sent now.
+
+        A held delivery stays PENDING with ``next_attempt_at`` at the end of quiet hours, so the
+        retry sweep sends it then and the hold survives a restart. It does not use an attempt.
+        """
+        assert self.gate is not None
+        event = delivery.event
+        action = delivery.trigger_action
+        try:
+            verdict = await self.gate.check(
+                session,
+                org_id=event.org_id,
+                action_type=action.type,
+                target=delivery.target,
+                severity=severity_for_preset(event.trigger.preset_id),
+            )
+        except Exception as exc:  # noqa: BLE001 - a preference lookup must not block an alert
+            log.error("delivery gate failed for %s, sending anyway: %s", delivery.id, exc)
+            return False
+        if verdict.kind == "ALLOW":
+            return False
+        if verdict.kind == "HOLD":
+            delivery.next_attempt_at = verdict.release_at
+        elif verdict.kind == "DOWNGRADE":
+            preset = get_preset(event.trigger.preset_id)
+            sent = await self.gate.downgrade(
+                verdict,
+                AlertMessage(
+                    severity_for_preset(event.trigger.preset_id),
+                    f"{preset.label if preset else 'Detection'}: {event.source.name}",
+                    event.summary,
+                    f"/events/{event.id}",
+                ),
+            )
+            delivery.status = DeliveryStatus.SENT if sent else DeliveryStatus.SUPPRESSED
+            delivery.sent_at = datetime.now(UTC) if sent else None
+            delivery.error = verdict.reason[:500]
+        else:
+            delivery.status = DeliveryStatus.SUPPRESSED
+            delivery.error = verdict.reason[:500]
+        await session.flush()
+        return True
 
     # ------------------------------------------------------------------ human gates
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from functools import partial
+from typing import IO
 
 import boto3
 from botocore.config import Config
@@ -101,6 +102,36 @@ class Storage:
                 ContentType=content_type,
             ),
         )
+
+    async def put_file(self, key: str, fileobj: IO[bytes], content_type: str) -> None:
+        """Upload from a file object in chunks (multipart for large bodies).
+
+        Memory stays bounded by the transfer chunk size, unlike ``put_bytes``.
+        """
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(
+            None,
+            partial(
+                self._client.upload_fileobj,
+                fileobj,
+                self.bucket,
+                key,
+                ExtraArgs={"ContentType": content_type},
+            ),
+        )
+
+    async def get_bytes(self, key: str) -> bytes:
+        """Read one object. Used by the tenant export job."""
+        loop = asyncio.get_running_loop()
+
+        def _read() -> bytes:
+            body = self._client.get_object(Bucket=self.bucket, Key=key)["Body"]
+            try:
+                return bytes(body.read())
+            finally:
+                body.close()
+
+        return await loop.run_in_executor(None, _read)
 
     async def delete_objects(self, keys: list[str]) -> int:
         """Batch delete for the retention reaper. S3 caps each call at 1000 keys."""
