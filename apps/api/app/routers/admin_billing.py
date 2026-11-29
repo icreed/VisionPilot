@@ -17,7 +17,7 @@ from pydantic import Field, field_validator
 from visionpilot_core import RedisKeys
 from visionpilot_core.schema import CamelModel
 
-from ..deps import ClientIpDep, PlatformAdminDep, SessionDep, require_flag, require_platform_admin
+from ..deps import BillingStaffDep, ClientIpDep, SessionDep, require_billing_staff, require_flag
 from ..models import BillingEvent, ModelCost, Organization, Plan, QuotaOverride
 from ..pagination import Page, paginate
 from ..schemas import OkResponse
@@ -30,7 +30,7 @@ from .usage import SummaryOut, build_summary
 router = APIRouter(
     prefix="/admin",
     tags=["admin-billing"],
-    dependencies=[Depends(require_platform_admin)],
+    dependencies=[Depends(require_billing_staff)],
 )
 
 LimitQ = Annotated[int | None, Query(ge=1, le=200, description="Page size, default 50, max 200")]
@@ -133,7 +133,7 @@ async def list_plans(session: SessionDep, limit: LimitQ = None, cursor: CursorQ 
     dependencies=[Depends(require_flag("feature.quotas"))],
 )
 async def create_plan(
-    body: PlanCreate, session: SessionDep, user: PlatformAdminDep, ip: ClientIpDep
+    body: PlanCreate, session: SessionDep, user: BillingStaffDep, ip: ClientIpDep
 ):
     if not PLAN_KEY.match(body.key):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Invalid plan key")
@@ -170,7 +170,7 @@ async def create_plan(
     dependencies=[Depends(require_flag("feature.quotas"))],
 )
 async def update_plan(
-    key: str, body: PlanWrite, session: SessionDep, user: PlatformAdminDep, ip: ClientIpDep
+    key: str, body: PlanWrite, session: SessionDep, user: BillingStaffDep, ip: ClientIpDep
 ):
     await ensure_default_plans(session)
     plan = (await session.execute(sa.select(Plan).where(Plan.key == key))).scalar_one_or_none()
@@ -303,7 +303,7 @@ async def set_override(
     body: OverrideWrite,
     request: Request,
     session: SessionDep,
-    user: PlatformAdminDep,
+    user: BillingStaffDep,
     ip: ClientIpDep,
 ):
     if metric not in METRICS:
@@ -367,7 +367,7 @@ async def delete_override(
     metric: str,
     request: Request,
     session: SessionDep,
-    user: PlatformAdminDep,
+    user: BillingStaffDep,
     ip: ClientIpDep,
 ):
     row = (

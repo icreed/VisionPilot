@@ -45,6 +45,19 @@ class Settings(BaseSettings):
     #: AES-256-GCM key for camera credentials. Rotating it makes every stored stream URL
     #: undecryptable, so it is effectively permanent once cameras exist.
     CREDENTIAL_ENCRYPTION_KEY: str
+    #: Id stamped on new ciphertexts. Change it together with CREDENTIAL_ENCRYPTION_KEY when
+    #: rotating, and list the old key in CREDENTIAL_ENCRYPTION_RETIRED_KEYS.
+    CREDENTIAL_ENCRYPTION_KEY_ID: str = "k1"
+    #: Retired keys that can still decrypt, as ``id:hex,id:hex``. Remove an entry once
+    #: ``reencrypt_secret`` has rewritten every row that used it.
+    CREDENTIAL_ENCRYPTION_RETIRED_KEYS: str = ""
+    #: Offline breached-password list: a text file with one SHA-1 hex digest per line
+    #: (optionally ``HASH:count``), e.g. a Have I Been Pwned download. Empty disables the check.
+    BREACHED_PASSWORD_FILE: str = ""
+    #: Serve Socket.IO through Redis so several API replicas share rooms. Off by default.
+    REALTIME_REDIS_ADAPTER: bool = False
+    #: Impersonation session length, hard capped at 30 minutes.
+    IMPERSONATION_TTL_SECONDS: Annotated[int, Field(ge=60, le=1800)] = 900
 
     # ---------------- object storage ----------------
     S3_ENDPOINT: str = "http://localhost:9000"

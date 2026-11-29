@@ -30,13 +30,15 @@ from .middleware import (
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
 )
-from .realtime import Realtime
+from .realtime import Realtime, build_client_manager
+from .requestid import RequestIdMiddleware
 from .routers import (
     account,
     admin,
     admin_billing,
     admin_compliance,
     admin_console,
+    admin_views,
     auth,
     billing,
     camera_alerts,
@@ -50,6 +52,7 @@ from .routers import (
     events,
     flags,
     health,
+    impersonation,
     invites,
     metrics,
     notifications,
@@ -80,6 +83,7 @@ from .services.devices import DeviceService
 from .services.egress_policy import verify_no_direct_egress
 from .services.email import build_sender
 from .services.flags import EvalContext, FlagService
+from .services.keyring import configure_from_settings
 from .services.leases import RedisLease
 from .services.metering import RedisBuffer
 from .services.mosquitto_export import BrokerSync, build_issuer
@@ -468,6 +472,7 @@ def create_app() -> FastAPI:
     )
 
     install_redaction()
+    configure_from_settings(settings)
     app.state.flags = FlagService()
     app.state.accounting = Accounting(app.state.flags)
     app.state.quotas = app.state.accounting.quotas
@@ -498,6 +503,7 @@ def create_app() -> FastAPI:
     )
     # Outermost, so 413 and 429 answers are counted too.
     app.add_middleware(MetricsMiddleware)
+    app.add_middleware(RequestIdMiddleware)
 
     for router in (
         health.router,
@@ -539,6 +545,10 @@ def create_app() -> FastAPI:
         admin_billing.router,
         admin_compliance.router,
         ota.admin_router,
+        impersonation.admin_router,
+        impersonation.user_router,
+        impersonation.history_router,
+        admin_views.router,
     ):
         app.include_router(router, prefix="/api")
 
@@ -566,7 +576,11 @@ def create_app() -> FastAPI:
 
     # Socket.IO is mounted by wrapping the ASGI app, so it owns /socket.io and passes everything
     # else through to FastAPI.
-    app.state.realtime = Realtime(settings.CORS_ORIGINS, limiter=app.state.rate_limiter)
+    app.state.realtime = Realtime(
+        settings.CORS_ORIGINS,
+        limiter=app.state.rate_limiter,
+        client_manager=build_client_manager(settings),
+    )
     return app
 
 

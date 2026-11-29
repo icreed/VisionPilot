@@ -282,6 +282,9 @@ class RefreshToken(Base):
         sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     token_hash: Mapped[str] = mapped_column(sa.String(64), unique=True, nullable=False)
+    #: Shared by every token descended from one login. Presenting an already-rotated token
+    #: revokes the whole family. NULL on rows from before the column existed.
+    family_id: Mapped[str | None] = mapped_column(sa.String(32), index=True)
     expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     user_agent: Mapped[str | None] = mapped_column(sa.String(400))
@@ -945,6 +948,40 @@ class AuditLog(Base):
 
     ip: Mapped[str | None] = mapped_column(sa.String(64))
     user_agent: Mapped[str | None] = mapped_column(sa.String(400))
+    #: Id of the HTTP request that caused the row (``X-Request-ID``), NULL for background work.
+    request_id: Mapped[str | None] = mapped_column(sa.String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class ImpersonationSession(Base):
+    """A time-boxed, read-mostly support session acting as another user.
+
+    The access token carries this row's id. The row is checked on every request, so ending it
+    or letting it expire stops the token at once.
+    """
+
+    __tablename__ = "impersonation_sessions"
+    __table_args__ = (
+        sa.Index("ix_impersonation_actor_created", "actor_id", "created_at"),
+        sa.Index("ix_impersonation_subject_created", "subject_id", "created_at"),
+    )
+
+    id: Mapped[str] = _id_column("imp")
+    actor_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    subject_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    ticket: Mapped[str] = mapped_column(sa.String(100), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), default=_now, nullable=False
     )

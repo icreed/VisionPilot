@@ -265,6 +265,26 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
     _ui("ui.dashboard.stats", "Dashboard statistics cards"),
     _ui("ui.dashboard.recent_events", "Dashboard recent events list"),
     _ui("ui.events.feed", "Events feed page"),
+    _feature(
+        "feature.impersonation",
+        "Platform admin impersonation: 15 minute read-only support sessions, audited",
+        enabled=False,
+    ),
+    _feature(
+        "feature.admin_csv_export",
+        "Audited CSV export of admin console views",
+        enabled=False,
+    ),
+    _feature(
+        "feature.admin_activity_views",
+        "Per-area admin activity views with disable and revoke actions",
+        enabled=False,
+    ),
+    _feature(
+        "feature.breached_password_check",
+        "Reject passwords found in the offline breached-password list",
+        enabled=False,
+    ),
     _ui("ui.cameras.page", "Cameras page"),
     _ui("ui.triggers.page", "Triggers page"),
     FlagDefault(

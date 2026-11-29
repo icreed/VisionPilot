@@ -35,4 +35,10 @@ RUN python -c "\
 from ultralytics import YOLO; YOLO('yolo11n.pt'); YOLO('yolo11n-pose.pt')" || \
     echo 'weight prefetch skipped; will download on first use'
 
+# Run unprivileged. /app stays writable for any weight download that happens at runtime.
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin vp \
+ && mkdir -p /tmp/ultralytics \
+ && chown -R vp /app /tmp/ultralytics
+USER 10001
+
 CMD ["visionpilot-inference"]

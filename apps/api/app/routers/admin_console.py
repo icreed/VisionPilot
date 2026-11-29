@@ -18,7 +18,14 @@ from visionpilot_core.enums import PlatformRole, UserRole
 from visionpilot_core.schema import CamelModel
 
 from ..db import rowcount
-from ..deps import ClientIpDep, PlatformAdminDep, SessionDep, UserAgentDep, require_platform_admin
+from ..deps import (
+    ClientIpDep,
+    PlatformAdminDep,
+    PlatformStaffDep,
+    SessionDep,
+    UserAgentDep,
+    require_platform_staff,
+)
 from ..models import AuditLog, FeatureFlag, FeatureFlagRule, Organization, RefreshToken, User
 from ..pagination import Page, paginate
 from ..schemas import OkResponse
@@ -30,7 +37,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/admin",
     tags=["admin"],
-    dependencies=[Depends(require_platform_admin)],
+    dependencies=[Depends(require_platform_staff)],
 )
 
 DEFAULT_KEYS = {d.key for d in DEFAULT_FLAGS}
@@ -164,7 +171,7 @@ def _notify_kill_change(flag: FeatureFlag, actor_id: str, enabled: bool) -> None
 @router.get("/flags", response_model=Page[FlagOut])
 async def list_flags(
     session: SessionDep,
-    _: PlatformAdminDep,
+    _: PlatformStaffDep,
     q: Annotated[str | None, Query(max_length=100)] = None,
     prefix: Annotated[str | None, Query(max_length=40)] = None,
     limit: LimitQ = None,
@@ -248,7 +255,7 @@ async def create_flag(
 
 
 @router.get("/flags/{key}", response_model=FlagDetailOut)
-async def get_flag(key: str, session: SessionDep, _: PlatformAdminDep) -> FlagDetailOut:
+async def get_flag(key: str, session: SessionDep, _: PlatformStaffDep) -> FlagDetailOut:
     flag = await _get_flag(session, key)
     rules = (
         (
@@ -506,7 +513,7 @@ async def preview_flag(
     key: str,
     request: Request,
     session: SessionDep,
-    _: PlatformAdminDep,
+    _: PlatformStaffDep,
     user_id: Annotated[str, Query(alias="userId", min_length=1, max_length=32)],
 ) -> PreviewOut:
     """Resolved value for a chosen user, so an admin can check an override before relying on it."""
@@ -562,7 +569,7 @@ def _user_out(u: User) -> UserAdminOut:
 @router.get("/users", response_model=Page[UserAdminOut])
 async def list_users(
     session: SessionDep,
-    _: PlatformAdminDep,
+    _: PlatformStaffDep,
     q: Annotated[str | None, Query(max_length=100)] = None,
     org_id: Annotated[str | None, Query(alias="orgId", max_length=32)] = None,
     suspended: bool | None = None,
@@ -672,6 +679,61 @@ async def reactivate_user(
     return await _set_suspension(user_id, False, body.reason, session, actor, ip, agent)
 
 
+class PlatformRoleRequest(CamelModel):
+    platform_role: PlatformRole
+    reason: Annotated[str, Field(min_length=1, max_length=500)]
+
+
+@router.put("/users/{user_id}/platform-role", response_model=UserAdminOut)
+async def set_platform_role(
+    user_id: str,
+    body: PlatformRoleRequest,
+    session: SessionDep,
+    actor: PlatformAdminDep,
+    ip: ClientIpDep,
+    agent: UserAgentDep,
+) -> UserAdminOut:
+    """Grant or remove a platform role. Only a PLATFORM_ADMIN, never on yourself.
+
+    Removing the last platform admin is refused. Staff must enrol 2FA before using the role
+    (``two_factor_required`` applies to every platform role).
+    """
+    target = await session.get(User, user_id)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if target.id == actor.id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "You cannot change your own role")
+    old = target.platform_role
+    if old is PlatformRole.PLATFORM_ADMIN and body.platform_role is not old:
+        admins = (
+            await session.execute(
+                sa.select(sa.func.count(User.id)).where(
+                    User.platform_role == PlatformRole.PLATFORM_ADMIN, User.is_active.is_(True)
+                )
+            )
+        ).scalar_one()
+        if admins <= 1:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot remove the last admin")
+    target.platform_role = body.platform_role
+    await audit.record(
+        session,
+        action="user.platform_role_changed",
+        target_type="user",
+        target_id=target.id,
+        org_id=target.org_id,
+        actor_id=actor.id,
+        ip=ip,
+        user_agent=agent,
+        metadata={
+            "old": {"platformRole": old.value},
+            "new": {"platformRole": body.platform_role.value},
+            "reason": body.reason,
+        },
+    )
+    await session.commit()
+    return _user_out(target)
+
+
 # ============================================================ activity
 
 
@@ -705,7 +767,7 @@ def _feature_of(action: str) -> str:
 @router.get("/activity", response_model=Page[ActivityOut])
 async def list_activity(
     session: SessionDep,
-    _: PlatformAdminDep,
+    _: PlatformStaffDep,
     feature: Annotated[str | None, Query(max_length=40, pattern=r"^[a-z_]+$")] = None,
     action: Annotated[str | None, Query(max_length=80)] = None,
     user_id: Annotated[str | None, Query(alias="userId", max_length=32)] = None,
@@ -755,7 +817,7 @@ async def list_activity(
 @router.get("/usage", response_model=UsageSummaryOut)
 async def usage_summary(
     session: SessionDep,
-    _: PlatformAdminDep,
+    _: PlatformStaffDep,
     days: Annotated[int, Query(ge=1, le=90)] = 7,
 ) -> UsageSummaryOut:
     """Activity counts per feature over the last ``days`` days."""

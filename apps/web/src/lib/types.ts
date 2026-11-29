@@ -1,7 +1,7 @@
 /** API response shapes. Mirrors what apps/api actually returns. */
 
 export type UserRole = 'OWNER' | 'ADMIN' | 'MEMBER';
-export type PlatformRole = 'NONE' | 'PLATFORM_ADMIN';
+export type PlatformRole = 'NONE' | 'PLATFORM_ADMIN' | 'SUPPORT' | 'BILLING';
 
 export interface AuthUser {
   id: string;

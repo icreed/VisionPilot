@@ -76,7 +76,7 @@ Offset pagination is banned for lists that can grow. All list endpoints use keys
 
 ## Realtime and MQTT sizing
 
-- **Socket.IO:** stateless nodes, Redis adapter, room per org. Send small notifications and let clients fetch details by API.
+- **Socket.IO:** stateless nodes, Redis adapter (`REALTIME_REDIS_ADAPTER=true`, off by default, so a single node keeps in-memory rooms), room per org. Send small notifications and let clients fetch details by API.
 - **Mosquitto first.** It is free, small and fine for the first thousands of devices. It is single-threaded and has no native clustering, so it caps out before the target.
 - **Migration to EMQX** when connections pass roughly 20k to 30k or when HA is required. EMQX open source supports clustering to millions of connections, ACL by database or HTTP, and the same MQTT protocol, so device firmware does not change. Migration steps: run EMQX in parallel on a new hostname, point new devices at it, move auth and ACL logic to its HTTP or database authenticator, shift existing devices through a config update over the old broker, then retire Mosquitto.
 - **Broker credential sync scales out on the API side.** Any number of API replicas can run the sync: a Redis lease (`vp:lease:broker-sync`) serialises passes, a change counter wakes the holder, and every pass is idempotent. Mosquitto itself is still one node, so the broker, not the sync, is what caps at tens of thousands of connections. The sync directory must be a volume all participating replicas can write.

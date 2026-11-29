@@ -28,4 +28,10 @@ ENV PYTHONUNBUFFERED=1 \
 # filesystem will work but adds write amplification on the overlay driver.
 VOLUME ["/var/lib/visionpilot/ringbuffer"]
 
+# Run unprivileged. The ring buffer volume must be writable by uid 10001.
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin vp \
+ && mkdir -p /var/lib/visionpilot/ringbuffer \
+ && chown -R vp /var/lib/visionpilot
+USER 10001
+
 CMD ["visionpilot-ingest"]

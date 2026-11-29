@@ -4,11 +4,11 @@ Goal: a platform admin can see and manage what users do, feature by feature, and
 
 ## Admin roles
 
-- `platform_admin`: full console.
-- `support`: read-only user activity, can start impersonation if granted.
-- `billing`: plans, quotas and invoices only.
+- `platform_admin` (`PLATFORM_ADMIN`): full console, the only role that can write there.
+- `support` (`SUPPORT`): read-only on the console (users, flags, activity, views, exports) and on billing pages. Every write answers 403.
+- `billing` (`BILLING`): read-only on the console, and read and write on the billing admin routes (`/api/admin/plans`, quota overrides, usage, billing events, costs). Everything else answers 403.
 
-Admin routes live under `/api/admin`, require 2FA, are rate limited, and every call is audited. Org admins have a smaller console scoped to their own org.
+Roles are enforced in `deps.py` (`require_platform_staff` for the console, `require_billing_staff` for the billing routes, `require_platform_admin` for model bindings, compliance, OTA releases and every console write). A platform admin grants or removes a role with `PUT /api/admin/users/{id}/platform-role` (reason required, audited as `user.platform_role_changed`, never on yourself, never removes the last admin). All three roles count as admin roles for the `feature.two_factor` enrolment rule. Admin routes are audited. Admin rate limits and the scoped org admin console are not built.
 
 ## Per-feature user activity management
 
@@ -41,11 +41,31 @@ Each view supports search, filters and keyset pagination, and can export a CSV (
 
 ## Impersonation with audit
 
-- Only `platform_admin` and granted `support` can impersonate, and only after re-entering 2FA.
-- A required reason text and ticket reference, a fixed maximum duration (30 minutes), and a visible banner in the UI.
-- The session token carries both identities (`actor` and `subject`). Every action in it writes an audit row with both.
-- Impersonated sessions cannot change passwords, 2FA, billing, or delete the account, and cannot create API keys.
-- The user sees the impersonation in their own security history. Org owners can request the log.
+- Only `platform_admin` can impersonate, and only after re-entering a TOTP or recovery code. The admin must have 2FA enrolled. Granting `support` the right is not built.
+- A required reason (10 to 500 characters) and ticket reference, a maximum duration (`IMPERSONATION_TTL_SECONDS`, 15 minutes by default, capped at 30), and a banner flag. `GET /api/auth/me` returns `impersonation: {sessionId, actorId, expiresAt}` while a session is active. The web banner itself is not built.
+- The session token carries both identities (`sub` the subject, `act` the staff user, `imp` the session id). There is no refresh token. `deps.get_current_user` re-checks the `impersonation_sessions` row on every request, so ending the session, expiry, or the actor losing the platform admin role stops the token at once.
+- Every request in a session writes an `impersonation.request` audit row with the staff user as actor, the subject as target, method, path, whether it was refused, and the request id.
+- Impersonated sessions are read-only: every POST, PUT, PATCH and DELETE is refused (except `POST /api/auth/impersonation/end`), which covers password, 2FA, billing, account deletion and API key creation. GET is also refused on `/api/auth/2fa`, `/api/api-keys`, `/api/webhook-endpoints`, `/api/billing`, `/api/compliance`, `/api/push` and `/api/admin`, so no secrets, exports or step-up flows are reachable. Staff, suspended, inactive users and the actor's own account cannot be impersonated.
+- The user gets an email when a session starts and sees it in `GET /api/auth/security-history` (own account, cursor paginated). Org owners requesting the log is not built.
+- Routes: `POST /api/admin/impersonation` (start), `GET /api/admin/impersonation` (sessions, staff read), `POST /api/auth/impersonation/end`. All behind `feature.impersonation` (default off), which answers 404 when off.
+
+## Per-area views and CSV export
+
+`feature.admin_activity_views` (default off) turns on `GET /api/admin/views/{area}` for `users`, `sessions`, `cameras`, `triggers`, `devices`, `api-keys`, `webhooks` and `audit`. Each returns `{items, nextCursor}` of metadata only (no stream URLs, secrets, token hashes or content), with `orgId`, `q`, `status` and `active` filters. Any platform role can read.
+
+Admin actions need `PLATFORM_ADMIN`, a reason of 3 to 500 characters, and write an audit row with actor, tenant, old and new value and request id:
+
+| Route | Audit action |
+| --- | --- |
+| `POST /api/admin/views/cameras/{id}/disable` | `camera.admin_disabled` |
+| `POST /api/admin/views/triggers/{id}/disable` | `trigger.admin_disabled` |
+| `POST /api/admin/views/devices/{id}/revoke` | `device.admin_revoked` |
+| `POST /api/admin/views/api-keys/{id}/revoke` | `api_key.admin_revoked` |
+| `POST /api/admin/views/webhooks/{id}/disable` | `webhook.admin_disabled` |
+| `POST /api/admin/views/users/{id}/revoke-sessions` | `user.admin_sessions_revoked` |
+| `POST /api/admin/views/users/{id}/reset-2fa` | `user.admin_2fa_reset` (not for staff or yourself; also ends sessions) |
+
+`feature.admin_csv_export` (default off) adds `GET /api/admin/views/{area}/export.csv` with the same filters. Output is capped at 5000 rows (`X-Export-Truncated` says when it was cut), cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading apostrophe, and each export writes an `admin.export` audit row (view, filters, row count, role). Not built: views for notifications, events and search, billing meters, compliance and AI features (use the existing admin routes and `/api/admin/activity`), and the footage access grant.
 
 ## Feature-flag model
 
@@ -179,6 +199,10 @@ All default off except `feature.consent_notices`. Editable in the admin flags pa
 | `feature.privacy_masking` | `/api/sources/{id}/masks` editing. Existing masks keep applying when off |
 | `feature.consent_notices` | Consent and signage notice in the camera wizard and Data and privacy page |
 | `feature.metrics` | `GET /metrics` (default off; also needs `METRICS_TOKEN` or `METRICS_ALLOWED_NETWORKS`) |
+| `feature.impersonation` | `/api/admin/impersonation`, `/api/auth/security-history` (default off) |
+| `feature.admin_activity_views` | `/api/admin/views/*` lists and actions (default off) |
+| `feature.admin_csv_export` | `/api/admin/views/{area}/export.csv` (default off) |
+| `feature.breached_password_check` | Breached-password check on invite accept and password reset (default off, also needs `BREACHED_PASSWORD_FILE`) |
 | `feature.tracing` | OpenTelemetry init in the API at startup (default off; also needs `OTEL_EXPORTER_OTLP_ENDPOINT` and the `tracing` extra) |
 
 Plan limits editable at `/api/admin/plans` accept four extra keys besides the usage metrics: `public_api_rpm`, `media_retention_max_days`, `event_retention_max_days` and `webhook_rows_per_sweep` (webhook deliveries one endpoint may send per 15 second sweep; unset means `WEBHOOK_ROWS_PER_ENDPOINT`, default 5; values above 50 are cut to 50).

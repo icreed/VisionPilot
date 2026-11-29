@@ -2,6 +2,8 @@
 #
 # Serves HTTP, the Socket.IO live feed, the Redis Stream consumers, and the scheduled sweeps.
 # Set RUN_BACKGROUND_WORKERS=false on replicas that should serve HTTP only.
+# Pin by digest for releases: FROM python:3.11-slim@sha256:<digest> (see docs/SECURITY.md,
+# "Container images"). The tag is kept here so dependabot-style bumps stay reviewable.
 FROM python:3.11-slim
 
 RUN apt-get update \
@@ -25,6 +27,10 @@ RUN pip install --no-cache-dir /app/apps/api
 
 ENV PYTHONUNBUFFERED=1 \
     API_PORT=4000
+
+# Run unprivileged. Nothing in the API writes to the image filesystem.
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin vp
+USER 10001
 
 WORKDIR /app/apps/api
 

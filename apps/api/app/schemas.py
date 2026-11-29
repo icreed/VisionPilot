@@ -61,6 +61,14 @@ class LogoutRequest(CamelModel):
     refresh_token: str
 
 
+class ImpersonationInfo(CamelModel):
+    """Present only while a support session is acting as this user. Drives the UI banner."""
+
+    session_id: str
+    actor_id: str
+    expires_at: datetime
+
+
 class UserOut(CamelModel):
     id: str
     org_id: str
@@ -71,6 +79,7 @@ class UserOut(CamelModel):
     two_factor_enabled: bool = False
     #: An admin role that must enrol before using anything but the enrolment routes.
     two_factor_required: bool = False
+    impersonation: ImpersonationInfo | None = None
 
 
 class TokenResponse(CamelModel):

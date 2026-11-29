@@ -42,7 +42,8 @@ Implementation notes (phase 5, `feature.cookie_sessions` gates the ticket endpoi
 
 - Invite, password reset and email verification tokens are random 256 bit values sent by email as a URL fragment (`#token=`), so they reach neither server logs nor `Referer`. Only the SHA-256 is stored (`one_time_tokens`). Spending a token is one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`, so concurrent submissions cannot both win. A token only works for its own purpose. Lifetimes: invite 7 days, reset 30 minutes, verification 24 hours.
 - Password reset answers every request the same way. It sends at most 3 mails per address per hour (limiter backend), and a mail failure does not change the response. A new request spends older open reset tokens. A completed reset revokes all refresh tokens, clears failed-login counters and marks the address verified. Response timing differs slightly between a known and an unknown address because only the known one writes a token; mail is sent after the response data is committed. Not measured.
-- Passwords must be 12 to 72 bytes (bcrypt reads 72 bytes, so longer input is refused rather than truncated).
+- Passwords must be 12 to 72 bytes (bcrypt reads 72 bytes, so longer input is refused rather than truncated). With `feature.breached_password_check` on and `BREACHED_PASSWORD_FILE` set (SHA-1 digests, one per line, optional `:count`, the Have I Been Pwned download format), invite accept and password reset refuse listed passwords before the token is spent. The lookup is k-anonymity shaped (`services/breached.py`: five character prefix, suffix compared locally) and reads the file offline, so nothing leaves the process. It fails open if the file cannot be read. Not applied at sign-in or in the demo seed.
+- Refresh tokens belong to a family (`refresh_tokens.family_id`, one per login). Presenting an already rotated token revokes every token of that family, the thief's and the owner's, and the owner signs in again. Clients must serialise refreshes (parallel refreshes look like reuse). Tokens created before the column existed have no family and only fail the one request.
 - Invites carry the role. Only an owner can invite an owner. Invites never grant a platform role. Accepting creates the user with a verified address. If the address is already registered the accept fails with the same generic message as an invalid token.
 - Unverified accounts: with `feature.email_verification` on, creating or enabling an EMAIL, SMS, VOICE or PUSH trigger action returns 403 `email_unverified`. Accounts that existed before the migration have no `email_verified_at` and must verify once the flag is on.
 - Two-factor: TOTP (RFC 6238, SHA-1, 6 digits, 30 second step, one step of drift) in `services/totp.py`. The secret is AES-256-GCM encrypted with `CREDENTIAL_ENCRYPTION_KEY`. Enrolment is not active until a confirming code is accepted. The last accepted time step is stored and advanced by a conditional UPDATE, so a code cannot be replayed. Ten 80 bit recovery codes are shown once and stored as SHA-256 hashes, each spendable once. Wrong second factors count toward the same login throttles as wrong passwords. With the flag on, OWNER, ADMIN and platform admin users who have not enrolled get 403 `two_factor_enrolment_required` from every route except `/auth/2fa/*`, `/auth/me`, `/auth/logout` and `/flags`, and they cannot disable it. A lost authenticator and lost recovery codes need an operator to clear the enrolment in the database (no admin UI for this yet).
@@ -106,7 +107,7 @@ Webhook action URLs and push subscription endpoints are user supplied. Both are 
 ## Secrets handling
 
 - Secrets come from environment or a secret manager, never from the repository or logs.
-- Camera credentials and webhook secrets are encrypted at rest with an application key (`packages/core` crypto), with key rotation support through a key id on each ciphertext.
+- Camera credentials and webhook secrets are encrypted at rest with an application key (`packages/core` crypto). New ciphertexts are `<key id>~<iv>:<ciphertext>` and the key id is bound into the GCM associated data. Older `<iv>:<ciphertext>` values still decrypt. To rotate: set a new `CREDENTIAL_ENCRYPTION_KEY` and `CREDENTIAL_ENCRYPTION_KEY_ID`, list the old key as `CREDENTIAL_ENCRYPTION_RETIRED_KEYS=<oldid>:<hex>` (the first key has the id `k1`), deploy, call `reencrypt_secret` on every ciphertext column (`needs_reencryption` finds them), then remove the retired entry. The re-encryption job itself is not written, and ciphertext columns are not listed in one place yet.
 - API keys, invite tokens, reset tokens and recovery codes are stored hashed. They are displayed once.
 - Log filters redact `Authorization`, cookies, and URL userinfo.
 
@@ -170,13 +171,15 @@ Commands to devices are never plain MQTT messages that anyone with broker access
 
 - Application code never updates or deletes audit rows, and the ORM refuses to (`before_update` and `before_delete` listeners on `AuditLog`). Production should also run the application with a database role that has INSERT and SELECT only on `audit_logs`, apart from the tenant erasure job, which needs DELETE (use a separate role for it).
 
+Rows carry the HTTP request id (`audit_logs.request_id`, from `X-Request-ID` when it is 8 to 64 safe characters, otherwise generated, and echoed on the response). Impersonation writes `impersonation.started`, `.request`, `.ended` and `.denied` rows. The database roles that remove UPDATE and DELETE from the app role are in `deploy/sql/audit_roles.sql` (not run against Postgres here).
+
 Append-only table (no update or delete in application code, revoked at database level). Records auth events, role changes, flag changes, device commands, impersonation, exports, deletions and admin actions with actor, org, IP and request id. Large tables are partitioned by time (SCALABILITY.md).
 
 ## Dependency and supply chain
 
 - Lockfiles committed. Dependabot is configured in `.github/dependabot.yml`.
 - CI runs (job `supply-chain`, not yet run, see VERIFICATION.md) `pip-audit`, `pnpm audit`, a container scan (Trivy), and secret scanning.
-- Pinned base images. Minimal runtime images, non-root user.
+- Container images: the API, ingest, inference and connector images run as uid 10001 (`vp`). Base images are tagged `python:3.11-slim`. For a release, resolve the digest (`docker buildx imagetools inspect python:3.11-slim`) and pin `FROM python:3.11-slim@sha256:<digest>`, then let Dependabot's docker ecosystem bump it. Digests are not pinned in the repository because they cannot be resolved offline. Mounted volumes (ring buffer, connector state) must be writable by uid 10001.
 - Firmware dependencies are pinned and vendored for reproducible builds.
 
 ## HTTP headers and browser hardening
