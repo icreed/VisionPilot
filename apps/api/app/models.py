@@ -133,6 +133,13 @@ class Organization(Base, TimestampMixin):
     timezone: Mapped[str] = mapped_column(sa.String(64), default="UTC", nullable=False)
     #: Commercial plan id. Only used as a feature-flag scope until billing exists.
     plan: Mapped[str] = mapped_column(sa.String(32), default="free", nullable=False)
+    #: Platform-set AI controls (X-15). ``ai_disabled`` stops embedding, search, NL drafts and
+    #: evaluation runs for the org. ``ai_spend_cap_micros`` is a monthly ceiling on AI cost in
+    #: millionths of a US dollar, NULL for no cap.
+    ai_disabled: Mapped[bool] = mapped_column(
+        sa.Boolean, default=False, server_default=sa.false(), nullable=False
+    )
+    ai_spend_cap_micros: Mapped[int | None] = mapped_column(sa.BigInteger)
 
     users: Mapped[list[User]] = relationship(back_populates="org", cascade="all, delete-orphan")
     sources: Mapped[list[CameraSource]] = relationship(

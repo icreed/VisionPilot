@@ -65,7 +65,21 @@ Admin actions need `PLATFORM_ADMIN`, a reason of 3 to 500 characters, and write 
 | `POST /api/admin/views/users/{id}/revoke-sessions` | `user.admin_sessions_revoked` |
 | `POST /api/admin/views/users/{id}/reset-2fa` | `user.admin_2fa_reset` (not for staff or yourself; also ends sessions) |
 
-`feature.admin_csv_export` (default off) adds `GET /api/admin/views/{area}/export.csv` with the same filters. Output is capped at 5000 rows (`X-Export-Truncated` says when it was cut), cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading apostrophe, and each export writes an `admin.export` audit row (view, filters, row count, role). Not built: views for notifications, events and search, billing meters, compliance and AI features (use the existing admin routes and `/api/admin/activity`), and the footage access grant.
+`feature.admin_csv_export` (default off) adds `GET /api/admin/views/{area}/export.csv` with the same filters. Output is capped at 5000 rows (`X-Export-Truncated` says when it was cut), cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading apostrophe, and each export writes an `admin.export` audit row (view, filters, row count, role). Not built: views for notifications, events and search, billing meters and compliance (use the existing admin routes and `/api/admin/activity`), and the footage access grant.
+
+### AI features view, spend cap and disable
+
+Behind the same `feature.admin_activity_views` flag (off: 404). `GET /api/admin/ai/orgs` lists one row per organization with `{items, nextCursor}` (filters `q`, `disabled`, `capped`): feedback count, custom detectors (total and published), embeddings stored this month, model cost, embedding cost, total spend, the cap and `overCap`. Costs are millionths of a US dollar for the current UTC month. Model cost comes from `model_costs`. Embedding cost is stored embeddings this month times `EMBEDDING_COST_MICROS` (default 0, so the offline hash provider costs nothing). Rows hold counts only, never prompts, summaries or vectors. Any platform role reads.
+
+Writes need `PLATFORM_ADMIN` and a reason of 3 to 500 characters, and record old and new value:
+
+| Route | Audit action |
+| --- | --- |
+| `PUT /api/admin/ai/orgs/{id}/spend-cap` (`spendCapMicros` or null to remove) | `ai.spend_cap_changed` |
+| `POST /api/admin/ai/orgs/{id}/disable` | `ai.disabled` |
+| `POST /api/admin/ai/orgs/{id}/enable` | `ai.enabled` |
+
+A disabled org, or one whose month spend has reached its cap, gets 403 from semantic search, NL drafts, evaluation runs and custom detector runs, and the embedding sweep and index run skip it. Other organizations are not affected. Existing data is kept. The cap is checked per request from a database sum, so a request that is already running can finish past the cap. Columns: `organizations.ai_disabled`, `organizations.ai_spend_cap_micros` (migration `b8d0f2a4c579`).
 
 ## Feature-flag model
 
@@ -209,7 +223,7 @@ All default off except `feature.consent_notices`. Editable in the admin flags pa
 | `feature.consent_notices` | Consent and signage notice in the camera wizard and Data and privacy page |
 | `feature.metrics` | `GET /metrics` (default off; also needs `METRICS_TOKEN` or `METRICS_ALLOWED_NETWORKS`) |
 | `feature.impersonation` | `/api/admin/impersonation`, `/api/auth/security-history` (default off) |
-| `feature.admin_activity_views` | `/api/admin/views/*` lists and actions (default off) |
+| `feature.admin_activity_views` | `/api/admin/views/*` and `/api/admin/ai/*` lists and actions (default off) |
 | `feature.admin_csv_export` | `/api/admin/views/{area}/export.csv` (default off) |
 | `feature.breached_password_check` | Breached-password check on invite accept and password reset (default off, also needs `BREACHED_PASSWORD_FILE`) |
 | `feature.tracing` | OpenTelemetry init in the API at startup (default off; also needs `OTEL_EXPORTER_OTLP_ENDPOINT` and the `tracing` extra) |

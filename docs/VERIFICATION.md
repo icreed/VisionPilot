@@ -325,3 +325,18 @@ Checklists to run on real infrastructure:
 - [ ] Timeline: open the Incidents page in a browser on a staging org, page through a 50 event incident and compare with the API.
 - [ ] Export and deletion: confirm the four new keys in `config.json` (no secret fields) and empty tables after a deletion.
 - [ ] Counsel: complete the alarm-monitoring review listed in COMPLIANCE.md before enabling for any real customer.
+
+## Phase 6 FEAT-008: admin AI view, spend cap and disable (X-15)
+
+What ran: SQLite tests in `apps/api/tests/test_admin_ai.py`. Flag off 404, member and owner 403, support can read but not write, one row per organization with feedback, detector and cost counts, tenant isolation of counts, cursor pagination and filters, validation (negative cap, missing reason, unknown org), audit rows with old and new value and reason, a disabled org gets 403 on search and NL drafts and is skipped by the index sweep while another org is unaffected, enabling restores access, and a spend cap computed from model cost plus embedding cost blocks search and indexing once reached. Migration `b8d0f2a4c579` was run upgrade, downgrade, upgrade on SQLite with a single alembic head. The full lint, typecheck, mypy, Python test, firmware and web checks are recorded in the FEAT-008 feature file.
+
+Not exercised: Postgres, a browser (there is no web page for the AI view yet, only the API), a real embedding or model provider reporting real cost (cost per embedding is the `EMBEDDING_COST_MICROS` setting), and concurrent requests racing past a cap.
+
+Checklists to run on real infrastructure:
+
+- [ ] Postgres: run `make db-upgrade` for `b8d0f2a4c579` and downgrade once.
+- [ ] pgvector: on a staging database with the `vector` extension, confirm the `vec` column and index from migration `e5a7c9d1f246` exist, backfill a few thousand rows, compare `EXPLAIN` for the Python scan against an index query, and record the timings in SCALABILITY.md before switching search to the index.
+- [ ] Real provider: set `EMBEDDING_PROVIDER` to a real implementation and `EMBEDDING_COST_MICROS` to its price, index 1000 events, and compare the admin AI view cost with the provider invoice.
+- [ ] Cap: set a cap just above current spend on a staging org, run searches until `overCap` is true, confirm 403, raise the cap, confirm access returns, and check the `ai.spend_cap_changed` audit rows.
+- [ ] Disable: disable AI for one org, confirm search, drafts, evaluation and detector runs return 403 for that org only, and that another org still works.
+- [ ] Receiver: repeat the alarm-monitoring receiver checklist in FEAT-007 with a licensed partner before any live account.

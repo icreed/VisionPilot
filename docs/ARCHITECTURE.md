@@ -301,7 +301,8 @@ These are design constraints, not preferences. They shape the schema.
 a draft. The model output is validated against the same parsers as the manual endpoints, a
 person confirms, and physical actions additionally need the owner role. Semantic search
 (`services/semantic_search.py`) embeds sanitised text per organisation and always filters on
-`org_id`.
+`org_id`. Platform admins can disable AI per organization or cap its monthly spend
+(`services/ai_controls.py`); every AI entry point checks this before calling a provider.
 
 **The harness gates custom detectors.** `visionpilot_core.evaluation` holds the judge interface,
 metrics and the identity denylist, so `make eval` and the API share one implementation.

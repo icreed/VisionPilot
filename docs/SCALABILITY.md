@@ -161,6 +161,8 @@ Each run records the result, bottleneck and the capacity numbers that replace th
 - Indexing runs every 5 minutes in bounded batches per organisation, only for organisations with the flag on, and is capped by the `embeddings` quota. A hosted provider adds per-token cost, which should be recorded in model usage before turning it on broadly.
 - NL drafts are rate limited (20 per hour per organisation) and quota metered.
 
+- The admin AI view reads one page of organizations, then three grouped queries limited to that page (`model_costs` and `event_embeddings` by `org_id` and month, feedback by user org, detectors by org). Each guarded AI request adds one org row read and, when a cap is set, two small sums. Cache the month total if request rates grow. Embedding cost per vector is the `EMBEDDING_COST_MICROS` setting and is only an estimate until a real provider reports usage.
+
 ## Evaluation harness sizing (phase 6)
 
 - A set holds at most 200 items and a run judges them one by one inside the request. With the offline keyword judge that is milliseconds. A model-backed judge makes up to 200 calls per run, so move runs to a background job before enabling one broadly. Runs are limited to 30 per hour per organisation and counted as `eval_runs`.

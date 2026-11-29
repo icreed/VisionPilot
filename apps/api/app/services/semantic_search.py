@@ -33,6 +33,7 @@ from visionpilot_core.embeddings import (
 from ..config import get_settings
 from ..models import CameraSource, Event, EventEmbedding
 from ..pagination import clamp_limit, decode_cursor, encode_cursor, filter_hash
+from . import ai_controls
 from .metering import EMBEDDINGS, Meter
 from .quotas import QuotaService
 
@@ -99,6 +100,8 @@ async def index_org(
         )
     ).all()
     if not rows:
+        return 0
+    if await ai_controls.blocked_reason(session, org_id) is not None:
         return 0
     if quotas is not None:
         decision = await quotas.check(session, org_id, EMBEDDINGS, add=len(rows))

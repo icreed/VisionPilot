@@ -1380,5 +1380,6 @@ class TestMigration:
         cfg = Config(str(root / "alembic.ini"))
         cfg.set_main_option("script_location", str(root / "alembic"))
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["a7c9e1f3b468"]
+        assert script.get_heads() == ["b8d0f2a4c579"]
         assert script.get_revision("a7c9e1f3b468").down_revision == "f6b8d0e2a357"
+        assert script.get_revision("b8d0f2a4c579").down_revision == "a7c9e1f3b468"

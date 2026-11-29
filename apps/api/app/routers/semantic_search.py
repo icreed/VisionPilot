@@ -16,7 +16,7 @@ from visionpilot_core.schema import CamelModel
 
 from ..deps import AdminDep, ClientIpDep, CurrentUserDep, SessionDep, require_flag, require_member
 from ..pagination import Page
-from ..services import audit
+from ..services import ai_controls, audit
 from ..services import semantic_search as ss
 from ..services.metering import SEARCH_QUERIES
 
@@ -68,6 +68,7 @@ async def search_events(
     cursor: Annotated[str | None, Query()] = None,
 ) -> Page[HitOut]:
     org_id = user.org_id
+    await ai_controls.ensure_allowed(session, org_id)
     decision = await request.app.state.rate_limiter.check(
         f"search:{org_id}", ss.QUERIES_PER_HOUR, 3600.0, fail_closed=True
     )

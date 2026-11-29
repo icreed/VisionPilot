@@ -283,6 +283,9 @@ class Settings(BaseSettings):
     #: Embedding provider for semantic search. ``hash`` is built in, deterministic and needs no
     #: network or key. Any other value is refused at use time until a provider is implemented.
     EMBEDDING_PROVIDER: str = "hash"
+    #: Cost of one stored embedding in millionths of a US dollar, used by the admin AI view and
+    #: the per-org AI spend cap. Zero for the built-in hash provider.
+    EMBEDDING_COST_MICROS: Annotated[int, Field(ge=0)] = 0
     #: Judge behind the evaluation harness. ``keyword`` is built in, deterministic and offline.
     #: Any other value is refused at use time until a model-backed judge is implemented.
     EVAL_PROVIDER: str = "keyword"

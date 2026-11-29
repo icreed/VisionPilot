@@ -128,6 +128,8 @@ Built behind `feature.semantic_search` (default off):
 - `GET/POST/DELETE /api/search/index` shows status, runs a bounded index pass and wipes the organisation's embeddings (admin).
 - Search computes cosine similarity in Python over the most recent embeddings. On Postgres the migration adds a pgvector column for a later switch to an index scan (see SCALABILITY.md).
 
+Platform admins can see per-organization AI activity (feedback volume, detectors, embeddings, model and embedding cost) and can disable AI or set a monthly spend cap for an organization. A disabled or capped organization gets 403 from search, drafts and evaluation runs. See ADMIN_AND_FLAGS.md, "AI features view, spend cap and disable".
+
 ## Evaluation harness
 
 Runs a labelled set of clips through a trigger configuration and reports precision, recall and cost per alert. Used to compare prompts, thresholds and models before rollout.

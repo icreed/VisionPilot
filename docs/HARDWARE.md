@@ -132,6 +132,10 @@ The web app is a Progressive Web App and is the mobile extension of the main pla
 - The service worker does not cache authenticated API data.
 - A native wrapper can come later if iOS push or BLE limits make it necessary.
 
+## Phase 6 and hardware
+
+The phase 6 features (feedback learning, drafts, semantic search, evaluation, custom detectors, incidents, alarm forwarding and the admin AI view) run in the cloud API and need no device or firmware change. Physical actions proposed by a natural-language draft still go through the same signed commands, owner confirmation and on-device safety limits as any other trigger action. Nothing here was tested on hardware.
+
 ## Implementation status
 
 Updated with the firmware and PWA work. "Host tested" means the pure C++ logic in `apps/firmware` is compiled with `g++` and run by `make firmware-test`, together with a Python cross-check against `packages/core` using shared vectors. Nothing in the sandbox compiles for or runs on an ESP32.

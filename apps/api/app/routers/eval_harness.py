@@ -18,7 +18,7 @@ from visionpilot_core.schema import CamelModel
 from ..deps import AdminDep, ClientIpDep, SessionDep, require_flag
 from ..models import EvalItem, EvalRun, EvalSet
 from ..pagination import Page, paginate
-from ..services import audit
+from ..services import ai_controls, audit
 from ..services import evaluation as ev
 from ..services.metering import EVAL_RUNS
 
@@ -262,6 +262,7 @@ async def delete_item(set_id: str, item_id: str, session: SessionDep, user: Admi
 
 
 async def enforce_run_limits(request: Request, session: SessionDep, org_id: str) -> None:
+    await ai_controls.ensure_allowed(session, org_id)
     decision = await request.app.state.rate_limiter.check(
         f"eval-run:{org_id}", ev.RUNS_PER_HOUR, 3600.0, fail_closed=True
     )

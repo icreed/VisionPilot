@@ -20,7 +20,7 @@ from visionpilot_core.schema import CamelModel
 from ..deps import AdminDep, ClientIpDep, SessionDep, require_flag
 from ..models import NlDraft, Organization
 from ..pagination import Page, paginate
-from ..services import accounts, audit
+from ..services import accounts, ai_controls, audit
 from ..services import nl_setup as nl
 from ..services.metering import NL_DRAFTS
 from .triggers import _reload_ingest
@@ -99,6 +99,7 @@ async def _plan(session: SessionDep, org_id: str) -> str | None:
 async def create_draft(
     body: DraftIn, request: Request, session: SessionDep, user: AdminDep
 ) -> DraftOut:
+    await ai_controls.ensure_allowed(session, user.org_id)
     decision = await request.app.state.rate_limiter.check(
         f"nl-draft:{user.org_id}", nl.DRAFTS_PER_HOUR, 3600.0, fail_closed=True
     )

@@ -35,6 +35,7 @@ from .requestid import RequestIdMiddleware
 from .routers import (
     account,
     admin,
+    admin_ai,
     admin_billing,
     admin_compliance,
     admin_console,
@@ -583,6 +584,7 @@ def create_app() -> FastAPI:
         impersonation.user_router,
         impersonation.history_router,
         admin_views.router,
+        admin_ai.router,
     ):
         app.include_router(router, prefix="/api")
 

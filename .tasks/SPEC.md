@@ -140,6 +140,7 @@ All under `/api`. List endpoints take `cursor` and `limit` and return `items` an
 | Edge inference | P3-05 |
 | Alarm monitoring and incident timelines | P6-06, P6-07 |
 | Custom detectors | P6-08 |
+| Admin AI view, spend cap and disable | X-15 (AI features row) |
 | Actions: EMAIL, SMS | P2-01 |
 | Actions: WEBHOOK, VOICE, PUSH | P2-02, P2-03, P2-04 |
 | Actions: RELAY | P1-04 |
