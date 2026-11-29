@@ -233,3 +233,20 @@ Checklists to run on real infrastructure:
 - [ ] Egress policy on Kubernetes (needs a CNI that enforces egress): apply `deploy/k8s/egress-policy.yaml` after editing the datastore CIDR, set `EGRESS_POLICY_ENFORCED=true` and `EGRESS_PROXY_URL=http://visionpilot-egress-proxy:3128`, roll the API, and check from an API pod: `curl -m 3 https://1.1.1.1` fails, `curl -x http://visionpilot-egress-proxy:3128 https://example.com` works and `curl -x ... http://169.254.169.254/` is refused. Then confirm the API refuses to start when the policy is on and the NetworkPolicy is removed (the startup canary), and that a connection test for an HLS camera works through the proxy.
 - [ ] Egress on Compose: `docker compose -f docker-compose.prod.yml -f docker-compose.egress.yml --profile bundled-data config` parses, the API has no route out, and the proxy does. Managed Postgres, Redis or S3 do not work with this override by design.
 - [ ] Webhook cap on Postgres: with one endpoint and 60 pending deliveries, one sweep sends 5, a plan with `webhook_rows_per_sweep=20` sends 20, and a value of 500 sends 50. The window function query is the same one that already ran on SQLite only.
+
+## Phase 6 gap group 3: web tests, cross-cutting security and scale
+
+What ran: `pnpm --filter @visionpilot/web test` (vitest, 16 tests: refresh and logout route handlers with mocked `fetch`, origin and CSRF checks, cookie rotation and clearing, the `session-proxy` helpers), SQLite tests for the NAT64 and Teredo blocks and the audit append-only guard.
+
+Checklists to run on real infrastructure (each maps to an unticked `.tasks/00-cross-cutting.md` item):
+
+- [ ] X-17 database role: create `visionpilot_app` with `GRANT INSERT, SELECT ON audit_logs` only and run the API as it. `psql -c "UPDATE audit_logs SET action='x'"` as that role must fail with `permission denied`. Run tenant erasure with a separate role that also has `DELETE` and confirm `audit_deleted` in the job result.
+- [ ] X-20 supply chain: push a branch and confirm the `supply-chain` job in `.github/workflows/ci.yml` runs. Expect pip-audit, `pnpm audit --prod`, gitleaks and Trivy to finish, and an `sbom` artifact with `sbom-python.json`. Fix any advisory or pin an ignore with a reason. Confirm Dependabot opens PRs under Insights, Dependency graph, Dependabot.
+- [ ] X-02 DNS rebinding: point a test name at a resolver that answers a public IP first and `169.254.169.254` second, create a webhook endpoint for it and confirm the delivery is refused or goes to the first, pinned address.
+- [ ] X-19 key rotation: change `CREDENTIAL_ENCRYPTION_KEY` on a staging copy and confirm stored camera URLs fail to decrypt (there is no key id), so plan a re-encryption script before any rotation.
+- [ ] X-27 alerts and runbook: with Prometheus scraping `/metrics`, load test a burst of 401s and confirm an alert rule fires. Write and rehearse the signing key and encryption key compromise runbook.
+- [ ] X-24 Postgres scaling: monthly partitions, read replica routing, PgBouncer transaction mode and the 200 ms slow query log need a Postgres test environment. `make test-pg` exercises only the migrated schema.
+- [ ] X-25 and X-26: run two API replicas behind a load balancer with Redis, open Socket.IO clients on both and confirm an event reaches a client on the other replica (needs the Redis adapter, not built), and that a connect ticket works once.
+- [ ] X-21 and X-22 PWA: open the web app in Chrome and Safari on a phone, install it, go offline and confirm the offline page, then confirm in DevTools, Application, Cache Storage that no `/api` response is cached.
+- [ ] X-10 and X-11 flags UI: sign in as a platform admin, open Admin, Flags, toggle a `kill.*` flag and confirm the confirmation dialog, then confirm a normal user's page hides the gated section within the refresh interval.
+- [ ] X-12 to X-16 admin console: no checklist yet for impersonation (not built), support and billing roles (not built), per-area activity views and CSV export (not built).

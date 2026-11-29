@@ -7,16 +7,18 @@ Applies to every phase. The flag service, keyset pagination and security baselin
 - [x] **X-01** HTTP headers and CORS. Source: SECURITY.md, HTTP headers.
   - Accept: responses carry CSP, HSTS, nosniff, Referrer-Policy, Permissions-Policy and frame-ancestors none.
   - Accept: CORS allows only configured origins. A test checks a foreign origin is refused.
-- [ ] **X-02** SSRF guard shared module. Source: SECURITY.md, SSRF protection.
+- [x] **X-02** SSRF guard shared module. Source: SECURITY.md, SSRF protection.
   - Accept: rejects loopback, link-local (169.254.169.254), private, multicast and reserved ranges for IPv4 and IPv6, and non-https for webhooks.
   - Accept: pins the resolved IP, refuses or re-validates redirects, enforces timeouts and size caps, rejects userinfo in URLs.
-  - Status: Partial (FEAT-004): `services/netguard.py` blocks ranges, non-https, userinfo and pins the resolved IP, with tests. `services/safefetch.py` is the fetch helper: it pins the resolved IP and enforces timeouts, size caps and redirect re-validation. Not done: explicit NAT64 and Teredo range blocks.
+  - Status: done. `visionpilot_core/netguard.py` (shared by the API guard and the egress proxy) blocks loopback, link-local (169.254.169.254), private, multicast, reserved, unspecified, carrier-grade NAT, IPv4-mapped, 6to4, Teredo (embedded server and client are checked) and the whole NAT64 prefix `64:ff9b::/96`, with tests in `TestNetguard`. `services/netguard.py` rejects non-https and userinfo and pins the resolved IP. `services/safefetch.py` enforces timeouts, size caps and redirect re-validation. Real DNS rebinding against a live resolver is not exercised, see docs/VERIFICATION.md (supply chain and network checks).
 - [ ] **X-03** Input validation and request limits. Source: SECURITY.md, Input validation.
   - Accept: write endpoints reject unknown fields and enforce explicit bounds. Body size limit returns 413.
   - Accept: uploaded images are decoded and re-encoded, served with a server-chosen content type.
+  - Status: partial. Unknown fields are rejected on every request schema (`CamelModel` uses `extra="forbid"`), strings and lists carry explicit bounds, and the body size middleware returns 413 by `Content-Length` and by counted streamed bytes (tests in `test_cross_cutting.py` and `test_connector_channel.py`). Frames produced by our own ingest are re-encoded with OpenCV before upload. Not done: the API does not decode and re-encode images uploaded by connectors or browsers (it stores what is signed and size capped), and there is no test that walks every write schema for explicit bounds.
 - [ ] **X-17** Append-only audit log. Source: SECURITY.md, Audit log.
   - Accept: no update or delete in application code, database role has no UPDATE or DELETE grant.
   - Accept: rows hold actor, org, IP, request id. Covers auth, role, flag, device command, impersonation, export, deletion and admin events.
+  - Status: partial. No service code updates or deletes audit rows, and the ORM now refuses it: `AuditLog` has `before_update` and `before_delete` listeners that raise (`TestAuditAppendOnly`). The only deletion is tenant erasure in `services/compliance.py`, a bulk statement after the legal-hold checks. Rows hold actor, org, IP, user agent, action, target and metadata for auth, role, flag, device command, export, deletion and admin events. Not done: a request id column, an impersonation event (impersonation is not built, see X-14), and a database role without UPDATE and DELETE grants (a deployment step, see docs/VERIFICATION.md).
 - [ ] **X-18** Redis rate limiting. Source: SECURITY.md, Rate limiting.
   - Status: Partial (review fixes): sliding window per client IP on auth routes and per verified token (IP for unverified) on writes, as one atomic Lua script on Redis, wired when `RATE_LIMIT_BACKEND=redis` (default). X-Forwarded-For is trusted only from `TRUSTED_PROXIES`. Not done: per user, API key and org buckets, SMS and voice buckets, the outage alert, and a test against a real Redis.
   - Accept: token buckets per IP, user, API key and org. Stricter buckets on auth, SMS and voice. `429` with `Retry-After`.
@@ -24,17 +26,21 @@ Applies to every phase. The flag service, keyset pagination and security baselin
 - [ ] **X-19** Secrets handling. Source: SECURITY.md, Secrets handling.
   - Accept: ciphertexts carry a key id and support rotation. Tokens, keys and recovery codes stored hashed.
   - Accept: log filter redacts Authorization, cookies and URL userinfo.
+  - Status: partial. Refresh tokens, API keys, one-time tokens and 2FA recovery codes are stored as SHA-256 hashes, device command keys carry key ids and rotate (P1-03), and the log filter redacts Authorization, cookies and URL userinfo (`TestRedaction`). Not done: credential ciphertexts (`CREDENTIAL_ENCRYPTION_KEY`, format `iv:ciphertext`) carry no key id and there is no re-encryption job, so rotating that key means a manual migration.
 - [ ] **X-20** Supply chain checks in CI. Source: SECURITY.md, Dependency and supply chain.
   - Accept: pip-audit, pnpm audit, Trivy, secret scanning, dependency update bot, SBOM generation. Images pinned and non-root.
+  - Status: partial. Written, never run: a `supply-chain` job in `.github/workflows/ci.yml` (pip-audit, pnpm audit, gitleaks, Trivy filesystem scan, CycloneDX SBOM artifact) and `.github/dependabot.yml` (pip, npm, docker, actions). Lockfiles are committed. Not done: base images are tags not digests, the Dockerfiles run as root (also noted under P5-27), and no image scan runs because no image is built in CI.
 - [ ] **X-23** Tenant isolation tests. Source: SECURITY.md, Tenant isolation.
   - Accept: every router has a test where org A requests an org B object id and gets 404.
   - Accept: org scoping comes from one dependency. Object keys are org-prefixed and signed URLs are short-lived.
+  - Status: partial. Tests with a second org requesting another org's object id and expecting 404 exist for the account, connector, notification, action, rules engine, public API and compliance routers (see the `test_*` files that mention another organisation). Org scoping comes from the shared dependencies in `deps.py`, and storage keys are org-prefixed with short-lived signed URLs. Not done: there is no automated check that every router has such a test, so completeness is by review only.
 - [ ] **X-28** Credential and token baseline. Source: SECURITY.md, Authentication.
   - Accept: Argon2id (or bcrypt 12+), minimum length 10, breached-password check, 15 minute access tokens, refresh rotation with family revoke on reuse.
+  - Status: partial. Met: bcrypt cost 12, minimum password length 12 (bytes capped at 72), 15 minute access tokens (`JWT_ACCESS_TTL_SECONDS=900`), refresh tokens stored hashed and rotated on every use, login throttling. Not done: refresh token reuse only fails that request, it does not revoke the whole token family (needs a family id column and a migration), and there is no breached-password check (needs a k-anonymity range lookup or an offline list). Argon2id is not used, bcrypt 12 is allowed by the criterion.
 - [ ] **X-27** Security monitoring and runbooks. Source: SECURITY.md, Monitoring and incident response.
   - Accept: alerts on 401/403/429 spikes, device signature failures, impersonation use and per-org cost anomalies.
   - Accept: runbook for signing key and encryption key compromise (key sets with ids, forced session reset).
-
+  - Status: partial. `/metrics` and structured logs exist (observability tests), and admin actions are audited. Not done: alert rules for 401/403/429 spikes, device signature failures and per-org cost anomalies, and the key compromise runbook. These need a metrics stack and a drill, so they are listed as a checklist in docs/VERIFICATION.md.
 ## Keyset pagination
 
 - [ ] **X-04** Shared keyset helper and migration of all lists. Source: SCALABILITY.md, Pagination.
@@ -53,6 +59,7 @@ Applies to every phase. The flag service, keyset pagination and security baselin
   - Status: Partial (FEAT-004): `feature_flags` and `feature_flag_rules`, evaluation order, kill switch, stable rollout, 30 s per-process cache with local invalidation. Redis pub/sub invalidation is not built. `kill.relay_commands` is read uncached on every relay "on" command, so it takes effect on all replicas immediately.
 - [ ] **X-06** `require_flag` dependency and worker checks. Source: ADMIN_AND_FLAGS.md, Evaluation API.
   - Accept: gated routers return 404 when off. Workers check flags before feature work.
+  - Status: partial. `require_flag` returns 404 when a flag is off and gates the routers added since phase 1 (tests in `test_cross_cutting.py`), and API-side consumers and sweeps check flags. Not done: ingest, inference and connector processes do not read flags themselves, they are driven by control messages from the API.
 - [ ] **X-07** Client flag endpoint. Source: ADMIN_AND_FLAGS.md, Evaluation API.
   - Accept: `GET /api/flags` returns key to boolean for the current user and org, never rules. Socket.IO emits `flags.changed`.
   - Status: Partial (FEAT-004): `GET /api/flags` and `/api/flags/evaluate` return key to boolean. Socket.IO `flags.changed` is not built.
@@ -65,15 +72,17 @@ Applies to every phase. The flag service, keyset pagination and security baselin
 - [ ] **X-10** Web `FlagsProvider`, `useFlag`, `FlagGate`. Source: ADMIN_AND_FLAGS.md, Web FlagGate component.
   - Accept: gate renders children when on, fallback when off, nothing while loading. Server components use a helper reading the same map.
   - Accept: refreshes on interval and on `flags.changed`.
+  - Status: partial. `apps/web/src/lib/flags.tsx` (`FlagsProvider`, `useFlag`) refreshes on an interval and `components/flag-gate.tsx` renders children, fallback or nothing while loading. Typecheck and build only, no component tests, no `flags.changed` push (see X-07), and no server-component helper.
 - [ ] **X-11** Admin flag UI. Source: ADMIN_AND_FLAGS.md, Admin UI.
   - Accept: grouped list with search and override counts, detail page with rule table and history, confirmation for `kill.*` and critical flags.
   - Accept: org admins see active features for their org and cannot override platform flags.
-
+  - Status: partial. `apps/web/src/app/(app)/admin/flags` exists as a platform admin page over the admin flag API. Typecheck and build only, not seen in a browser. Not verified: grouping and override counts, the history view, the `kill.*` confirmation, and the org admin view of active features.
 ## Admin console
 
 - [ ] **X-12** Admin roles and access. Source: ADMIN_AND_FLAGS.md, Admin roles.
   - Accept: `platform_admin`, `support`, `billing` enforced server-side on `/api/admin`. 2FA required, rate limited, every call audited.
   - Accept: scoped org admin console for the user's own org.
+  - Status: partial. `/api/admin` is gated by `require_platform_admin` (`PlatformRole` has only `NONE` and `PLATFORM_ADMIN`) and admin calls write audit rows. Not done: `support` and `billing` roles, enforced 2FA for admins, admin rate limits and the scoped org admin console.
 - [ ] **X-13** Suspend user and org. Source: ADMIN_AND_FLAGS.md, Suspend and quotas.
   - Accept: suspension blocks login and API keys, revokes sessions, keeps data, requires a reason, is reversible.
   - Accept: suspended org pauses ingest and notifications. Devices keep on-device safe behavior.
@@ -81,6 +90,7 @@ Applies to every phase. The flag service, keyset pagination and security baselin
 - [ ] **X-14** Impersonation with audit. Source: ADMIN_AND_FLAGS.md, Impersonation.
   - Accept: only `platform_admin` and granted `support`, after 2FA re-entry, with reason and ticket, 30 minute maximum, UI banner.
   - Accept: token carries actor and subject, audit rows carry both. Blocked: password, 2FA, billing, account delete, API key creation. User sees it in security history.
+  - Status: not built. There is no impersonation token, banner or audit path. This needs a design decision on the blocked actions list and 2FA re-entry, so it is not started.
 - [ ] **X-15** Per-feature user activity views. Source: ADMIN_AND_FLAGS.md, Per-feature user activity management.
   - Accept: each view has search, filters, keyset pagination, metadata only by default. Each area below lists what is shown and the admin actions.
   - [ ] Accounts: logins, failures, 2FA, sessions, invites. Revoke sessions, force reset, reset 2FA, suspend.
@@ -94,22 +104,25 @@ Applies to every phase. The flag service, keyset pagination and security baselin
   - [ ] Billing and usage: plan, meters, cost. Override quota, change plan.
   - [ ] Compliance: exports, deletions, retention. Start or hold deletion, legal-hold retention.
   - [ ] AI features: feedback volume, detectors, model cost. Cap spend, disable feature.
+  - Status: partial. Platform admin pages exist for users, flags, billing, compliance and models, and `GET /api/admin/activity` and `/usage` give metadata views with keyset pagination. The per-area views below are only covered where that activity feed already reports the action. Each unticked line still needs its own endpoint, filters and admin action.
 - [ ] **X-16** Quota overrides and audited CSV export. Source: ADMIN_AND_FLAGS.md.
   - Accept: per-org overrides apply on the next check and are audited. Every view exports CSV, and the export is itself audited.
   - Accept: footage access only via impersonation or an explicit logged grant.
-
+  - Status: partial. Per-org quota overrides apply on the next check and are audited (`quota.override_set`, `quota.override_removed`). Not done: CSV export of admin views, an audit row for the export, and the footage access grant.
 ## Scale infrastructure
 
 - [ ] **X-24** Database scaling. Source: SCALABILITY.md, Indexes, Database topology.
   - Accept: org-first composite and partial indexes, monthly partitions with detach and archive for events, audit_log, device_state_history, usage_meter, webhook_deliveries.
   - Accept: read-replica routing for lists and admin views with lag fallback, PgBouncer transaction mode config, slow-query log at 200 ms.
+  - Status: not done here. The phase 5 migrations add org-first composite indexes and a usage partition (checked on SQLite and as SQL text only, see P5-29). Monthly partitions with detach for events, audit_log, device_state_history and webhook_deliveries, read-replica routing, PgBouncer config and a slow-query log need Postgres to build and test.
 - [ ] **X-25** Redis caching and queue workers. Source: SCALABILITY.md, Redis and caching, Queue workers.
   - Accept: cache keys include org id and have TTLs. Separate queues per class (VLM, notifications, webhooks, exports, deletions, embeddings, OTA, evaluation).
   - Accept: at-least-once with idempotency keys, dead-letter queue with admin view, per-org concurrency cap, autoscale on depth and age.
+  - Status: partial. Streams and consumer groups exist in `visionpilot_core/bus.py`, and webhook deliveries use idempotency and leases. Not done: separate queues per class, a dead-letter queue with an admin view, per-org concurrency caps and autoscaling. These need Redis under load.
 - [ ] **X-26** Realtime scaling. Source: SCALABILITY.md, Realtime; SECURITY.md, Cookie sessions.
   - Accept: Socket.IO Redis adapter, room per org, one-time 30 second connection tickets.
   - Accept: object storage lifecycle (`_candidates/` 1 day, retention expiry, tiering, thumbnails at write, CDN signed URLs).
-
+  - Status: partial. Socket.IO runs with room per org and single-use 30 second connect tickets across replicas (`realtime.py`). Not done: the Redis adapter for multi-replica fan-out, and object storage lifecycle rules (`_candidates/` expiry, tiering, thumbnails, CDN signed URLs). The retention reaper covers media expiry only.
 ## PWA
 
 - [ ] **X-21** PWA shell. Source: HARDWARE.md, PWA; ROADMAP.md phase 2.

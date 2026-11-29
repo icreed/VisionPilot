@@ -168,12 +168,14 @@ Commands to devices are never plain MQTT messages that anyone with broker access
 
 ## Audit log
 
+- Application code never updates or deletes audit rows, and the ORM refuses to (`before_update` and `before_delete` listeners on `AuditLog`). Production should also run the application with a database role that has INSERT and SELECT only on `audit_logs`, apart from the tenant erasure job, which needs DELETE (use a separate role for it).
+
 Append-only table (no update or delete in application code, revoked at database level). Records auth events, role changes, flag changes, device commands, impersonation, exports, deletions and admin actions with actor, org, IP and request id. Large tables are partitioned by time (SCALABILITY.md).
 
 ## Dependency and supply chain
 
-- Lockfiles committed. Dependabot or Renovate enabled.
-- CI runs `pip-audit`, `pnpm audit`, a container scan (Trivy), and secret scanning.
+- Lockfiles committed. Dependabot is configured in `.github/dependabot.yml`.
+- CI runs (job `supply-chain`, not yet run, see VERIFICATION.md) `pip-audit`, `pnpm audit`, a container scan (Trivy), and secret scanning.
 - Pinned base images. Minimal runtime images, non-root user.
 - Firmware dependencies are pinned and vendored for reproducible builds.
 

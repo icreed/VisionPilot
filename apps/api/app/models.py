@@ -950,6 +950,18 @@ class AuditLog(Base):
     )
 
 
+@sa.event.listens_for(AuditLog, "before_update")
+@sa.event.listens_for(AuditLog, "before_delete")
+def _audit_log_is_append_only(*_args: Any) -> None:
+    """Refuse ORM updates and deletes of audit rows.
+
+    The only deletion path is the tenant erasure in ``services/compliance.py``, which uses a
+    bulk Core statement after the retention and legal-hold checks. A database role without
+    UPDATE and DELETE grants is the second layer and is a deployment step (docs/VERIFICATION.md).
+    """
+    raise RuntimeError("audit_logs rows are append-only")
+
+
 # ============================================================ feature flags
 
 

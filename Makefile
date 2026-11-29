@@ -114,8 +114,9 @@ firmware-test: ## Host C++ tests for the firmware logic, plus the Python cross-c
 firmware-vectors: ## Regenerate the firmware cross-check vectors from packages/core
 	$(PY) $(FIRMWARE)/tools/gen_vectors.py
 
-test-web: ## Typecheck and build the frontend
+test-web: ## Typecheck, unit test and build the frontend
 	pnpm --filter @visionpilot/web typecheck
+	pnpm --filter @visionpilot/web test
 	pnpm --filter @visionpilot/web build
 
 lint: ## Lint Python (including the firmware tools and tests)
