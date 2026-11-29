@@ -100,6 +100,12 @@ Example, as a rule: `arming.mode == "away" and sensor_then_event("Front door", "
 - **Per-camera thresholds** adjust from that feedback, within bounds.
 - **Few-shot examples** from confirmed and rejected events are attached to the VLM prompt for that camera. Examples are per tenant and never shared.
 
+Built behind `feature.feedback_thresholds` and `feature.fewshot_examples` (both default off):
+
+- **Thresholds** (`/api/sources/{id}/threshold`, `/history`, `/recompute`). Each camera has an offset added to its triggers' own confidence threshold, applied by the event consumer. It moves by 0.02 at most once a day, only after 10 or more true or false positive verdicts since the last change (`UNSURE` is ignored), up when the false positive share is 60 percent or more and down when it is 20 percent or less, and stays within plus or minus 0.10 (the effective threshold within 0.05 to 0.99). Between 20 and 60 percent nothing changes. An admin can set the offset by hand (this freezes automatic steps) or reset it. Every change is kept in a history list with the verdict counts. A verdict submitted on an event triggers one best-effort step.
+- **Examples** (`/api/sources/{id}/examples`). An admin attaches an event as `confirmed` or `rejected`, only when a person already gave a matching verdict on it. At most 6 per camera, 240 characters of description each (taken from the event summary), plus the stored frame key. The text goes into the trigger bundle as one pre-rendered block, appended after the preset's own question and delimited between `BEGIN_EXAMPLE_DATA` and `END_EXAMPLE_DATA` as untrusted data. Frames are not sent to the model, only text.
+- Prompt tokens added by examples are estimated (4 characters per token), metered as `fewshot_tokens` in `usage_meter`, and costed as a `fewshot` model usage row using the binding's `cost_micros_per_1k_tokens` param (zero when absent).
+
 ## Natural-language triggers
 
 A user types "tell me if a delivery person leaves a package at the door". The platform produces a draft trigger (prompt, zones, schedule, actions) that the user reviews and edits before enabling. Nothing is activated without confirmation.

@@ -51,7 +51,7 @@ from visionpilot_core.telemetry import extract_trace_context, span
 from ..config import get_settings
 from ..db import session_scope
 from ..models import Event, EventMedia, Trigger
-from . import compliance, rules_engine, webhooks
+from . import compliance, feedback_learning, rules_engine, webhooks
 from .orgflags import OrgFlagGate
 
 log = logging.getLogger(__name__)
@@ -224,13 +224,24 @@ class EventConsumer(_Loop):
             if not verdict.matched:
                 return
 
-            # 2. Confidence bar.
-            if verdict.confidence < trigger.confidence_threshold:
+            # 2. Confidence bar, shifted by the camera's learned or overridden offset when
+            # feature.feedback_thresholds is on for the org.
+            threshold = trigger.confidence_threshold
+            if self.flags is not None and await OrgFlagGate(self.flags).enabled(
+                session, result.org_id, feedback_learning.THRESHOLD_FLAG
+            ):
+                threshold = feedback_learning.effective_threshold(
+                    threshold,
+                    await feedback_learning.current_adjustment(
+                        session, result.org_id, trigger.source_id
+                    ),
+                )
+            if verdict.confidence < threshold:
                 log.debug(
                     "trigger %s matched at %.2f but threshold is %.2f",
                     trigger.id,
                     verdict.confidence,
-                    trigger.confidence_threshold,
+                    threshold,
                 )
                 return
 

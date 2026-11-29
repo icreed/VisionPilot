@@ -33,6 +33,7 @@ from visionpilot_core import (
     VlmVerdict,
     overlaps_any_zone,
 )
+from visionpilot_core.fewshot import estimate_tokens
 from visionpilot_core.telemetry import VLM_CALLS, VLM_LATENCY
 
 from .providers import ProviderError
@@ -255,8 +256,22 @@ class Cascade:
                 cost_micros=call_cost_micros(resolved.params),
             )
         )
+        prompt = request.prompt
+        if trigger.fewshot_block:
+            # Pre-sanitised by the API and delimited as DATA. Appended after the preset's own
+            # question so the question is never inside the untrusted section.
+            prompt = f"{request.prompt}\n\n{trigger.fewshot_block}"
+            tokens = estimate_tokens(trigger.fewshot_block)
+            usage.append(
+                ModelUsage(
+                    kind="fewshot",
+                    binding_id=resolved.binding_id,
+                    tokens=tokens,
+                    cost_micros=token_cost_micros(resolved.params, tokens),
+                )
+            )
         try:
-            verdict = await resolved.instance.judge(frame_jpeg, request.prompt, resolved.params)
+            verdict = await resolved.instance.judge(frame_jpeg, prompt, resolved.params)
             return verdict, resolved.binding_id, None
         except ProviderError as exc:
             log.warning("stage 3 failed for trigger %s: %s", trigger.id, exc)
@@ -272,6 +287,15 @@ def call_cost_micros(params: dict[str, Any]) -> int:
         return max(0, int(params.get("cost_micros_per_call", 0)))
     except (TypeError, ValueError):
         return 0
+
+
+def token_cost_micros(params: dict[str, Any], tokens: int) -> int:
+    """Cost of ``tokens`` prompt tokens, from the binding's ``cost_micros_per_1k_tokens``."""
+    try:
+        per_1k = max(0, int(params.get("cost_micros_per_1k_tokens", 0)))
+    except (TypeError, ValueError):
+        return 0
+    return (per_1k * max(0, tokens) + 999) // 1000
 
 
 def union_stage1_request(triggers: list[TriggerBundleEntry]) -> Stage1Request | None:

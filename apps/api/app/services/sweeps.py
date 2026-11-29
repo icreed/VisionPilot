@@ -28,7 +28,7 @@ from ..models import (
     Organization,
     TriggerAction,
 )
-from . import compliance, connectors, costs, metering, oncall, webhooks
+from . import compliance, connectors, costs, feedback_learning, metering, oncall, webhooks
 from .storage import Storage
 
 log = logging.getLogger(__name__)
@@ -502,6 +502,20 @@ class Sweeps:
             log.error("webhook log prune failed: %s", exc)
         finally:
             self._release("webhook-prune")
+
+    async def prune_fewshot_examples(self) -> None:
+        """Daily: drop few-shot examples whose event was removed by retention."""
+        if not self._claim("fewshot-prune"):
+            return
+        try:
+            async with session_scope() as session:
+                removed = await feedback_learning.prune_orphan_examples(session)
+                if removed:
+                    log.info("pruned %d orphan few-shot example(s)", removed)
+        except Exception as exc:  # noqa: BLE001
+            log.error("few-shot prune failed: %s", exc)
+        finally:
+            self._release("fewshot-prune")
 
     async def prune_discoveries(self) -> None:
         """Hourly: expire unanswered connector scans and drop finished ones after a day."""

@@ -128,6 +128,8 @@ Each run records the result, bottleneck and the capacity numbers that replace th
 
 ## Metering and cost (phase 5)
 
+- Few-shot examples add at most about 2,000 characters (roughly 500 tokens) to each Stage 3 prompt for a camera, metered as `fewshot_tokens`. The block is built by the API when it publishes the bundle, so workers do no extra queries per frame. The threshold offset costs one primary-key read per matched event when `feature.feedback_thresholds` is on; not load tested.
+
 - Counting is batched. Each increment is a dict update (or `HINCRBY` with `METER_BUFFER=redis`); one flush per `METER_FLUSH_SECONDS` writes 500-row multi-row upserts. Database writes scale with distinct (org, metric, dimension) counters touched per interval, not with frames. At 300k active orgs, expect at most a few counters per active org per interval.
 - `usage_meter` primary key is `(period, org_id, metric, dimension)`, so a quota check is a primary-key range read. On Postgres it is partitioned by month; a monthly job creates the next 14 partitions and a default partition catches stragglers. If the default partition already holds rows for a month being created, the job moves them (lock, copy to a temp table, delete, create partition, insert back) in one transaction; not yet run on Postgres. Drop or archive old partitions instead of deleting rows.
 - Camera and storage gauges come from two grouped scans every 15 minutes. At 300k orgs that is a full scan of `camera_sources` and a join over `event_media`. Move it to a replica or a per-org incremental count if it shows up in load tests.

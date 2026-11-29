@@ -42,7 +42,9 @@ def test_check_sets_match_the_values_the_code_writes() -> None:
     sets = {(t, c): set(v) for t, c, v in migration.CHECKS}
     assert sets[("one_time_tokens", "purpose")] == {p.value for p in TokenPurpose}
     kinds = ModelUsage.model_fields["kind"].annotation.__args__  # type: ignore[union-attr]
-    assert sets[("model_costs", "kind")] == set(kinds)
+    # ``fewshot`` was added later; revision d4f6b8c2e135 widens the constraint (see
+    # test_feedback_learning.py).
+    assert sets[("model_costs", "kind")] == set(kinds) - {"fewshot"}
 
 
 def test_statements_are_one_per_column_and_reversible() -> None:

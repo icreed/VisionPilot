@@ -212,3 +212,7 @@ Append-only table (no update or delete in application code, revoked at database 
 - Incident process: detect, contain (revoke keys, disable flag, suspend tenant), eradicate, recover, notify. Breach notification windows are in COMPLIANCE.md (GDPR 72 hours).
 - Keep a runbook for key compromise: rotate signing key (devices accept a key set with ids), rotate app encryption key, force reset of sessions.
 - Run a post-incident review and add a regression test.
+
+## Few-shot prompt injection guard
+
+Event summaries and camera names are untrusted (a caption can come from text in front of a camera). Before they reach a VLM prompt (`visionpilot_core/fewshot.py`) they are normalised, reduced to one line of printable characters, stripped of `< > [ ] { } backtick, pipe, backslash` and of the section marker words, and length capped. They are rendered inside a single `BEGIN_EXAMPLE_DATA` / `END_EXAMPLE_DATA` block that the prompt labels as data, and the block is appended after the preset's question. Tests assert that hostile text cannot add a line, close the block or open another. This lowers the risk but cannot prove a model never follows embedded text, so the verdict stays a suggestion and an alert is still confirmed by a person.

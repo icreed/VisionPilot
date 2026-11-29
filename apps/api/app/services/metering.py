@@ -30,8 +30,9 @@ FRAMES = "frames"
 VLM_CALLS = "vlm_calls"
 ACTIONS = "actions"
 STORAGE_BYTES = "storage_bytes"
+FEWSHOT_TOKENS = "fewshot_tokens"
 
-METRICS = (CAMERAS, FRAMES, VLM_CALLS, ACTIONS, STORAGE_BYTES)
+METRICS = (CAMERAS, FRAMES, VLM_CALLS, ACTIONS, STORAGE_BYTES, FEWSHOT_TOKENS)
 GAUGES = frozenset({CAMERAS, STORAGE_BYTES})
 
 #: (period, org_id, metric, dimension)

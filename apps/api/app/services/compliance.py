@@ -29,6 +29,8 @@ from ..models import (
     AuditLog,
     Base,
     CameraSource,
+    CameraThreshold,
+    CameraThresholdHistory,
     ConnectorClip,
     ConnectorDiscovery,
     DataExport,
@@ -36,6 +38,7 @@ from ..models import (
     Device,
     Event,
     EventMedia,
+    FewshotExample,
     LegalHold,
     Organization,
     PrivacyMask,
@@ -253,6 +256,11 @@ async def build_config(session: AsyncSession, org_id: str) -> dict[str, Any]:
         ),
         "devices": await _rows(session, Device, Device.org_id == org_id),
         "privacyMasks": await _rows(session, PrivacyMask, PrivacyMask.org_id == org_id),
+        "cameraThresholds": await _rows(session, CameraThreshold, CameraThreshold.org_id == org_id),
+        "cameraThresholdHistory": await _rows(
+            session, CameraThresholdHistory, CameraThresholdHistory.org_id == org_id
+        ),
+        "fewshotExamples": await _rows(session, FewshotExample, FewshotExample.org_id == org_id),
         "apiKeys": await _rows(session, PublicApiKey, PublicApiKey.org_id == org_id),
         "webhookEndpoints": await _rows(session, WebhookEndpoint, WebhookEndpoint.org_id == org_id),
         "connectorDiscoveries": await _rows(

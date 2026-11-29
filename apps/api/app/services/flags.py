@@ -246,6 +246,16 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         enabled=False,
     ),
     _feature(
+        "feature.feedback_thresholds",
+        "Per-camera confidence threshold adjustment learned from true and false positive feedback",
+        enabled=False,
+    ),
+    _feature(
+        "feature.fewshot_examples",
+        "Per-camera confirmed and rejected example events attached to the camera VLM prompt",
+        enabled=False,
+    ),
+    _feature(
         "feature.metrics",
         "Prometheus metrics at /metrics (also needs METRICS_TOKEN or METRICS_ALLOWED_NETWORKS)",
         enabled=False,

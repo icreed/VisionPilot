@@ -500,3 +500,51 @@ class TestModelRouterResolution:
 
         entry = router._find(Capability.VISION_LANGUAGE, "fall_detected")
         assert entry is not None and entry.binding_id == "mb_fall_vlm"
+
+
+class PromptCapturingVlm(StubVlm):
+    def __init__(self) -> None:
+        super().__init__()
+        self.prompts: list[str] = []
+
+    async def judge(self, frame_jpeg, prompt, params):  # noqa: ANN001
+        self.prompts.append(prompt)
+        return await super().judge(frame_jpeg, prompt, params)
+
+
+class TestFewshotPrompt:
+    async def test_block_is_appended_after_the_question_and_metered(self) -> None:
+        from visionpilot_core.fewshot import estimate_tokens, render_block
+
+        block = render_block("Gate", [("confirmed", "courier at door")])
+        assert block is not None
+        trigger = make_trigger("person_in_zone", [S1, s3()])
+        trigger = trigger.model_copy(update={"fewshot_block": block})
+        vlm = PromptCapturingVlm()
+        detector = StubDetector([Detection(label="person", confidence=0.9, box=person_box())])
+        cascade = Cascade(StubRouter(object_detection=detector, vision_language=vlm))
+
+        outcome = await cascade.run(trigger, FRAME, JPEG)
+
+        prompt = vlm.prompts[0]
+        assert prompt.startswith("Is this a real match?")
+        assert prompt.endswith(block)
+        fewshot = [u for u in outcome.usage if u.kind == "fewshot"]
+        assert len(fewshot) == 1 and fewshot[0].tokens == estimate_tokens(block)
+
+    async def test_no_block_means_unchanged_prompt_and_no_extra_usage(self) -> None:
+        vlm = PromptCapturingVlm()
+        detector = StubDetector([Detection(label="person", confidence=0.9, box=person_box())])
+        cascade = Cascade(StubRouter(object_detection=detector, vision_language=vlm))
+
+        outcome = await cascade.run(make_trigger("person_in_zone", [S1, s3()]), FRAME, JPEG)
+
+        assert vlm.prompts == ["Is this a real match?"]
+        assert all(u.kind != "fewshot" for u in outcome.usage)
+
+    def test_token_cost_from_binding_param(self) -> None:
+        from visionpilot_inference.cascade import token_cost_micros
+
+        assert token_cost_micros({"cost_micros_per_1k_tokens": 500}, 1000) == 500
+        assert token_cost_micros({}, 1000) == 0
+        assert token_cost_micros({"cost_micros_per_1k_tokens": "x"}, 10) == 0

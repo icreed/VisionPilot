@@ -50,6 +50,7 @@ from .routers import (
     developer,
     devices,
     events,
+    feedback_learning,
     flags,
     health,
     impersonation,
@@ -125,7 +126,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     orchestrator = ActionOrchestrator(storage=storage)
     realtime: Realtime = app.state.realtime
-    trigger_cache = TriggerCache(bus)
+    trigger_cache = TriggerCache(bus, flags=app.state.flags)
 
     app.state.bus = bus
     if settings.RATE_LIMIT_BACKEND == "redis":
@@ -283,6 +284,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             traced(sweeps.reap_expired_events),
             CronTrigger(hour=3, minute=0),
             id="reap-events",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            traced(sweeps.prune_fewshot_examples),
+            CronTrigger(hour=3, minute=15),
+            id="prune-fewshot",
             max_instances=1,
         )
         scheduler.add_job(
@@ -519,6 +526,8 @@ def create_app() -> FastAPI:
         developer.keys_router,
         developer.hooks_router,
         privacy_masks.router,
+        feedback_learning.thresholds_router,
+        feedback_learning.fewshot_router,
         invites.router,
         catalog.router,
         sources.router,

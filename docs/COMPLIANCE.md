@@ -66,6 +66,8 @@ What is deleted and what is not:
 
 Response times: acknowledge a request within days and complete within one month (GDPR) or 45 days (CCPA). The export and deletion tools make this self-service for the organisation; counsel should confirm the handling of requests from people who are not account holders.
 
+Feedback learning (`feature.feedback_thresholds`, `feature.fewshot_examples`): per-camera threshold offsets, their history and few-shot examples are derived data owned by the tenant. They are included in the export package (`cameraThresholds`, `cameraThresholdHistory`, `fewshotExamples`), removed by tenant deletion (all three tables carry `org_id`), and examples whose event was removed by retention are pruned daily. Examples are never read across organisations. They hold sanitised text and a frame key, no images and no identity data. A model suggestion still needs a person to confirm.
+
 Privacy masking (`feature.privacy_masking`): ingest hides masked polygons before motion detection, storage and any model call. A masked camera records no clips. On-site connector cameras keep using the connector's own mask file.
 
 ## Draft legal documents

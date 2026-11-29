@@ -196,6 +196,8 @@ All default off except `feature.consent_notices`. Editable in the admin flags pa
 | `feature.tenant_export` | `/api/compliance/exports` |
 | `feature.tenant_deletion` | `/api/compliance/deletion` (owner) and the admin compliance view. The deletion sweep still runs for a request that was already scheduled |
 | `feature.retention_settings` | `/api/compliance/retention` |
+| `feature.feedback_thresholds` | Per-camera threshold offset learned from feedback, its endpoints and its use by the event consumer. Off: no offset is applied (stored values are kept) |
+| `feature.fewshot_examples` | Per-camera few-shot example endpoints and the example block in the bundle. Off: no block is attached |
 | `feature.privacy_masking` | `/api/sources/{id}/masks` editing. Existing masks keep applying when off |
 | `feature.consent_notices` | Consent and signage notice in the camera wizard and Data and privacy page |
 | `feature.metrics` | `GET /metrics` (default off; also needs `METRICS_TOKEN` or `METRICS_ALLOWED_NETWORKS`) |

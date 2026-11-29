@@ -2005,3 +2005,83 @@ class PrivacyMask(Base, TimestampMixin):
     #: black | blur
     mode: Mapped[str] = mapped_column(sa.String(8), default="black", nullable=False)
     polygon: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+
+
+class CameraThreshold(Base, TimestampMixin):
+    """Learned (or admin-set) confidence offset for one camera (P6-01).
+
+    ``adjustment`` is added to each trigger's own threshold and is always inside the hard bounds
+    enforced by ``services.feedback_learning``. An ``override`` freezes automatic changes.
+    """
+
+    __tablename__ = "camera_thresholds"
+    __table_args__ = (sa.UniqueConstraint("source_id", name="uq_camera_thresholds_source"),)
+
+    id: Mapped[str] = _id_column("cth")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    adjustment: Mapped[float] = mapped_column(default=0.0, nullable=False)
+    override: Mapped[bool] = mapped_column(default=False, nullable=False)
+    last_adjusted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+class CameraThresholdHistory(Base):
+    """Every change to a camera's adjustment, with the sample counts that justified it."""
+
+    __tablename__ = "camera_threshold_history"
+    __table_args__ = (sa.Index("ix_cth_history_source_created", "source_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("cthh")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    old_adjustment: Mapped[float] = mapped_column(nullable=False)
+    new_adjustment: Mapped[float] = mapped_column(nullable=False)
+    #: auto | override | reset
+    reason: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    true_positives: Mapped[int] = mapped_column(default=0, nullable=False)
+    false_positives: Mapped[int] = mapped_column(default=0, nullable=False)
+    actor_id: Mapped[str | None] = mapped_column(sa.String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class FewshotExample(Base):
+    """A confirmed or rejected event attached to one camera's VLM prompt (P6-02).
+
+    Tenant scoped by ``org_id`` and ``source_id``, never read across organisations. Holds only
+    sanitised text and the key of a stored frame, not the frame itself.
+    """
+
+    __tablename__ = "fewshot_examples"
+    __table_args__ = (
+        sa.UniqueConstraint("source_id", "event_id", name="uq_fewshot_source_event"),
+        sa.Index("ix_fewshot_source_created", "source_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("fsx")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    event_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("events.id", ondelete="CASCADE"), nullable=False
+    )
+    #: confirmed | rejected
+    label: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    frame_key: Mapped[str | None] = mapped_column(sa.String(500))
+    description: Mapped[str] = mapped_column(sa.String(300), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )

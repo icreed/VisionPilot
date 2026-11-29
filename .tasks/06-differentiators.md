@@ -2,9 +2,9 @@
 
 Phase 6. Builds on event data and feedback from earlier phases. Sources: ROADMAP.md phase 6, FEATURES.md.
 
-- [ ] **P6-01** Per-camera thresholds from feedback. Source: FEATURES.md, Feedback learning.
+- [x] **P6-01** Per-camera thresholds from feedback. Source: FEATURES.md, Feedback learning.
   - Accept: users mark alerts correct or false, thresholds adjust within bounds per camera.
-- [ ] **P6-02** Few-shot examples to the VLM. Source: FEATURES.md, Feedback learning.
+- [x] **P6-02** Few-shot examples to the VLM. Source: FEATURES.md, Feedback learning.
   - Accept: confirmed and rejected events attach to that camera's prompt, per tenant and never shared.
 - [ ] **P6-03** Natural-language trigger setup. Source: FEATURES.md, Natural-language triggers.
   - Accept: text produces a draft trigger (prompt, zones, schedule, actions), nothing activates without user confirmation.
