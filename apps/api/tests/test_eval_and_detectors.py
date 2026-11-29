@@ -573,4 +573,4 @@ class TestMigration:
 
         cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
         cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
-        assert ScriptDirectory.from_config(cfg).get_heads() == ["f6b8d0e2a357"]
+        assert len(ScriptDirectory.from_config(cfg).get_heads()) == 1

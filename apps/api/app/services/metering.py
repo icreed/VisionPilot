@@ -35,6 +35,8 @@ NL_DRAFTS = "nl_drafts"
 EMBEDDINGS = "embeddings"
 SEARCH_QUERIES = "search_queries"
 EVAL_RUNS = "eval_runs"
+INCIDENT_SUMMARIES = "incident_summaries"
+ALARM_FORWARDS = "alarm_forwards"
 
 METRICS = (
     CAMERAS,
@@ -47,6 +49,8 @@ METRICS = (
     EMBEDDINGS,
     SEARCH_QUERIES,
     EVAL_RUNS,
+    INCIDENT_SUMMARIES,
+    ALARM_FORWARDS,
 )
 GAUGES = frozenset({CAMERAS, STORAGE_BYTES})
 

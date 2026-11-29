@@ -165,3 +165,9 @@ Each run records the result, bottleneck and the capacity numbers that replace th
 
 - A set holds at most 200 items and a run judges them one by one inside the request. With the offline keyword judge that is milliseconds. A model-backed judge makes up to 200 calls per run, so move runs to a background job before enabling one broadly. Runs are limited to 30 per hour per organisation and counted as `eval_runs`.
 - A stored run is one row with a small JSON metrics object (a few hundred bytes). Runs older than `EVAL_RUN_RETENTION_DAYS` are deleted by the daily prune. Sets, items and detectors are bounded per organisation (20 sets, 200 items per set, 20 detectors, 20 examples per label).
+
+## Incidents and alarm forwarding sizing (phase 6)
+
+- A timeline is built in memory from at most 50 events and the rows that hang off them (media, deliveries, commands, feedback, forwards), each fetched with an indexed `event_id IN (...)` query, then sorted and cut to one page. That is a handful of small queries per page and is fine at this bound. Raising the cap means moving to a database union with a keyset cursor.
+- Summaries are one provider call each, rate limited (20 per hour per organisation) and quota metered (`incident_summaries`). The offline template provider is instant. A model provider adds one network call inside the request.
+- The forward sweep runs every 15 seconds, takes at most 50 due rows, claims each with a conditional update (so two replicas never send the same row) and sends at most 5 at once. Forwards are human triggered, rate limited (30 per hour per organisation) and quota metered (`alarm_forwards`), so volume is low. Records and closed incidents are pruned daily (`ALARM_FORWARD_RETENTION_DAYS` 365, `INCIDENT_RETENTION_DAYS` 730).

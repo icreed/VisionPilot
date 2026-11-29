@@ -27,11 +27,13 @@ from ..models import Organization, OrgPlanState, Plan, QuotaOverride
 from . import audit
 from .metering import (
     ACTIONS,
+    ALARM_FORWARDS,
     CAMERAS,
     EMBEDDINGS,
     EVAL_RUNS,
     FRAMES,
     GAUGES,
+    INCIDENT_SUMMARIES,
     METRICS,
     NL_DRAFTS,
     SEARCH_QUERIES,
@@ -66,6 +68,8 @@ DEFAULT_PLANS: tuple[dict[str, Any], ...] = (
             EMBEDDINGS: 2_000,
             SEARCH_QUERIES: 200,
             EVAL_RUNS: 20,
+            INCIDENT_SUMMARIES: 20,
+            ALARM_FORWARDS: 20,
         },
     },
     {
@@ -82,6 +86,8 @@ DEFAULT_PLANS: tuple[dict[str, Any], ...] = (
             EMBEDDINGS: 50_000,
             SEARCH_QUERIES: 5_000,
             EVAL_RUNS: 200,
+            INCIDENT_SUMMARIES: 200,
+            ALARM_FORWARDS: 200,
         },
     },
     {
@@ -98,6 +104,8 @@ DEFAULT_PLANS: tuple[dict[str, Any], ...] = (
             EMBEDDINGS: 500_000,
             SEARCH_QUERIES: 50_000,
             EVAL_RUNS: 2_000,
+            INCIDENT_SUMMARIES: 2_000,
+            ALARM_FORWARDS: 2_000,
         },
     },
 )

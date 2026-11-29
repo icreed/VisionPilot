@@ -308,3 +308,20 @@ Checklists to run on real infrastructure:
 - [ ] Denylist review: have a person try 20 reworded identity prompts ("find the same visitor", "is this the delivery man we know") and add patterns for any that pass.
 - [ ] Publish flow on a staging org: build a detector, confirm a failing run blocks publish, a passing run plus confirm publishes, an edit withdraws it, and another org never sees it.
 - [ ] Export and deletion: confirm the five new keys in `config.json` and empty tables after a deletion.
+
+## Phase 6 FEAT-007: incident timelines and alarm-monitoring integration (P6-06, P6-07)
+
+What ran: SQLite tests in `apps/api/tests/test_incidents_alarm.py` and `packages/core/tests/test_alarm_formats.py`. Encoders: Contact ID frames computed by hand from the check digit rule (including the `F` case), invalid input, CRC-16/ARC check value `0xBB3D`, a pinned SIA DCS frame, corruption detection. API: flags off 404, admin only writes, merged time-ordered timeline across detections, media, feedback, deliveries, device commands and acks, forwards, small page walk equal to the full list, recipients absent from the timeline, tenant isolation (including cross-tenant event links and forwards), cursor pagination of incidents and forwards, event cap, summary as suggestion (accept, reject, withdrawn on edit, empty incident refused), injection text stripped of delimiters and flagged, identity or oversized model replies refused, summary and forward quota, rate limit and metering, unverified, false positive, unsure and dismissed events never forwarded, acknowledgement counted as verification, confirm required, dedupe, signature verification against the stored secret, retry with backoff against a fake receiver, give up and re-queue, cancel on a changed verdict, cancel on kill switch, flag off or disabled receiver, SSRF refusal on save and on send, Contact ID and SIA messages inside the payload, secret sealed and absent from list, export and deletion table sets, retention with legal hold, and a single alembic head. Migration `a7c9e1f3b468` was run upgrade, downgrade, upgrade on SQLite. `make lint`, `make typecheck`, `mypy apps packages`, `make test-py` (1335 passed, 11 skipped), `make firmware-test`, and the web typecheck, test and build ran clean.
+
+Not exercised: a real monitoring receiver (Contact ID and SIA DCS output was checked against the format rules and hand computed values, not against a receiver or a vendor test tool), a model-backed summary provider, Postgres, a browser run of the Incidents page, the 15 second sweep under the real scheduler, and multi-replica claiming. Legal review of forwarding has not happened.
+
+Checklists to run on real infrastructure:
+
+- [ ] Postgres: run `make db-upgrade` for `a7c9e1f3b468` and downgrade once.
+- [ ] Receiver: agree a test account with a licensed monitoring partner, enable the integration for a staging org, verify an event, forward it, and confirm the partner receives the Contact ID or SIA text and accepts the signature. Use the partner's validation tool on a sample of 10 frames before any live account.
+- [ ] Retries: stop the partner endpoint, forward, confirm backoff and a `failed` row after 5 attempts, then re-request and confirm a single delivery after it returns.
+- [ ] Kill switch: with a forward pending, turn `kill.alarm_forwarding` off and confirm the row becomes `cancelled` within 15 seconds and nothing is sent.
+- [ ] Summary provider: implement a model provider, run 20 incidents with hostile camera names and event text (instructions, delimiters, identity requests) and confirm nothing leaves the suggested state and identity wording is refused.
+- [ ] Timeline: open the Incidents page in a browser on a staging org, page through a 50 event incident and compare with the API.
+- [ ] Export and deletion: confirm the four new keys in `config.json` (no secret fields) and empty tables after a deletion.
+- [ ] Counsel: complete the alarm-monitoring review listed in COMPLIANCE.md before enabling for any real customer.

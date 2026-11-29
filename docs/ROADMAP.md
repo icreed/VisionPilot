@@ -85,7 +85,7 @@ Status: built behind feature flags and tested on SQLite with fakes. Open: counse
 | Natural-language trigger setup | planned |
 | Semantic search over footage | planned |
 | Evaluation harness: precision, recall, cost per alert | planned |
-| Alarm-monitoring integration and incident timelines | planned |
+| Alarm-monitoring integration and incident timelines | built behind flags, off by default, legal review outstanding |
 | Custom detectors from examples | planned |
 
 ## Ordering rationale

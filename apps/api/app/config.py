@@ -126,6 +126,15 @@ class Settings(BaseSettings):
     #: An endpoint is switched off after this many failed deliveries in a row.
     WEBHOOK_DISABLE_AFTER_FAILURES: Annotated[int, Field(ge=5)] = 50
     WEBHOOK_LOG_RETENTION_DAYS: Annotated[int, Field(ge=1)] = 30
+    #: Incident summarizer. ``template`` is built in, deterministic and offline. Any other value
+    #: is refused at use time until a model-backed provider is implemented.
+    INCIDENT_SUMMARY_PROVIDER: str = "template"
+    #: Alarm-monitoring forwards are tried this many times before they are marked failed.
+    ALARM_FORWARD_MAX_ATTEMPTS: Annotated[int, Field(ge=1, le=12)] = 5
+    #: Delivered and failed forward records are deleted after this many days (held orgs excepted).
+    ALARM_FORWARD_RETENTION_DAYS: Annotated[int, Field(ge=1)] = 365
+    #: Closed incidents (and their summaries) are deleted after this many days (held orgs excepted).
+    INCIDENT_RETENTION_DAYS: Annotated[int, Field(ge=1)] = 730
     #: Per-call model cost rows older than this are deleted daily (the margin report is monthly).
     COST_RETENTION_DAYS: Annotated[int, Field(ge=31)] = 400
     #: How long an export package and the links to it stay valid.

@@ -202,6 +202,9 @@ All default off except `feature.consent_notices`. Editable in the admin flags pa
 | `feature.semantic_search` | `/api/search/*` and the embedding sweep for the organisation. Off: 404 and no new embeddings (stored ones are kept) |
 | `feature.eval_harness` | `/api/eval/*` evaluation sets, items and runs. Off: 404 and `make eval` is unaffected (it needs no flag or database). Stored results are kept |
 | `feature.custom_detectors` | `/api/detectors/*`. Off: 404. Validation also needs `feature.eval_harness` (409 without it). Published detectors stay stored but are not listed while off |
+| `feature.incidents` | `/api/incidents/*` incidents, timelines and suggested summaries. Off: 404. Stored incidents are kept and the daily prune still applies |
+| `feature.alarm_monitoring` | `/api/monitoring/*` receivers and forwards, and the 15 second forward sweep for the organisation. Off: 404, new forwards refused and pending forwards cancelled. Risky, default off, legal review outstanding |
+| `kill.alarm_forwarding` | Global emergency stop for forwarding to monitoring services. On is normal. Off cancels pending forwards at the next sweep and refuses new ones in every organisation. Read uncached, so it takes effect without waiting for the flag cache |
 | `feature.privacy_masking` | `/api/sources/{id}/masks` editing. Existing masks keep applying when off |
 | `feature.consent_notices` | Consent and signage notice in the camera wizard and Data and privacy page |
 | `feature.metrics` | `GET /metrics` (default off; also needs `METRICS_TOKEN` or `METRICS_ALLOWED_NETWORKS`) |

@@ -2272,3 +2272,127 @@ class EvalRun(Base):
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), default=_now, nullable=False
     )
+
+
+class Incident(Base):
+    """A group of events a person treats as one occurrence (P6-07).
+
+    The grouping, title and status are human input. ``summary`` is a model suggestion: it stays
+    ``suggested`` until a person accepts it, and it is never sent anywhere by itself.
+    """
+
+    __tablename__ = "incidents"
+    __table_args__ = (sa.Index("ix_incidents_org_opened", "org_id", "opened_at", "id"),)
+
+    id: Mapped[str] = _id_column("inc")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    #: open | closed
+    status: Mapped[str] = mapped_column(sa.String(12), default="open", nullable=False)
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    opened_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Suggested summary text. Built from sanitised data, never trusted as instructions.
+    summary: Mapped[str | None] = mapped_column(sa.String(1200))
+    #: none | suggested | accepted | rejected
+    summary_status: Mapped[str] = mapped_column(sa.String(12), default="none", nullable=False)
+    summary_provider: Mapped[str | None] = mapped_column(sa.String(32))
+    summary_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    summary_decided_by: Mapped[str | None] = mapped_column(sa.String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class IncidentEvent(Base):
+    """Membership of an event in an incident. An event can belong to several incidents."""
+
+    __tablename__ = "incident_events"
+    __table_args__ = (
+        sa.UniqueConstraint("incident_id", "event_id", name="uq_incident_events"),
+        sa.Index("ix_incident_events_org_event", "org_id", "event_id"),
+    )
+
+    id: Mapped[str] = _id_column("ine")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    incident_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False
+    )
+    event_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("events.id", ondelete="CASCADE"), nullable=False
+    )
+    added_by: Mapped[str | None] = mapped_column(sa.String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class MonitoringIntegration(Base, TimestampMixin):
+    """Where a tenant's verified alerts may be forwarded: a licensed monitoring service (P6-06).
+
+    ``secret_encrypted`` is the AES-GCM sealed signing secret, the same scheme as outbound
+    webhooks. It is never returned after creation or written to the export.
+    """
+
+    __tablename__ = "monitoring_integrations"
+    __table_args__ = (sa.Index("ix_monitoring_integrations_org", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("mon")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    #: json | contact_id | sia_dcs
+    format: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    url: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    secret_encrypted: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    #: Account number assigned by the monitoring service.
+    account: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    enabled: Mapped[bool] = mapped_column(default=False, nullable=False)
+    consecutive_failures: Mapped[int] = mapped_column(default=0, nullable=False)
+    disabled_reason: Mapped[str | None] = mapped_column(sa.String(200))
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+
+
+class MonitoringForward(Base):
+    """One verified alert forwarded to one integration. The delivery log and the dedupe record."""
+
+    __tablename__ = "monitoring_forwards"
+    __table_args__ = (
+        # One forward per (integration, event): a repeated request cannot alert twice.
+        sa.UniqueConstraint("integration_id", "event_id", name="uq_monitoring_forwards_event"),
+        sa.Index("ix_monitoring_forwards_org_created", "org_id", "created_at", "id"),
+        sa.Index("ix_monitoring_forwards_due", "status", "next_attempt_at"),
+    )
+
+    id: Mapped[str] = _id_column("mfw")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    integration_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("monitoring_integrations.id", ondelete="CASCADE"), nullable=False
+    )
+    event_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("events.id", ondelete="CASCADE"), nullable=False
+    )
+    incident_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: pending | delivered | failed | cancelled
+    status: Mapped[str] = mapped_column(sa.String(12), default="pending", nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    #: ``feedback`` or ``acknowledgement``: how a person verified the alert.
+    verified_via: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    requested_by: Mapped[str | None] = mapped_column(sa.String(32))
+    attempts: Mapped[int] = mapped_column(default=0, nullable=False)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    last_status_code: Mapped[int | None]
+    last_error: Mapped[str | None] = mapped_column(sa.String(300))
+    delivered_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )

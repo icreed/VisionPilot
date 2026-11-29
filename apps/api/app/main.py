@@ -39,6 +39,7 @@ from .routers import (
     admin_compliance,
     admin_console,
     admin_views,
+    alarm_monitoring,
     auth,
     billing,
     camera_alerts,
@@ -56,6 +57,7 @@ from .routers import (
     flags,
     health,
     impersonation,
+    incidents,
     invites,
     metrics,
     nl_setup,
@@ -258,6 +260,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             accounting=accounting,
             redis=bus.client,
             email=app.state.email_sender,
+            flags=app.state.flags,
         )
         scheduler = AsyncIOScheduler(timezone="UTC")
         scheduler.add_job(
@@ -411,6 +414,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_instances=1,
         )
         scheduler.add_job(
+            traced(sweeps.deliver_alarm_forwards),
+            IntervalTrigger(seconds=15),
+            id="alarm-forward-delivery",
+            max_instances=1,
+        )
+        scheduler.add_job(
             traced(sweeps.prune_discoveries),
             IntervalTrigger(hours=1),
             id="discovery-prune",
@@ -542,6 +551,8 @@ def create_app() -> FastAPI:
         semantic_search.router,
         eval_harness.router,
         custom_detectors.router,
+        incidents.router,
+        alarm_monitoring.router,
         invites.router,
         catalog.router,
         sources.router,

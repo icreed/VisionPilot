@@ -18,6 +18,7 @@ const DEVICES_NAV = { href: '/devices', label: 'Devices' };
 const CONNECTORS_NAV = { href: '/connectors', label: 'Connectors' };
 const RULES_NAV = { href: '/rules', label: 'Rules' };
 const SENSORS_NAV = { href: '/sensors', label: 'Sensors' };
+const INCIDENTS_NAV = { href: '/incidents', label: 'Incidents' };
 const SECURITY_NAV = { href: '/settings/security', label: 'Security' };
 const TEAM_NAV = { href: '/settings/team', label: 'Team' };
 const USAGE_NAV = { href: '/settings/usage', label: 'Usage' };
@@ -87,6 +88,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
     ...(showDevices ? [DEVICES_NAV] : []),
     ...(showConnectors ? [CONNECTORS_NAV] : []),
     ...(showRules ? [RULES_NAV, SENSORS_NAV] : []),
+    ...(flags['feature.incidents'] === true ? [INCIDENTS_NAV] : []),
     ...(showNotifications ? [NOTIFICATIONS_NAV] : []),
     ...(showUsage ? [USAGE_NAV] : []),
     ...(showSecurity ? [SECURITY_NAV] : []),

@@ -45,7 +45,11 @@ from ..models import (
     EventEmbedding,
     EventMedia,
     FewshotExample,
+    Incident,
+    IncidentEvent,
     LegalHold,
+    MonitoringForward,
+    MonitoringIntegration,
     NlDraft,
     Organization,
     PrivacyMask,
@@ -275,6 +279,14 @@ async def build_config(session: AsyncSession, org_id: str) -> dict[str, Any]:
         "evalRuns": await _rows(session, EvalRun, EvalRun.org_id == org_id),
         "customDetectors": await _rows(session, CustomDetector, CustomDetector.org_id == org_id),
         "detectorExamples": await _rows(session, DetectorExample, DetectorExample.org_id == org_id),
+        "incidents": await _rows(session, Incident, Incident.org_id == org_id),
+        "incidentEvents": await _rows(session, IncidentEvent, IncidentEvent.org_id == org_id),
+        "monitoringIntegrations": await _rows(
+            session, MonitoringIntegration, MonitoringIntegration.org_id == org_id
+        ),
+        "monitoringForwards": await _rows(
+            session, MonitoringForward, MonitoringForward.org_id == org_id
+        ),
         "apiKeys": await _rows(session, PublicApiKey, PublicApiKey.org_id == org_id),
         "webhookEndpoints": await _rows(session, WebhookEndpoint, WebhookEndpoint.org_id == org_id),
         "connectorDiscoveries": await _rows(

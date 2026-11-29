@@ -276,6 +276,16 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         enabled=False,
     ),
     _feature(
+        "feature.incidents",
+        "Incidents, time-ordered incident timelines and suggested summaries, per organisation",
+        enabled=False,
+    ),
+    _feature(
+        "feature.alarm_monitoring",
+        "Forward human-verified alerts to a licensed monitoring service (not a monitoring center)",
+        enabled=False,
+    ),
+    _feature(
         "feature.metrics",
         "Prometheus metrics at /metrics (also needs METRICS_TOKEN or METRICS_ALLOWED_NETWORKS)",
         enabled=False,
@@ -325,6 +335,13 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         True,
     ),
     FlagDefault("kill.ota", "kill_switch", "Emergency stop for firmware updates", True, True),
+    FlagDefault(
+        "kill.alarm_forwarding",
+        "kill_switch",
+        "Emergency stop for forwarding alerts to monitoring services",
+        True,
+        True,
+    ),
 )
 
 _DEFAULTS_BY_KEY = {d.key: d for d in DEFAULT_FLAGS}

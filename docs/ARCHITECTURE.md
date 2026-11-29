@@ -309,6 +309,14 @@ metrics and the identity denylist, so `make eval` and the API share one implemen
 published only from a passing run of its current revision plus an admin confirm, and the result
 is a tenant-only preset, not a registry entry.
 
+**Incidents group, forwards need a person.** `services/incidents.py` joins events, media,
+feedback, action deliveries, device commands and forwards into one time-ordered, org scoped,
+cursor paginated timeline and produces suggested summaries through a provider interface.
+`services/alarm_monitoring.py` queues a forward only for an event a person verified, re-checks
+that before each send, and sends through the SSRF guarded webhook sender with the same signature
+scheme. `visionpilot_core.alarm_formats` is the pure Contact ID and SIA DCS encoder. The
+platform sends verified alerts to a licensed third party and is not itself a monitoring center.
+
 **No autonomous offensive capability.** The platform will not implement actions whose
 purpose is to cause physical harm to a person. Beyond principle this is unsellable: no
 insurer underwrites autonomous force and it creates criminal exposure for the operator.

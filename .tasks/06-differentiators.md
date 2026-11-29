@@ -12,9 +12,11 @@ Phase 6. Builds on event data and feedback from earlier phases. Sources: ROADMAP
   - Accept: frames and descriptions embedded in pgvector, tenant filtered, cursor paginated.
 - [x] **P6-05** Evaluation harness. Source: FEATURES.md, Evaluation harness.
   - Accept: labelled clips run through a trigger configuration and report precision, recall and cost per alert.
-- [ ] **P6-06** Alarm-monitoring integration. Source: FEATURES.md, Alarm monitoring; COMPLIANCE.md.
+- [x] **P6-06** Alarm-monitoring integration. Source: FEATURES.md, Alarm monitoring; COMPLIANCE.md.
   - Accept: verified alerts forward to a licensed monitoring service by API or SIA/Contact ID.
-- [ ] **P6-07** Incident timelines. Source: FEATURES.md, Alarm monitoring.
+  - Built (backend, `feature.alarm_monitoring` default off, `kill.alarm_forwarding`): only human-verified events, explicit confirm per forward, signed SSRF-guarded HTTPS delivery with retries and dedupe, Contact ID and SIA DCS encoders. Not a monitoring center, legal review outstanding, tested against a fake receiver only.
+- [x] **P6-07** Incident timelines. Source: FEATURES.md, Alarm monitoring.
   - Accept: one view per incident joins detections, frames, notifications, acknowledgements, device commands and acks in time order.
+  - Built (`feature.incidents` default off): grouping, merged cursor-paginated timeline, suggested summaries (provider interface, offline template provider), minimal web page. Cross-camera tracking is not listed in phase 6 (P4-04 and P4-05 cover cross-camera fusion).
 - [x] **P6-08** Custom detectors. Source: FEATURES.md, Custom detectors.
   - Accept: positive and negative examples build a few-shot detector, validated through the evaluation harness, offered as a tenant preset. Trained classifier later.

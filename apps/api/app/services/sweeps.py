@@ -29,11 +29,13 @@ from ..models import (
     TriggerAction,
 )
 from . import (
+    alarm_monitoring,
     compliance,
     connectors,
     costs,
     evaluation,
     feedback_learning,
+    incidents,
     metering,
     oncall,
     semantic_search,
@@ -72,7 +74,9 @@ class Sweeps:
         accounting=None,  # noqa: ANN001
         redis=None,  # noqa: ANN001
         email=None,  # noqa: ANN001
+        flags=None,  # noqa: ANN001
     ) -> None:
+        self.flags = flags
         self.email = email
         self.accounting = accounting
         self.redis = redis
@@ -502,6 +506,19 @@ class Sweeps:
         finally:
             self._release("webhooks")
 
+    async def deliver_alarm_forwards(self) -> None:
+        """Every 15s: send due alarm-monitoring forwards, or cancel them when switched off."""
+        if self.flags is None or not self._claim("alarm-forwards"):
+            return
+        try:
+            await alarm_monitoring.deliver_due(
+                webhooks.https_sender, alarm_monitoring.make_gate(self.flags)
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.error("alarm forward sweep failed: %s", exc)
+        finally:
+            self._release("alarm-forwards")
+
     async def prune_webhook_log(self) -> None:
         """Daily: drop finished deliveries past the log retention."""
         if not self._claim("webhook-prune"):
@@ -528,6 +545,12 @@ class Sweeps:
                 runs = await evaluation.prune_runs(session)
                 if runs:
                     log.info("pruned %d expired evaluation run(s)", runs)
+                closed = await incidents.prune_closed(session)
+                if closed:
+                    log.info("pruned %d expired incident(s)", closed)
+                forwards = await alarm_monitoring.prune_forwards(session)
+                if forwards:
+                    log.info("pruned %d expired alarm forward record(s)", forwards)
         except Exception as exc:  # noqa: BLE001
             log.error("few-shot prune failed: %s", exc)
         finally:
