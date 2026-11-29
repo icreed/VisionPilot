@@ -537,7 +537,7 @@ class Sweeps:
                 if session.get_bind().dialect.name != "postgresql":
                     return
                 now = datetime.now(UTC)
-                for statement in metering.partition_statements(now.year, now.month, 14):
+                for statement in metering.safe_partition_statements(now.year, now.month, 14):
                     await session.execute(sa.text(statement))
         except Exception as exc:  # noqa: BLE001
             log.error("usage partition maintenance failed: %s", exc)

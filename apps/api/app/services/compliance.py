@@ -18,7 +18,7 @@ import tempfile
 import zipfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -62,6 +62,10 @@ STALE_RUNNING = timedelta(minutes=30)
 
 class StorageLike(Protocol):
     async def put_bytes(self, key: str, body: bytes, content_type: str) -> None: ...
+
+    async def put_file(self, key: str, fileobj: IO[bytes], content_type: str) -> None:
+        """Streaming upload. Exports use this so an archive is never held as one bytes object."""
+        ...
 
     async def get_bytes(self, key: str) -> bytes: ...
 
@@ -340,7 +344,7 @@ async def run_export(export_id: str, storage: StorageLike) -> None:
                 archive.writestr("media_manifest.json", json.dumps(manifest, indent=2))
             size_bytes = spool.tell()
             spool.seek(0)
-            await storage.put_bytes(key, spool.read(), "application/zip")
+            await storage.put_file(key, spool, "application/zip")
         async with session_scope() as session:
             export = await session.get(DataExport, export_id)
             if export is not None:

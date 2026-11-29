@@ -49,7 +49,7 @@ How the product answers a request. The organisation owner or an admin acts for t
 
 | Right | GDPR | CCPA / CPRA | How it is met |
 |---|---|---|---|
-| Access and portability | Art. 15, 20 | Right to know | Tenant export (`feature.tenant_export`): a ZIP of events (JSON lines), configuration (organisation, users, cameras, zones, triggers, actions, devices, masks, API key and webhook metadata) and a media manifest with the media files up to a size cap. Link valid for minutes, package deleted after 7 days. |
+| Access and portability | Art. 15, 20 | Right to know | Tenant export (`feature.tenant_export`): a ZIP of events (JSON lines), configuration (organisation, users, cameras, zones, triggers, actions, devices, masks, API key and webhook metadata) and a media manifest with the media files up to a size cap. Link valid for minutes, package deleted after 7 days. The package is uploaded from a spooled file in chunks, not held in memory as one object. Scheduling deletion also needs an authenticator or recovery code when the owner has two-factor enrolled. |
 | Erasure | Art. 17 | Right to delete | Tenant deletion (`feature.tenant_deletion`): owner confirms with slug and password, 14 day grace period (`DELETION_GRACE_DAYS`) in which it can be cancelled, then objects and rows are hard deleted, a receipt is emailed, and the audit log keeps one tombstone with an opaque org id. Individual user removal from the team list is separate. |
 | Rectification | Art. 16 | Right to correct | Users edit their name and email in the account; org settings are editable by admins. |
 | Restriction, objection | Art. 18, 21 | Opt out of sale or sharing | We do not sell or share data. Admins can pause a camera, disable a trigger or apply a privacy mask. |

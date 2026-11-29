@@ -64,6 +64,34 @@ def partition_statements(year: int, month: int, months: int) -> list[str]:
     return out
 
 
+def safe_partition_statements(year: int, month: int, months: int) -> list[str]:
+    """Like ``partition_statements`` but safe when ``usage_meter_default`` already holds rows
+    for a month being created (Postgres refuses to attach a partition that overlaps them).
+
+    Run all statements in one transaction. The default partition is locked against writers
+    first, then for each month: copy its rows to a temp table, delete them from the default
+    partition, create the partition, and insert the rows back (they route to the new
+    partition). Nothing is visible half done, and a failure rolls everything back. Postgres only.
+    """
+    out = ["LOCK TABLE usage_meter_default IN EXCLUSIVE MODE"]
+    index = year * 12 + (month - 1)
+    for offset in range(months):
+        y, m = divmod(index + offset, 12)
+        ny, nm = divmod(index + offset + 1, 12)
+        start, end = f"{y}{m + 1:02d}", f"{ny}{nm + 1:02d}"
+        window = f"period >= '{start}' AND period < '{end}'"
+        temp = f"usage_meter_move_{start}"
+        out += [
+            f"CREATE TEMP TABLE {temp} ON COMMIT DROP AS "
+            f"SELECT * FROM usage_meter_default WHERE {window}",
+            f"DELETE FROM usage_meter_default WHERE {window}",
+            f"CREATE TABLE IF NOT EXISTS usage_meter_{start} PARTITION OF usage_meter "
+            f"FOR VALUES FROM ('{start}') TO ('{end}')",
+            f"INSERT INTO usage_meter SELECT * FROM {temp}",
+        ]
+    return out
+
+
 class CounterBuffer(Protocol):
     async def add(self, key: Key, amount: int) -> None: ...
 

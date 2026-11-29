@@ -123,24 +123,85 @@ class TestConstraints:
                 await conn.execute(sa.text("INSERT INTO vp_check VALUES (0)"))
             await conn.rollback()
 
-    @pytest.mark.xfail(
-        reason=(
-            "Enum columns use native_enum=False, but SQLAlchemy 2 defaults create_constraint to "
-            "False, so no CHECK is created. Passing means the schema gained real CHECKs."
-        ),
-        strict=False,
-    )
-    async def test_enum_columns_have_check_constraints(self, pg: AsyncEngine) -> None:
+    async def test_phase5_enum_columns_have_check_constraints(self, pg: AsyncEngine) -> None:
+        """The migration f8b0d2e4a678 adds one CHECK per enum-like phase 5 column."""
+        from test_phase5_schema import migration
+
         async with pg.connect() as conn:
-            count = (
+            found = {
+                row[0]: row[1]
+                for row in (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint"
+                            " WHERE contype = 'c' AND conname LIKE 'ck\\_%\\_values'"
+                        )
+                    )
+                ).all()
+            }
+        for table, column, values in migration.CHECKS:
+            definition = found.get(migration.constraint_name(table, column))
+            assert definition is not None, f"missing CHECK on {table}.{column}"
+            assert all(f"'{v}'" in definition for v in values)
+
+    async def test_check_rejects_a_value_outside_the_set(self, pg: AsyncEngine) -> None:
+        with pytest.raises(IntegrityError):
+            async with pg.begin() as conn:
                 await conn.execute(
                     sa.text(
-                        "SELECT count(*) FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid"
-                        " WHERE c.contype = 'c' AND t.relname = 'users'"
-                    )
+                        "INSERT INTO model_costs (id, org_id, kind, calls, cost_micros, created_at)"
+                        " VALUES (:i, 'org_x', 'bogus', 1, 0, now())"
+                    ),
+                    {"i": f"mco_{uuid.uuid4().hex[:20]}"},
                 )
-            ).scalar_one()
-        assert count > 0
+
+
+class TestUsagePartitions:
+    async def test_partition_is_created_over_rows_already_in_default(self, pg: AsyncEngine) -> None:
+        from app.services.metering import safe_partition_statements
+
+        period = "209901"
+        org = f"org_{uuid.uuid4().hex[:20]}"
+        try:
+            async with pg.begin() as conn:
+                await conn.execute(
+                    sa.text(
+                        "INSERT INTO usage_meter (period, org_id, metric, dimension, value, updated_at)"
+                        " VALUES (:p, :o, 'frames', '', 7, now())"
+                    ),
+                    {"p": period, "o": org},
+                )
+                where = (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT tableoid::regclass::text FROM usage_meter WHERE org_id = :o"
+                        ),
+                        {"o": org},
+                    )
+                ).scalar_one()
+            assert where == "usage_meter_default"
+            async with pg.begin() as conn:
+                for statement in safe_partition_statements(2099, 1, 1):
+                    await conn.execute(sa.text(statement))
+            async with pg.connect() as conn:
+                row = (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT tableoid::regclass::text, value FROM usage_meter"
+                            " WHERE org_id = :o"
+                        ),
+                        {"o": org},
+                    )
+                ).one()
+            assert tuple(row) == ("usage_meter_209901", 7)
+            # Running it again is harmless.
+            async with pg.begin() as conn:
+                for statement in safe_partition_statements(2099, 1, 1):
+                    await conn.execute(sa.text(statement))
+        finally:
+            async with pg.begin() as conn:
+                await conn.execute(sa.text("DELETE FROM usage_meter WHERE org_id = :o"), {"o": org})
+                await conn.execute(sa.text("DROP TABLE IF EXISTS usage_meter_209901"))
 
 
 class TestConcurrency:

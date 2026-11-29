@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from functools import partial
+from typing import IO
 
 import boto3
 from botocore.config import Config
@@ -99,6 +100,23 @@ class Storage:
                 Key=key,
                 Body=body,
                 ContentType=content_type,
+            ),
+        )
+
+    async def put_file(self, key: str, fileobj: IO[bytes], content_type: str) -> None:
+        """Upload from a file object in chunks (multipart for large bodies).
+
+        Memory stays bounded by the transfer chunk size, unlike ``put_bytes``.
+        """
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(
+            None,
+            partial(
+                self._client.upload_fileobj,
+                fileobj,
+                self.bucket,
+                key,
+                ExtraArgs={"ContentType": content_type},
             ),
         )
 

@@ -95,6 +95,19 @@ class TestMetering:
         assert statements[2].endswith("FROM ('202701') TO ('202702')")
         assert all("IF NOT EXISTS" in s for s in statements)
 
+    def test_safe_partition_statements_move_default_rows_first(self) -> None:
+        statements = metering.safe_partition_statements(2026, 12, 2)
+        assert statements[0] == "LOCK TABLE usage_meter_default IN EXCLUSIVE MODE"
+        assert len(statements) == 1 + 4 * 2
+        copy, delete, create, restore = statements[1:5]
+        assert copy.startswith("CREATE TEMP TABLE usage_meter_move_202612 ON COMMIT DROP AS")
+        assert "period >= '202612' AND period < '202701'" in copy
+        assert delete.startswith("DELETE FROM usage_meter_default WHERE period >= '202612'")
+        assert create.endswith("FROM ('202612') TO ('202701')") and "IF NOT EXISTS" in create
+        assert restore == "INSERT INTO usage_meter SELECT * FROM usage_meter_move_202612"
+        # Order matters: copy, delete, create, restore, for each month in turn.
+        assert "usage_meter_move_202701" in statements[5]
+
     async def test_batched_increments_aggregate_in_one_flush(self, session_factory) -> None:  # noqa: ANN001
         meter = Meter()
         for _ in range(250):

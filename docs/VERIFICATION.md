@@ -125,7 +125,7 @@ Tested here: metrics text rendering and escaping, the `/metrics` flag, token and
 - [ ] `docker compose -f docker-compose.prod.yml --env-file .env.production config`, then `up`: the `migrate` service completes first, `api` health check passes, and a missing required variable stops startup.
 - [ ] Kubernetes: `kubectl apply --dry-run=server -k deploy/k8s`, run `migrate-job.yaml`, roll out, kill a pod and watch readiness. Confirm the network policy namespace labels match the cluster. The images run as root, so no `runAsNonRoot` is set.
 - [ ] CI: push the branch and confirm the `python`, `postgres` and `web` jobs run. The workflow has never executed. The `postgres` job must run `alembic upgrade head` on an empty database, which has not been tried on Postgres for the newest migrations.
-- [ ] Postgres tests: `DATABASE_URL=postgresql+asyncpg://... make test-pg`. Expect the xfail `test_enum_columns_have_check_constraints` to xfail: enum columns declared `native_enum=False` have no CHECK constraint because SQLAlchemy 2 defaults `create_constraint` to False and the migrations do not add one. Decide whether to add real CHECKs (a migration) or fix the wording in README and conftest. The full suite is not run on Postgres because the fixtures build SQLite databases.
+- [ ] Postgres tests: `DATABASE_URL=postgresql+asyncpg://... make test-pg`. `test_phase5_enum_columns_have_check_constraints`, `test_check_rejects_a_value_outside_the_set` and `TestUsagePartitions` are real tests now (the xfail is gone) and have never run. The full suite is not run on Postgres because the fixtures build SQLite databases.
 - [ ] Load tests: every scenario in `tools/loadtest/run.py` and `sessions.k6.js` against staging. None has run, so every number in SCALABILITY.md is still an assumption. The ingest and burst scenarios need a seeded tenant, a real frame key, and running consumers. The failover scenario needs an operator to break each component.
 - [ ] The one skipped test in `make test-py` (`test_hog_detector_runs_and_finds_nothing_in_a_flat_image` in the connector tests) is skipped by design when the installed OpenCV has no `HOGDescriptor`. It is an environment condition, not a pending feature, and it should run in an environment with full OpenCV.
 
@@ -152,14 +152,37 @@ Fixed in code: fake billing refused in production, HTTP/HLS redirect and playlis
 
 Not fixed, and why:
 
-- [ ] Export archive is still built in the API process. Streaming to object storage on a worker needs a worker deployment and a real object store to test.
-- [ ] Postgres partition creation over a populated default partition, and enum CHECK constraints: need a Postgres run (CI job exists, never executed here).
+- [x] Export archive upload (issue 8): `run_export` now hands the spooled zip to `storage.put_file`, which calls boto3 `upload_fileobj` in a thread (multipart, bounded memory), instead of `put_bytes(spool.read())`. Tested with a fake that fails if `put_bytes` is used and reads the file in 4 KiB chunks. Still open: `upload_fileobj` has never run against a real S3 or MinIO, and the zip is still built by the process that runs the sweep (see the worker note in docs/SCALABILITY.md).
+- [x] Partition creation over a populated default partition (issue 13a): `metering.safe_partition_statements` locks the default partition, copies the month's rows to a temp table, deletes them, creates the partition and inserts them back, all in the sweep's one transaction. The SQL text is unit tested; `TestUsagePartitions` in `apps/api/tests/test_postgres.py` exercises it on Postgres. That pg test has never run here.
+- [x] Enum CHECK constraints (issue 13b): migration `f8b0d2e4a678` adds CHECKs on Postgres for `one_time_tokens.purpose`, `org_plan_state.status`, `billing_events.outcome`, `model_costs.kind`, `webhook_deliveries.status`, `data_exports.status` and `deletion_requests.status`, and is a no-op on SQLite. Verified here: single head, `upgrade head`, `downgrade -1`, `upgrade head` on a temporary SQLite database, the statement text, and that the value sets match `TokenPurpose` and `ModelUsage.kind`. Not verified: running it on Postgres. Check existing rows first (`SELECT DISTINCT status FROM data_exports` and so on) because ADD CONSTRAINT fails on rows outside the set. Older enum columns (events, sources, devices) still have no CHECK; that is outside the phase 5 scope of this fix.
 - [ ] Connection test DNS rebinding and ffmpeg's own name lookup: the pre-flight vets every redirect hop and playlist entry (two playlist levels), but ffmpeg resolves names again. Closing it needs an egress-restricted worker. RTSP server-side redirects are unchecked against the pinned ffmpeg version. The new vetting has run only against a mock transport.
 - [ ] Network policy still admits `monitoring` to the whole API port and has no egress policy; images run as root.
 - [x] `/compliance/status` stays ungated (decision recorded in docs/SECURITY.md): it is member-only, returns static facts plus the consent flag value, and the UI needs it to learn whether to show notices. No gap found.
 - [x] Regression tests for the review fixes (2FA throttle, deletion second factor, reset mail after the response, public API failure throttle, admin compliance, consent and camera alert flag gates, saved HLS connection test flag, concurrent webhooks) are in `apps/api/tests/test_review_hardening.py` and `test_review_hardening2.py`. Reverting each fix by hand made at least one test fail (checked for the reset mail, webhook concurrency, deletion second factor, public throttle and camera alert kinds).
 - [ ] `apps/web/src/app/api/session/refresh/route.ts` (5xx keeps cookies, 401/403 clears them) is code-reviewed and type-checked only: `apps/web` has no test runner.
 - [ ] Public API key lookup still costs one query per attempt before the per-IP failure throttle trips (30 per minute, 100 per hour).
+
+### Review v1 issues and where each ended up
+
+| # | Issue | Resolution | Test |
+| --- | --- | --- | --- |
+| 1 | Fake billing in production | Settings validator rejects it; env template sets stripe | `test_review_hardening.py` |
+| 2 | SSRF via HLS/MJPEG redirects and playlists | Every hop and playlist entry vetted; DNS rebinding and ffmpeg's own lookup stay open (above) | `test_review_hardening.py`, mock transport only |
+| 3 | Cookie wipe on upstream 5xx | Route clears cookies only on 401/403 | Code reviewed and type checked only: `apps/web` has no test runner |
+| 4 | No 2FA failure throttle | 5 failures wait 5 minutes, 10 in an hour wait one hour | `test_review_hardening2.py` |
+| 5 | Reset request timing | Mail sent from a background task | `test_review_hardening2.py` (observes send starts after the response finishes) |
+| 6 | Unbounded `model_costs` | Prune sweep, `COST_RETENTION_DAYS` | `test_review_hardening.py` |
+| 7 | Serial webhooks | Concurrent, one in flight per endpoint | `test_review_hardening2.py` (timing with a fake sender) |
+| 8 | Export in memory | `put_file` streaming upload | `test_public_api_compliance.py` |
+| 9 | Ignored billing events lost | Retried on redelivery | `test_review_hardening.py` |
+| 10 | Public API key throttle | Per-IP failure tiers (30 a minute, 100 an hour) | `test_review_hardening2.py` |
+| 11 | Flag gating gaps | Admin compliance, consent acknowledgement, per-kind alerts, saved HLS test; `/compliance/status` deliberately ungated | `test_review_hardening2.py` |
+| 12 | Deletion without second factor | Code or recovery code required with 2FA enrolled | `test_review_hardening2.py` |
+| 13 | Partition and CHECK | See above | text and SQLite tests here; pg tests never run |
+
+### Phase 5 flag audit
+
+Every `feature.*` flag named in docs/FEATURES.md and `.tasks/05-production-basics.md` is registered in `flags.py` (checked by comparing the two lists). The Status lines of P5-01 to P5-31 were not re-verified line by line beyond the tests that exist; gaps already recorded there (P5-09, P5-26, P5-29, P5-30, P5-31) are unchanged and no new small gap was found, so nothing new was built.
 
 ## Unclosed items and why
 
@@ -178,5 +201,5 @@ Not fixed, and why:
 | P4 UI and evaluator load | Needs a browser, Postgres and Redis. |
 | P5-14 to P5-17 on Postgres and Stripe | No Postgres, Redis or processor account here. See the section above. |
 | P5-18 to P5-24, P5-30 on real infrastructure | No receiver, Redis, object store, Postgres, ffmpeg or browser here. See the section above. Legal documents are drafts and need counsel. |
-| P5-26 tracing, P5-29 Postgres CI run | Written and syntax checked; never executed (no collector, no CI runner, no Postgres). P5-25, P5-27, P5-28 are ticked on existing, statically tested artefacts only. See the operations section above. |
+| P5-26 tracing, P5-29 Postgres CI run (now also the partition move and CHECK tests) | Written and syntax checked; never executed (no collector, no CI runner, no Postgres). P5-25, P5-27, P5-28 are ticked on existing, statically tested artefacts only. See the operations section above. |
 | Phase 6 | Out of scope for this task. |

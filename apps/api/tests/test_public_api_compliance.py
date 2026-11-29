@@ -71,9 +71,14 @@ class FakeStorage:
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.signed: list[tuple[str, int]] = []
+        self.put_file_calls = 0
 
     async def put_bytes(self, key: str, body: bytes, content_type: str) -> None:
         self.objects[key] = body
+
+    async def put_file(self, key: str, fileobj, content_type: str) -> None:  # noqa: ANN001
+        self.put_file_calls += 1
+        self.objects[key] = fileobj.read()
 
     async def get_bytes(self, key: str) -> bytes:
         return self.objects[key]
@@ -839,6 +844,39 @@ class TestExport:
         assert "password_hash" not in raw and "encrypted_url" not in raw and "$2b$" not in raw
         assert config["cameras"][0]["name"] == "Front Gate"
 
+    async def test_archive_is_streamed_never_passed_as_bytes(
+        self, client, seeded, session_factory
+    ) -> None:  # noqa: ANN001
+        class StreamOnly(FakeStorage):
+            def __init__(self) -> None:
+                super().__init__()
+                self.chunks: list[int] = []
+
+            async def put_bytes(self, key: str, body: bytes, content_type: str) -> None:
+                raise AssertionError("the archive must not be passed as one bytes object")
+
+            async def put_file(self, key: str, fileobj, content_type: str) -> None:  # noqa: ANN001
+                self.put_file_calls += 1
+                parts = []
+                while chunk := fileobj.read(4096):
+                    self.chunks.append(len(chunk))
+                    parts.append(chunk)
+                self.objects[key] = b"".join(parts)
+
+        await make_event(session_factory, seeded, media_key="o/frame.jpg")
+        storage = StreamOnly()
+        storage.objects["o/frame.jpg"] = b"JPEG" * 5000
+        async with session_factory() as session:
+            export = await compliance.create_export(session, seeded["org_id"], None)
+            await session.commit()
+            export_id = export.id
+        await compliance.run_export(export_id, storage)
+        async with session_factory() as session:
+            row = await session.get(DataExport, export_id)
+        assert row is not None and row.status == "ready", row and row.error
+        assert storage.put_file_calls == 1 and max(storage.chunks) <= 4096
+        assert row.size_bytes == sum(storage.chunks)
+
     async def test_export_is_org_scoped(
         self, client, seeded, auth, flags_on, session_factory
     ) -> None:  # noqa: ANN001
@@ -901,7 +939,7 @@ class TestExport:
 
     async def test_failed_export_is_recorded(self, client, seeded, session_factory) -> None:  # noqa: ANN001
         class Broken(FakeStorage):
-            async def put_bytes(self, key: str, body: bytes, content_type: str) -> None:
+            async def put_file(self, key: str, fileobj, content_type: str) -> None:  # noqa: ANN001
                 raise RuntimeError("disk full")
 
         async with session_factory() as session:
