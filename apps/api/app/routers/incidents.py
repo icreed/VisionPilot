@@ -19,7 +19,7 @@ from visionpilot_core.schema import CamelModel
 from ..deps import AdminDep, ClientIpDep, CurrentUserDep, SessionDep, require_flag
 from ..models import Incident
 from ..pagination import Page, paginate
-from ..services import audit
+from ..services import ai_controls, audit
 from ..services import incidents as inc
 from ..services.metering import INCIDENT_SUMMARIES
 
@@ -282,6 +282,7 @@ async def suggest_summary(
         row = await inc.get_incident(session, user.org_id, incident_id)
     except inc.IncidentError as exc:
         raise _http(exc) from None
+    await ai_controls.ensure_allowed(session, user.org_id)
     decision = await request.app.state.rate_limiter.check(
         f"incident-summary:{user.org_id}", inc.SUMMARIES_PER_HOUR, 3600.0, fail_closed=True
     )

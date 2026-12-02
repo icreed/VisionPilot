@@ -330,7 +330,7 @@ Checklists to run on real infrastructure:
 
 What ran: SQLite tests in `apps/api/tests/test_admin_ai.py`. Flag off 404, member and owner 403, support can read but not write, one row per organization with feedback, detector and cost counts, tenant isolation of counts, cursor pagination and filters, validation (negative cap, missing reason, unknown org), audit rows with old and new value and reason, a disabled org gets 403 on search and NL drafts and is skipped by the index sweep while another org is unaffected, enabling restores access, and a spend cap computed from model cost plus embedding cost blocks search and indexing once reached. Migration `b8d0f2a4c579` was run upgrade, downgrade, upgrade on SQLite with a single alembic head. The full lint, typecheck, mypy, Python test, firmware and web checks are recorded in the FEAT-008 feature file.
 
-Not exercised: Postgres, a browser (there is no web page for the AI view yet, only the API), a real embedding or model provider reporting real cost (cost per embedding is the `EMBEDDING_COST_MICROS` setting), and concurrent requests racing past a cap.
+Also covered: a disabled or capped org gets 403 on custom detector validation and incident summary suggestions (`TestDetectorAndSummaryControls`). Not exercised: Postgres, a browser (there is no web page for the AI view yet, only the API; the cap is a soft limit, see ADMIN_AND_FLAGS.md), a real embedding or model provider reporting real cost (cost per embedding is the `EMBEDDING_COST_MICROS` setting), and concurrent requests racing past a cap.
 
 Checklists to run on real infrastructure:
 

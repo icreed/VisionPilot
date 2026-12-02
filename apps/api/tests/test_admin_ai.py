@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 from test_admin_security import _audit, _flags, _make_user
+from test_eval_and_detectors import FLAGS as EVAL_FLAGS
+from test_eval_and_detectors import make_detector, make_set
+from test_incidents_alarm import FLAGS as INCIDENT_FLAGS
+from test_incidents_alarm import make_incident, seed_event
 from test_nl_and_search import SEARCH_FLAGS, index, make_events
 from test_notifications import set_flags
 from visionpilot_core.enums import FeedbackVerdict, PlatformRole
@@ -156,3 +160,33 @@ class TestAdminAi:
         assert blocked.status_code == 403 and "spend cap" in blocked.json()["detail"]
         await make_events(session_factory, seeded["org_id"], seeded["source_id"], ["d"])
         assert await index(session_factory, seeded["org_id"]) == 0
+
+
+class TestDetectorAndSummaryControls:
+    async def test_disabled_org_blocked_on_detector_validation_and_summary(
+        self, client, seeded, auth, session_factory
+    ) -> None:  # noqa: ANN001
+        await set_flags(client, session_factory, [*EVAL_FLAGS, *INCIDENT_FLAGS])
+        owner = await auth(seeded["owner_email"])
+        set_id = await make_set(client, owner)
+        did = await make_detector(client, owner)
+        ev = await seed_event(session_factory, seeded["org_id"], seeded["source_id"])
+        iid = await make_incident(client, owner, [ev])
+        validate = f"/api/detectors/{did}/validate"
+        summary = f"/api/incidents/{iid}/summary"
+        for cap in (None, 0):
+            async with session_factory() as session:
+                org = await session.get(Organization, seeded["org_id"])
+                org.ai_disabled = cap is None
+                org.ai_spend_cap_micros = cap
+                await session.commit()
+            r = await client.post(validate, headers=owner, json={"evalSetId": set_id})
+            assert r.status_code == 403, r.text
+            assert (await client.post(summary, headers=owner)).status_code == 403
+        async with session_factory() as session:
+            org = await session.get(Organization, seeded["org_id"])
+            org.ai_spend_cap_micros = None
+            await session.commit()
+        r = await client.post(validate, headers=owner, json={"evalSetId": set_id})
+        assert r.status_code in (200, 201), r.text
+        assert (await client.post(summary, headers=owner)).status_code == 200
