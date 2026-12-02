@@ -100,7 +100,9 @@ class TestReencrypt:
         assert "Retired keys can be removed" in format_report(reports, apply=True).splitlines()[-1]
 
     async def test_row_that_cannot_be_decrypted_is_left_untouched(
-        self, session_factory, seeded  # noqa: ANN001
+        self,
+        session_factory,
+        seeded,  # noqa: ANN001
     ) -> None:
         k1, _ = await _seed_rows(session_factory, seeded)
         # k1 is not in the keyring: the owner's row is unreadable, the legacy row still works
@@ -124,3 +126,37 @@ class TestReencrypt:
         assert values[seeded["owner_email"]] == k1
         assert crypto.key_id_of(values[seeded["member_email"]] or "") == "k3"
         assert "Do not remove a retired key yet" in format_report(reports, apply=True)
+
+
+class TestConcurrentWrite:
+    async def test_row_changed_between_read_and_write_is_skipped(
+        self, session_factory, seeded
+    ) -> None:  # noqa: ANN001
+        await _seed_rows(session_factory, seeded)
+        crypto.configure_keyring("k2", {"k1": OLD_KEY})
+        racing = encrypt_secret("rotated-meanwhile", OLD_KEY)
+
+        async with session_factory() as session:
+            real_execute = session.execute
+            raced: list[bool] = []
+
+            async def execute(stmt, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+                # A rotation lands after the job read its batch, before its first write.
+                if getattr(stmt, "is_update", False) and stmt.table.name == "users" and not raced:
+                    raced.append(True)
+                    async with session_factory() as other:
+                        await other.execute(
+                            sa.update(User)
+                            .where(User.email == seeded["owner_email"])
+                            .values(totp_secret_encrypted=racing)
+                        )
+                        await other.commit()
+                return await real_execute(stmt, *args, **kwargs)
+
+            session.execute = execute  # type: ignore[method-assign]
+            reports = await run(session, apply=True, key_hex=NEW_KEY)
+        users = next(r for r in reports if r.column == "totp_secret_encrypted")
+        assert users.skipped == 1 and users.rewritten == 1
+        assert users.remaining == {"k1": 1}
+        assert (await _totp_values(session_factory))[seeded["owner_email"]] == racing
+        assert "1 row(s) still need re-encryption" in format_report(reports, apply=True)

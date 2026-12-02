@@ -10,7 +10,8 @@ every row still written with it unreadable.
 Columns are found by scanning the models for names ending in ``_encrypted`` plus
 ``encrypted_url``, so a new encrypted column is covered without editing this file. A row that
 cannot be decrypted (for example because its key was already dropped) is counted as ``failed``
-and left untouched.
+and left untouched. The write is conditional on the ciphertext that was read, so a row changed
+meanwhile is counted as ``skipped`` (and in ``remaining``) and the next run handles it.
 """
 
 from __future__ import annotations
@@ -48,6 +49,9 @@ class ColumnReport:
     scanned: int = 0
     rewritten: int = 0
     failed: int = 0
+    #: Rows changed by someone else between the read and the write. Left alone, counted in
+    #: ``remaining``, and picked up by the next run.
+    skipped: int = 0
     #: Rows still on each key id after the run ("legacy" for untagged payloads).
     remaining: Counter[str] = field(default_factory=Counter)
 
@@ -97,8 +101,19 @@ async def run(
                     report.failed += 1
                     report.remaining[key_id_of(payload) or "legacy"] += 1
                     continue
-                await session.execute(sa.update(model).where(pk_col == pk).values({attr: updated}))
-                report.rewritten += 1
+                # Conditional on the value that was read: key rotation and enrolment write these
+                # columns too, and a blind write would restore stale key material.
+                result = await session.execute(
+                    sa.update(model)
+                    .where(pk_col == pk, column == payload)
+                    .values({attr: updated})
+                    .execution_options(synchronize_session=False)
+                )
+                if getattr(result, "rowcount", 0) == 1:
+                    report.rewritten += 1
+                else:
+                    report.skipped += 1
+                    report.remaining[key_id_of(payload) or "legacy"] += 1
             if apply:
                 await session.commit()
         reports.append(report)
@@ -111,7 +126,7 @@ def format_report(reports: list[ColumnReport], *, apply: bool) -> str:
         left = ", ".join(f"{k}={v}" for k, v in sorted(r.remaining.items())) or "none"
         lines.append(
             f"{r.table}.{r.column}: scanned={r.scanned} rewritten={r.rewritten} "
-            f"failed={r.failed} remaining={left}"
+            f"failed={r.failed} skipped={r.skipped} remaining={left}"
         )
     total = sum(sum(r.remaining.values()) for r in reports)
     lines.append(

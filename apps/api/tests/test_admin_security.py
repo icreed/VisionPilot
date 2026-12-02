@@ -248,6 +248,32 @@ class TestRefreshGraceWindow:
             await client.post("/api/auth/refresh", json={"refreshToken": token})
         ).status_code == 401
 
+    async def test_logout_with_a_live_sibling_gets_no_leeway(self, client, seeded) -> None:  # noqa: ANN001
+        first = await self._login(client, seeded)
+        winner = (await client.post("/api/auth/refresh", json={"refreshToken": first})).json()
+        loser = (await client.post("/api/auth/refresh", json={"refreshToken": first})).json()
+        await client.post("/api/auth/logout", json={"refreshToken": winner["refreshToken"]})
+        for token in (first, winner["refreshToken"], loser["refreshToken"]):
+            assert (
+                await client.post("/api/auth/refresh", json={"refreshToken": token})
+            ).status_code == 401
+
+    async def test_repeated_replays_are_capped(self, client, seeded, session_factory) -> None:  # noqa: ANN001
+        first = await self._login(client, seeded)
+        codes = [
+            (await client.post("/api/auth/refresh", json={"refreshToken": first})).status_code
+            for _ in range(4)
+        ]
+        # The winner plus two replays succeed; the next replay is treated as reuse.
+        assert codes == [200, 200, 200, 401]
+        async with session_factory() as session:
+            live = (
+                await session.scalars(
+                    sa.select(RefreshToken).where(RefreshToken.revoked_at.is_(None))
+                )
+            ).all()
+        assert live == []
+
 
 # ------------------------------------------------------------------ breached passwords
 

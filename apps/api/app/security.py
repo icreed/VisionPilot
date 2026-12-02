@@ -230,11 +230,15 @@ async def rotate_refresh_token(
     return pair, user
 
 
+#: Live tokens a family may hold from one rotation race: the winner and two replays.
+_GRACE_MAX_LIVE = 3
+
+
 async def _is_benign_race(session: AsyncSession, record: RefreshToken) -> bool:
     """True when ``record`` was rotated moments ago and its family still has a live token.
 
-    The live-successor check separates rotation from logout and from an earlier family
-    revocation: those leave no unrevoked token behind, so they never qualify.
+    The live-successor check separates rotation from an earlier family revocation, which leaves
+    no unrevoked token behind. Logout revokes the whole family, so it never qualifies either.
     """
     grace = get_settings().REFRESH_REUSE_GRACE_SECONDS
     if grace <= 0 or record.family_id is None or record.revoked_at is None:
@@ -244,16 +248,18 @@ async def _is_benign_race(session: AsyncSession, record: RefreshToken) -> bool:
         revoked_at = revoked_at.replace(tzinfo=UTC)
     if datetime.now(UTC) - revoked_at > timedelta(seconds=grace):
         return False
-    live = await session.execute(
-        sa.select(RefreshToken.id)
+    live = await session.scalar(
+        sa.select(sa.func.count())
+        .select_from(RefreshToken)
         .where(
             RefreshToken.family_id == record.family_id,
             RefreshToken.revoked_at.is_(None),
             RefreshToken.created_at >= revoked_at - timedelta(seconds=1),
         )
-        .limit(1)
     )
-    return live.first() is not None
+    # At least the winner's token; at most the winner plus ``_GRACE_MAX_LIVE - 1`` replays, so a
+    # client retrying in a loop cannot mint tokens without bound (the next one ends the family).
+    return 1 <= int(live or 0) < _GRACE_MAX_LIVE
 
 
 async def revoke_family(session: AsyncSession, family_id: str) -> int:
@@ -267,7 +273,17 @@ async def revoke_family(session: AsyncSession, family_id: str) -> int:
 
 
 async def revoke_refresh_token(session: AsyncSession, token: str) -> None:
-    """Best-effort logout. Silent when the token is already gone."""
+    """Best-effort logout. Silent when the token is already gone.
+
+    Revokes the whole family: tabs sharing a login share a family, and a sibling left live
+    would let a replay of the logged-out token inside the grace window mint a new token.
+    """
+    family_id = await session.scalar(
+        sa.select(RefreshToken.family_id).where(RefreshToken.token_hash == sha256_hex(token))
+    )
+    if family_id is not None:
+        await revoke_family(session, family_id)
+        return
     await session.execute(
         sa.update(RefreshToken)
         .where(

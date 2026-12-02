@@ -101,11 +101,12 @@ async def _check_impersonation(
 ) -> ImpersonationSession:
     """Validate an impersonation token, enforce its limits, and audit the request.
 
-    ``feature.impersonation`` is read on every request, so turning it off ends live sessions.
+    ``feature.impersonation`` is read from the database on every request (not the 30 second
+    snapshot), so turning it off ends live sessions on every replica at once.
     """
     from .services.flags import EvalContext
 
-    if not await request.app.state.flags.is_enabled(
+    if not await request.app.state.flags.is_enabled_uncached(
         session, "feature.impersonation", EvalContext()
     ):
         raise _unauthorised("Impersonation session has ended")
