@@ -25,7 +25,7 @@ FW_SRCS   := $(wildcard $(FIRMWARE)/src/protocol/*.cpp) $(FIRMWARE)/src/safety/s
 .DEFAULT_GOAL := help
 .PHONY: help install install-web install-models infra infra-down db-upgrade db-downgrade \
         db-revision seed mosquitto-config dev-api dev-web dev-ingest dev-inference test test-py test-web firmware-test firmware-vectors \
-        lint fmt typecheck verify clean
+        lint fmt typecheck verify clean reencrypt reencrypt-apply
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -79,6 +79,12 @@ seed: ## Seed a demo tenant, triggers, and model bindings
 
 dev-api: ## Run the API with reload (also runs consumers and sweeps)
 	cd $(API) && ../../$(VENV)/bin/python -m app.main
+
+reencrypt: ## Report encrypted rows still on a retired or untagged key (exit 1 if any)
+	cd $(API) && ../../$(VENV)/bin/python -m app.reencrypt
+
+reencrypt-apply: ## Rewrite those rows under the active credential key
+	cd $(API) && ../../$(VENV)/bin/python -m app.reencrypt --apply
 
 dev-web: ## Run the Next.js dev server
 	pnpm --filter @visionpilot/web dev

@@ -6,7 +6,9 @@ every known suffix for a prefix, and the match happens here. Only a prefix would
 leave the process, and the built-in provider reads an offline list file so nothing does.
 
 ``BREACHED_PASSWORD_FILE`` is a text file of SHA-1 hex digests, one per line, optionally followed
-by ``:count`` (the HIBP download format). It is indexed into memory on first use. Tests inject a
+by ``:count`` (the HIBP download format). It is indexed into memory on first use, in a worker
+thread so the event loop keeps serving, and never twice at once. The full HIBP list needs several
+GB of RAM per worker; use a filtered or truncated list if that is too much. Tests inject a
 fake provider on ``app.state.breached_password_checker``.
 
 The check fails open: an unreadable list is logged and does not block sign-up. The flag
@@ -15,6 +17,7 @@ The check fails open: an unreadable list is logged and does not block sign-up. T
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from collections import defaultdict
@@ -43,6 +46,7 @@ class FileRangeProvider:
     def __init__(self, path: str) -> None:
         self._path = path
         self._index: dict[str, set[str]] | None = None
+        self._lock = asyncio.Lock()
 
     def _load(self) -> dict[str, set[str]]:
         index: dict[str, set[str]] = defaultdict(set)
@@ -55,7 +59,9 @@ class FileRangeProvider:
 
     async def suffixes(self, prefix: str) -> set[str]:
         if self._index is None:
-            self._index = self._load()
+            async with self._lock:
+                if self._index is None:
+                    self._index = await asyncio.to_thread(self._load)
         return self._index.get(prefix, set())
 
 

@@ -191,6 +191,16 @@ async def rotate_refresh_token(
     if record is None:
         raise RefreshRejected("unknown or already-used refresh token")
     if record.revoked_at is not None:
+        if await _is_benign_race(session, record):
+            # Two tabs sharing the cookie refreshed at once. Hand the loser a token from the
+            # same family so it stays signed in; the winner's token is unaffected.
+            user = record.user
+            if user is None or not user.is_active or user.is_suspended:
+                raise RefreshRejected("account is inactive")
+            pair = await issue_token_pair(
+                session, user, ip=ip, user_agent=user_agent, family_id=record.family_id
+            )
+            return pair, user
         # A rotated token was presented again: either the legitimate client or a thief holds a
         # stale copy, and we cannot tell which. End every session descended from that login.
         # Committed here because the caller rolls back when it sees RefreshRejected.
@@ -218,6 +228,32 @@ async def rotate_refresh_token(
         session, user, ip=ip, user_agent=user_agent, family_id=record.family_id
     )
     return pair, user
+
+
+async def _is_benign_race(session: AsyncSession, record: RefreshToken) -> bool:
+    """True when ``record`` was rotated moments ago and its family still has a live token.
+
+    The live-successor check separates rotation from logout and from an earlier family
+    revocation: those leave no unrevoked token behind, so they never qualify.
+    """
+    grace = get_settings().REFRESH_REUSE_GRACE_SECONDS
+    if grace <= 0 or record.family_id is None or record.revoked_at is None:
+        return False
+    revoked_at = record.revoked_at
+    if revoked_at.tzinfo is None:
+        revoked_at = revoked_at.replace(tzinfo=UTC)
+    if datetime.now(UTC) - revoked_at > timedelta(seconds=grace):
+        return False
+    live = await session.execute(
+        sa.select(RefreshToken.id)
+        .where(
+            RefreshToken.family_id == record.family_id,
+            RefreshToken.revoked_at.is_(None),
+            RefreshToken.created_at >= revoked_at - timedelta(seconds=1),
+        )
+        .limit(1)
+    )
+    return live.first() is not None
 
 
 async def revoke_family(session: AsyncSession, family_id: str) -> int:

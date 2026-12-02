@@ -140,6 +140,13 @@ class TestKeyIds:
 
 
 class TestRefreshFamily:
+    @pytest.fixture(autouse=True)
+    def _no_grace(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The reuse tests replay a token instantly, which the leeway would (rightly) forgive.
+        from app.config import get_settings
+
+        monkeypatch.setattr(get_settings(), "REFRESH_REUSE_GRACE_SECONDS", 0)
+
     async def _login(self, client, seeded) -> str:  # noqa: ANN001
         r = await client.post(
             "/api/auth/login",
@@ -187,6 +194,59 @@ class TestRefreshFamily:
         assert (
             await client.post("/api/auth/refresh", json={"refreshToken": token})
         ).status_code == 200
+
+
+class TestRefreshGraceWindow:
+    async def _login(self, client, seeded) -> str:  # noqa: ANN001
+        r = await client.post(
+            "/api/auth/login",
+            json={"email": seeded["member_email"], "password": seeded["password"]},
+        )
+        return r.json()["refreshToken"]
+
+    async def test_two_tabs_refreshing_with_one_cookie_both_stay_signed_in(
+        self, client, seeded, session_factory
+    ) -> None:  # noqa: ANN001
+        first = await self._login(client, seeded)
+        winner = await client.post("/api/auth/refresh", json={"refreshToken": first})
+        loser = await client.post("/api/auth/refresh", json={"refreshToken": first})
+        assert winner.status_code == 200 and loser.status_code == 200
+        for r in (winner, loser):
+            token = r.json()["refreshToken"]
+            assert (
+                await client.post("/api/auth/refresh", json={"refreshToken": token})
+            ).status_code == 200
+        async with session_factory() as session:
+            rows = (await session.execute(sa.select(RefreshToken))).scalars().all()
+        assert len({r.family_id for r in rows}) == 1
+
+    async def test_reuse_after_the_window_still_revokes_the_family(
+        self, client, seeded, session_factory
+    ) -> None:  # noqa: ANN001
+        first = await self._login(client, seeded)
+        second = (await client.post("/api/auth/refresh", json={"refreshToken": first})).json()[
+            "refreshToken"
+        ]
+        async with session_factory() as session:
+            await session.execute(
+                sa.update(RefreshToken)
+                .where(RefreshToken.revoked_at.is_not(None))
+                .values(revoked_at=datetime.now(UTC) - timedelta(minutes=5))
+            )
+            await session.commit()
+        assert (
+            await client.post("/api/auth/refresh", json={"refreshToken": first})
+        ).status_code == 401
+        assert (
+            await client.post("/api/auth/refresh", json={"refreshToken": second})
+        ).status_code == 401
+
+    async def test_logged_out_token_gets_no_leeway(self, client, seeded) -> None:  # noqa: ANN001
+        token = await self._login(client, seeded)
+        await client.post("/api/auth/logout", json={"refreshToken": token})
+        assert (
+            await client.post("/api/auth/refresh", json={"refreshToken": token})
+        ).status_code == 401
 
 
 # ------------------------------------------------------------------ breached passwords
@@ -357,6 +417,69 @@ class TestPlatformRoles:
 
 # ------------------------------------------------------------------ impersonation
 
+#: GET routes a support session may read. Each was checked to return no secrets, exports or
+#: key material (the device key route returns key ids only).
+REVIEWED_READABLE = frozenset(
+    {
+        "/api/arming",
+        "/api/arming/schedules",
+        "/api/auth/me",
+        "/api/auth/security-history",
+        "/api/camera-alerts",
+        "/api/catalog",
+        "/api/catalog/actions",
+        "/api/catalog/presets",
+        "/api/connectors",
+        "/api/connectors/{connector_id}/discovery",
+        "/api/connectors/{connector_id}/discovery/{discovery_id}",
+        "/api/connectors/{connector_id}/discovery/{discovery_id}/cameras",
+        "/api/deliveries",
+        "/api/deliveries/awaiting-confirmation",
+        "/api/devices",
+        "/api/devices/{device_id}",
+        "/api/devices/{device_id}/commands",
+        "/api/devices/{device_id}/keys",
+        "/api/devices/{device_id}/ota",
+        "/api/devices/{device_id}/states",
+        "/api/events",
+        "/api/events/stats",
+        "/api/events/{event_id}",
+        "/api/flags",
+        "/api/flags/evaluate",
+        "/api/health",
+        "/api/health/ready",
+        "/api/invites",
+        "/api/notifications/held",
+        "/api/notifications/prefs",
+        "/api/oncall/pages",
+        "/api/oncall/people",
+        "/api/oncall/schedules",
+        "/api/oncall/schedules/{schedule_id}/current",
+        "/api/oncall/schedules/{schedule_id}/shifts",
+        "/api/rules",
+        "/api/rules/firings",
+        "/api/rules/{rule_id}",
+        "/api/sensors",
+        "/api/sensors/{sensor_id}",
+        "/api/sensors/{sensor_id}/history",
+        "/api/sources",
+        "/api/sources/onvif/discover",
+        "/api/sources/{source_id}",
+        "/api/sources/{source_id}/masks",
+        "/api/sources/{source_id}/masks/connector-format",
+        "/api/triggers",
+        "/api/triggers/{trigger_id}",
+        "/api/usage/history",
+        "/api/usage/summary",
+        "/api/voice/consents",
+        # FastAPI's own documentation routes.
+        "/api/docs",
+        "/api/openapi.json",
+        "/docs/oauth2-redirect",
+        "/redoc",
+    }
+)
+
 
 class TestImpersonation:
     @pytest.fixture(autouse=True)
@@ -398,6 +521,34 @@ class TestImpersonation:
         headers = await auth(seeded["staff_email"])
         r = await client.post("/api/admin/impersonation", headers=headers, json={})
         assert r.status_code == 404
+
+    async def test_turning_the_flag_off_ends_live_sessions(
+        self, client, seeded, session_factory
+    ) -> None:  # noqa: ANN001
+        _, r = await self._start(client, seeded, session_factory)
+        assert r.status_code == 201, r.text
+        imp = {"Authorization": f"Bearer {r.json()['accessToken']}"}
+        assert (await client.get("/api/sources", headers=imp)).status_code == 200
+        await _flags(client, session_factory, ["feature.impersonation"], on=False)
+        assert (await client.get("/api/sources", headers=imp)).status_code == 401
+
+    def test_every_get_route_outside_the_blocklist_is_reviewed(self, client) -> None:  # noqa: ANN001
+        """New read routes must be reviewed before support sessions can reach them.
+
+        The blocklist is allow-by-default, so this test is the allowlist: a route that returns
+        secrets or exports must go into ``IMPERSONATION_BLOCKED_PREFIXES``. One that is safe for
+        support to read is added to ``REVIEWED_READABLE`` below. Anything else fails here.
+        """
+        from app.deps import IMPERSONATION_BLOCKED_PREFIXES
+
+        paths = client._app.openapi()["paths"]
+        reachable = {
+            path
+            for path, ops in paths.items()
+            if "get" in ops and not path.startswith(IMPERSONATION_BLOCKED_PREFIXES)
+        }
+        unreviewed = reachable - REVIEWED_READABLE
+        assert not unreviewed, f"Review for impersonation (block or allow): {sorted(unreviewed)}"
 
     async def test_only_platform_admin_with_second_factor(
         self, client, seeded, auth, session_factory
@@ -856,3 +1007,106 @@ class TestRealtimeAdapter:
         manager = FakeManager()
         rt = Realtime([], client_manager=manager)
         assert rt.server.manager is manager
+
+
+# ------------------------------------------------------------------ re-encryption job
+
+
+class TestReencryptJob:
+    @pytest.fixture(autouse=True)
+    def _keyring(self):  # noqa: ANN202
+        yield
+        crypto.configure_keyring(crypto.DEFAULT_KEY_ID, {})
+
+    async def test_report_then_apply_moves_everything_to_the_active_key(
+        self, session_factory, seeded
+    ) -> None:  # noqa: ANN001
+        from app import reencrypt
+
+        old_hex = "11" * 32
+        active_hex = "22" * 32
+        crypto.configure_keyring("old", {})
+        retired_payload = encrypt_secret("rtsp://old-host/1", old_hex)
+        crypto.configure_keyring("new", {"old": old_hex})
+
+        async with session_factory() as session:
+            cams = (await session.execute(sa.select(CameraSource))).scalars().all()
+            assert len(cams) >= 1
+            cams[0].encrypted_url = retired_payload
+            await session.commit()
+            first_id = cams[0].id
+
+        async with session_factory() as session:
+            report = await reencrypt.run(session, apply=False, key_hex=active_hex)
+        cam_report = next(
+            r for r in report if r.table == "camera_sources" and r.column == "encrypted_url"
+        )
+        assert cam_report.remaining["old"] == 1 and cam_report.rewritten == 0
+        assert "Do not remove a retired key" in reencrypt.format_report(report, apply=False)
+
+        async with session_factory() as session:
+            report = await reencrypt.run(session, apply=True, key_hex=active_hex)
+        assert not any(r.remaining for r in report)
+        async with session_factory() as session:
+            cam = await session.get(CameraSource, first_id)
+            assert cam is not None
+            assert crypto.key_id_of(cam.encrypted_url) == "new"
+            assert decrypt_secret(cam.encrypted_url, active_hex) == "rtsp://old-host/1"
+        assert "Retired keys can be removed" in reencrypt.format_report(report, apply=True)
+
+    async def test_unreadable_rows_are_counted_and_left_alone(
+        self, session_factory, seeded
+    ) -> None:  # noqa: ANN001
+        from app import reencrypt
+
+        active_hex = "22" * 32
+        crypto.configure_keyring("new", {})
+        stranded = "gone~" + "00" * 12 + ":" + "00" * 32
+        async with session_factory() as session:
+            cam = (await session.execute(sa.select(CameraSource))).scalars().first()
+            assert cam is not None
+            cam.encrypted_url = stranded
+            await session.commit()
+            cam_id = cam.id
+        async with session_factory() as session:
+            report = await reencrypt.run(session, apply=True, key_hex=active_hex)
+        row = next(r for r in report if r.table == "camera_sources" and r.column == "encrypted_url")
+        assert row.failed == 1 and row.remaining["gone"] == 1
+        async with session_factory() as session:
+            cam = await session.get(CameraSource, cam_id)
+            assert cam is not None and cam.encrypted_url == stranded
+
+    def test_every_encrypted_column_is_discovered(self) -> None:
+        from app import reencrypt
+
+        found = {(m.__tablename__, a) for m, a in reencrypt.encrypted_columns()}  # type: ignore[attr-defined]
+        assert ("camera_sources", "encrypted_url") in found
+        assert ("users", "totp_secret_encrypted") in found
+        assert ("devices", "signing_key_encrypted") in found
+
+
+class TestBreachedListLoading:
+    async def test_file_is_indexed_off_the_event_loop_and_only_once(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:  # noqa: ANN001
+        import asyncio
+        import threading
+
+        path = tmp_path / "hibp.txt"
+        digest = breached.sha1_hex("hunter2hunter2")
+        path.write_text(f"{digest}:42\n", encoding="ascii")
+        provider = breached.FileRangeProvider(str(path))
+        threads: list[int] = []
+        original = provider._load
+
+        def spy():  # noqa: ANN202
+            threads.append(threading.get_ident())
+            return original()
+
+        monkeypatch.setattr(provider, "_load", spy)
+        results = await asyncio.gather(
+            *(breached.is_breached(provider, "hunter2hunter2") for _ in range(5))
+        )
+        assert all(results)
+        assert len(threads) == 1
+        assert threads[0] != threading.get_ident()

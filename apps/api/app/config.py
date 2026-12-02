@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     JWT_ACCESS_TTL_SECONDS: int = 900  # 15 minutes
     JWT_REFRESH_TTL_SECONDS: int = 2_592_000  # 30 days
+    #: A just-rotated refresh token presented again within this many seconds is treated as a
+    #: benign race (two tabs share the cookie) and answered with a new token in the same family
+    #: instead of revoking the family. 0 turns the leeway off.
+    REFRESH_REUSE_GRACE_SECONDS: int = 10
 
     #: AES-256-GCM key for camera credentials. Rotating it makes every stored stream URL
     #: undecryptable, so it is effectively permanent once cameras exist.

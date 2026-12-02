@@ -99,7 +99,16 @@ async def _check_impersonation(
     claims,
     user: User,  # noqa: ANN001
 ) -> ImpersonationSession:
-    """Validate an impersonation token, enforce its limits, and audit the request."""
+    """Validate an impersonation token, enforce its limits, and audit the request.
+
+    ``feature.impersonation`` is read on every request, so turning it off ends live sessions.
+    """
+    from .services.flags import EvalContext
+
+    if not await request.app.state.flags.is_enabled(
+        session, "feature.impersonation", EvalContext()
+    ):
+        raise _unauthorised("Impersonation session has ended")
     imp = await session.get(ImpersonationSession, claims.impersonation_id)
     now = datetime.now(UTC)
     if (

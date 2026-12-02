@@ -972,6 +972,41 @@ class TestOta:
         assert check.json()["decision"] == "offer"
         assert protocol_manifest(check.json())["version_code"] == 7
 
+    async def test_rollback_from_a_halted_release_is_refused(
+        self,
+        env: Env,
+        seeded: dict,
+        auth,
+        session_factory,
+        ota_signing,  # noqa: ANN001
+    ) -> None:
+        await _setup(env, seeded, auth, session_factory, flags=("feature.ota",))
+        staff = await auth(seeded["staff_email"])
+        bad = await _release(env, staff, 5)
+        newest = await _release(env, staff, 6, sha256="cd" * 32)
+        await env.client.post(f"/api/admin/firmware-releases/{bad['id']}/halt", headers=staff)
+        response = await env.client.post(
+            f"/api/admin/firmware-releases/{bad['id']}/rollback", headers=staff
+        )
+        assert response.status_code == 409
+        listing = (await env.client.get("/api/admin/firmware-releases", headers=staff)).json()
+        # Nothing was created and the newer release was not halted by the refused attempt.
+        assert sorted(r["versionCode"] for r in listing["items"]) == [5, 6]
+        assert {r["id"]: r["status"] for r in listing["items"]}[newest["id"]] == "active"
+
+    def test_version_code_preview_rejects_colliding_fields(self) -> None:
+        from types import SimpleNamespace
+
+        from app.routers.ota import _version_code_of
+
+        def code(v: str) -> int:
+            return _version_code_of(SimpleNamespace(firmware_version=v))  # type: ignore[arg-type]
+
+        assert code("1.2.3") == 10203
+        assert code("1.100.0") == 0
+        assert code("1.0.100") == 0
+        assert code("1.99.99") == 19999
+
     async def test_pin_is_per_org_and_audited(
         self,
         env: Env,

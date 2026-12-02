@@ -63,9 +63,13 @@ class TestAuth:
         assert response.status_code == 401
 
     async def test_refresh_rotates_and_invalidates_the_old_token(
-        self, client: AsyncClient, seeded: dict
+        self, client: AsyncClient, seeded: dict, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Single-use refresh tokens are what make theft detectable."""
+        # An instant replay would otherwise fall in the benign-race grace window.
+        from app.config import get_settings
+
+        monkeypatch.setattr(get_settings(), "REFRESH_REUSE_GRACE_SECONDS", 0)
         login = await client.post(
             "/api/auth/login",
             json={"email": seeded["owner_email"], "password": seeded["password"]},

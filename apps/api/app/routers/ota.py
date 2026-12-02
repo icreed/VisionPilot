@@ -279,13 +279,14 @@ async def pin_release(
 
 def _version_code_of(device: Device) -> int:
     """Firmware reports ``major.minor.patch``; the build number the manifest uses is
-    ``major * 10000 + minor * 100 + patch``. Unknown or odd strings count as 0 (offer anything)."""
+    ``major * 10000 + minor * 100 + patch``. Unknown or odd strings count as 0 (offer anything),
+    and so does a minor or patch above 99, which would collide with the next field."""
     parts = (device.firmware_version or "").split(".")
     try:
         major, minor, patch = (int(p) for p in parts[:3])
     except ValueError:
         return 0
-    if len(parts) != 3:
+    if len(parts) != 3 or not (0 <= minor <= 99 and 0 <= patch <= 99 and major >= 0):
         return 0
     return major * 10_000 + minor * 100 + patch
 

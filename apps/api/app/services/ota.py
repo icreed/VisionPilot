@@ -142,6 +142,10 @@ async def rollback_to(
     Devices refuse lower version numbers, so "going back" means moving forward to the old
     image. The counter stays where it is: rolling back never re-opens a security fix.
     """
+    if source.status == STATUS_HALTED:
+        # Operators halt a release because its image is bad. Re-shipping it as an active 100%
+        # release would bypass both the halt and the staged rollout.
+        raise OtaError("Release is halted and cannot be the source of a rollback")
     latest = await _latest(session)
     assert latest is not None
     newer = (

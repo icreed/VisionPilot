@@ -35,6 +35,26 @@ NS_WSA = "http://schemas.xmlsoap.org/ws/2004/08/addressing"
 NS_WSD = "http://schemas.xmlsoap.org/ws/2005/04/discovery"
 
 _FORBIDDEN = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
+_DECLARED_ENCODING = re.compile(
+    rb"^\s*<\?xml[^>]*encoding\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE
+)
+
+
+def _is_plain_utf8(payload: bytes) -> bool:
+    """Only UTF-8 (or ASCII) documents are parsed.
+
+    The DOCTYPE/ENTITY check above is a byte match, which a UTF-16 document would slip past
+    while expat still parses it. Rejecting every other encoding closes that gap without a
+    new dependency.
+    """
+    if b"\x00" in payload:
+        return False
+    try:
+        payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    declared = _DECLARED_ENCODING.match(payload)
+    return declared is None or declared.group(1).lower() in {b"utf-8", b"utf8", b"us-ascii"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +94,7 @@ def _scope_value(scopes: list[str], prefix: str) -> str | None:
 
 def parse_probe_matches(payload: bytes, sender_ip: str) -> DiscoveredCamera | None:
     """Parse one ProbeMatches datagram. Returns ``None`` for anything not acceptable."""
-    if len(payload) > MAX_DATAGRAM or _FORBIDDEN.search(payload):
+    if len(payload) > MAX_DATAGRAM or _FORBIDDEN.search(payload) or not _is_plain_utf8(payload):
         return None
     try:
         ipaddress.ip_address(sender_ip)
