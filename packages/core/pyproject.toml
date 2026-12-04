@@ -11,7 +11,7 @@ dependencies = [
     "cryptography>=43.0",
     # The Bus helper lives here so the API and both workers share one implementation of the
     # stream conventions.
-    "redis>=5.2,<6",
+    "redis>=5.2,<9",
     # Action handlers call provider REST APIs directly rather than via vendor SDKs.
     "httpx>=0.27",
 ]
