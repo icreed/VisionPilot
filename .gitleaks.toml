@@ -1,0 +1,19 @@
+title = "VisionPilot gitleaks config"
+
+[extend]
+useDefault = true
+
+# The test fixtures (apps/firmware/test/vectors.json,
+# packages/core/tests/firmware_vectors.json, apps/api/tests/test_reencrypt.py,
+# apps/api/tests/test_admin_security.py) use the sequential dummy key
+# 00112233...eeff repeated twice (32 bytes). It is a placeholder, not a secret.
+#
+# Only that exact 64-character value is ignored. It is matched against the
+# detected secret and anchored, so any other high-entropy key (even in the same
+# files) is still reported. No path or directory is allowlisted: in gitleaks
+# 8.24.3 a top-level allowlist combines paths and regexes with OR, so listing
+# paths would silence every finding in those files.
+[allowlist]
+description = "Dummy sequential test key used in test fixtures"
+regexTarget = "secret"
+regexes = ['''^00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff$''']
