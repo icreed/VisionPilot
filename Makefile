@@ -37,7 +37,7 @@ $(VENV):
 	$(PYTHON_VERSION) -m venv $(VENV)
 
 install: $(VENV) ## Install Python packages (editable) without the heavy ML extras
-	$(PIP) install -q --upgrade pip
+	$(PIP) install -q --upgrade pip "setuptools>=84.1.0" # venv default setuptools has known CVEs (PYSEC-2026-3447, GHSA-xmj3-9gf7-h52w)
 	$(PIP) install -q -e $(CORE) -e $(API) -e $(INGEST) -e $(INFERENCE) -e $(CONNECTOR)
 	$(PIP) install -q "ruff>=0.8" "mypy>=1.13" "pytest>=8.3" "pytest-asyncio>=0.24" \
 	                  "aiosqlite>=0.20" "httpx>=0.27"

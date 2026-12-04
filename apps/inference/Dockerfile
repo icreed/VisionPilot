@@ -11,6 +11,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+# Base image ships an old setuptools with known CVEs; upgrade before installing packages
+RUN pip install --no-cache-dir --upgrade pip "setuptools>=84.1.0"
 
 # Contracts first: changes least often, so this layer stays cached.
 COPY packages/contracts-py /app/packages/contracts-py

@@ -7,6 +7,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+# Base image ships an old setuptools with known CVEs; upgrade before installing packages
+RUN pip install --no-cache-dir --upgrade pip "setuptools>=84.1.0"
 
 COPY packages/core /app/packages/core
 RUN pip install --no-cache-dir /app/packages/core
