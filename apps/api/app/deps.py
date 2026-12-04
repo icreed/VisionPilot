@@ -83,6 +83,7 @@ IMPERSONATION_BLOCKED_PREFIXES = (
     "/api/compliance",
     "/api/push",
     "/api/admin",
+    "/api/monitoring",
 )
 IMPERSONATION_END_PATH = "/api/auth/impersonation/end"
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})

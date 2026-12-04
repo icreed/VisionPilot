@@ -818,3 +818,30 @@ export interface DeletionAdminRow {
   completedAt: string | null;
   receipt: Record<string, unknown>;
 }
+
+// ---------------- Incidents ----------------
+
+export interface Incident {
+  id: string;
+  title: string;
+  status: 'open' | 'closed';
+  eventCount: number;
+  openedAt: string;
+  closedAt: string | null;
+  summary: string | null;
+  summaryStatus: 'none' | 'suggested' | 'accepted' | 'rejected';
+  summaryProvider: string | null;
+  summaryAt: string | null;
+  summaryIsSuggestion: boolean;
+  warnings: string[];
+  createdBy: string | null;
+}
+
+export interface TimelineItem {
+  id: string;
+  at: string;
+  kind: string;
+  title: string;
+  eventId: string | null;
+  detail: Record<string, unknown>;
+}

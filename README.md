@@ -109,6 +109,7 @@ is exercisable with no hardware. Notifications default to **dry run**, logged, n
 ```bash
 make verify         # lint + Python suites + frontend typecheck and build
 make test-py        # Python only
+make eval           # evaluation harness on bundled fixtures, offline (precision, recall, cost per alert)
 make test-pg        # Postgres-only tests: DATABASE_URL=postgresql+asyncpg://... (CI runs this)
 make loadtest-check # syntax check of tools/loadtest
 ```

@@ -297,6 +297,27 @@ These are design constraints, not preferences. They shape the schema.
 - `HIGH_CONSEQUENCE`, anything hard to reverse. **Requires human confirmation in-app
   before execution**, always audit-logged with the confirming user.
 
+**Model drafts are suggestions.** Natural-language setup (`services/nl_setup.py`) only stores
+a draft. The model output is validated against the same parsers as the manual endpoints, a
+person confirms, and physical actions additionally need the owner role. Semantic search
+(`services/semantic_search.py`) embeds sanitised text per organisation and always filters on
+`org_id`. Platform admins can disable AI per organization or cap its monthly spend
+(`services/ai_controls.py`); every AI entry point checks this before calling a provider.
+
+**The harness gates custom detectors.** `visionpilot_core.evaluation` holds the judge interface,
+metrics and the identity denylist, so `make eval` and the API share one implementation.
+`services/evaluation.py` stores sets, runs and detectors per organisation. A detector is
+published only from a passing run of its current revision plus an admin confirm, and the result
+is a tenant-only preset, not a registry entry.
+
+**Incidents group, forwards need a person.** `services/incidents.py` joins events, media,
+feedback, action deliveries, device commands and forwards into one time-ordered, org scoped,
+cursor paginated timeline and produces suggested summaries through a provider interface.
+`services/alarm_monitoring.py` queues a forward only for an event a person verified, re-checks
+that before each send, and sends through the SSRF guarded webhook sender with the same signature
+scheme. `visionpilot_core.alarm_formats` is the pure Contact ID and SIA DCS encoder. The
+platform sends verified alerts to a licensed third party and is not itself a monitoring center.
+
 **No autonomous offensive capability.** The platform will not implement actions whose
 purpose is to cause physical harm to a person. Beyond principle this is unsellable: no
 insurer underwrites autonomous force and it creates criminal exposure for the operator.

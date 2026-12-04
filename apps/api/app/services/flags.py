@@ -246,6 +246,46 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         enabled=False,
     ),
     _feature(
+        "feature.feedback_thresholds",
+        "Per-camera confidence threshold adjustment learned from true and false positive feedback",
+        enabled=False,
+    ),
+    _feature(
+        "feature.fewshot_examples",
+        "Per-camera confirmed and rejected example events attached to the camera VLM prompt",
+        enabled=False,
+    ),
+    _feature(
+        "feature.nl_triggers",
+        "Draft triggers and rules from plain text. Drafts never activate without a confirm step",
+        enabled=False,
+    ),
+    _feature(
+        "feature.semantic_search",
+        "Embed event descriptions and search them by meaning, per organisation",
+        enabled=False,
+    ),
+    _feature(
+        "feature.eval_harness",
+        "Labelled evaluation sets per preset with precision, recall and cost per alert",
+        enabled=False,
+    ),
+    _feature(
+        "feature.custom_detectors",
+        "Few-shot custom detectors from examples, offered as a tenant preset after evaluation",
+        enabled=False,
+    ),
+    _feature(
+        "feature.incidents",
+        "Incidents, time-ordered incident timelines and suggested summaries, per organisation",
+        enabled=False,
+    ),
+    _feature(
+        "feature.alarm_monitoring",
+        "Forward human-verified alerts to a licensed monitoring service (not a monitoring center)",
+        enabled=False,
+    ),
+    _feature(
         "feature.metrics",
         "Prometheus metrics at /metrics (also needs METRICS_TOKEN or METRICS_ALLOWED_NETWORKS)",
         enabled=False,
@@ -295,6 +335,13 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         True,
     ),
     FlagDefault("kill.ota", "kill_switch", "Emergency stop for firmware updates", True, True),
+    FlagDefault(
+        "kill.alarm_forwarding",
+        "kill_switch",
+        "Emergency stop for forwarding alerts to monitoring services",
+        True,
+        True,
+    ),
 )
 
 _DEFAULTS_BY_KEY = {d.key: d for d in DEFAULT_FLAGS}

@@ -212,3 +212,29 @@ Append-only table (no update or delete in application code, revoked at database 
 - Incident process: detect, contain (revoke keys, disable flag, suspend tenant), eradicate, recover, notify. Breach notification windows are in COMPLIANCE.md (GDPR 72 hours).
 - Keep a runbook for key compromise: rotate signing key (devices accept a key set with ids), rotate app encryption key, force reset of sessions.
 - Run a post-incident review and add a regression test.
+
+## Few-shot prompt injection guard
+
+Event summaries and camera names are untrusted (a caption can come from text in front of a camera). Before they reach a VLM prompt (`visionpilot_core/fewshot.py`) they are normalised, reduced to one line of printable characters, stripped of `< > [ ] { } backtick, pipe, backslash` and of the section marker words, and length capped. They are rendered inside a single `BEGIN_EXAMPLE_DATA` / `END_EXAMPLE_DATA` block that the prompt labels as data, and the block is appended after the preset's question. Tests assert that hostile text cannot add a line, close the block or open another. This lowers the risk but cannot prove a model never follows embedded text, so the verdict stays a suggestion and an alert is still confirmed by a person.
+
+## Natural-language drafts and semantic search
+
+Request text, event summaries and camera names are untrusted. The draft request is reduced to one printable line without delimiter characters and capped at 500 characters. A model prompt places it inside a `BEGIN_USER_REQUEST` / `END_USER_REQUEST` data block. The model output is never trusted: the validator allowlists keys and re-parses every field, so injected text cannot add an action, a relay or another organisation's camera. A draft stores no active configuration, and physical actions need the owner role and an explicit confirm. Tests cover hostile text and hostile provider output.
+
+Embeddings carry `org_id` and every search and index query filters on it. Vectors are derived from sanitised text only, never from images, faces or any biometric. The index can be wiped per organisation, and the rows are covered by export, retention and deletion.
+
+## Evaluation harness and custom detectors
+
+Set items, detector prompts and examples are untrusted tenant text. They are reduced to one printable line without delimiter characters and capped before storage and again before they reach a judge. The judge only returns a score, so injected text cannot trigger an action, and a detector has no effect on triggers until a person publishes it.
+
+Identity, biometric and protected-trait detectors are refused by a denylist on the name, prompt and examples (and re-checked at publish). The list is broad, so it can reject innocent wording, and it is a text check, not proof that a future model-backed detector will never infer identity. Publishing needs an evaluation run for the current revision that meets the precision and recall thresholds, plus an explicit admin confirm that is audited. Editing a detector withdraws it. Every query filters on `org_id`, and a set or detector from another organisation answers 404 (also when used to validate). Evaluation runs are rate limited and quota limited.
+## AI spend cap and disable
+
+Platform admins can disable AI features for one organization or cap its monthly AI spend (`/api/admin/ai/orgs/*`, `PLATFORM_ADMIN` only, reason required, audited with old and new value). Every AI entry point checks the org before calling a provider, so a disabled or capped org cannot incur provider cost or send its text to a provider. The admin AI view returns counts and cost only. Embeddings stay tenant isolated: each index and search query filters on `org_id`, and the admin view aggregates by `org_id` without reading vectors or text.
+
+## Incidents and alarm-monitoring forwarding
+
+Incident titles, camera names and event descriptions (which can contain text read from a scene) are untrusted. Before they reach a summary provider they are reduced to one printable line, stripped of delimiter characters and of the section delimiters (`BEGIN_INCIDENT_DATA`, `END_INCIDENT_DATA`), capped, and placed in a delimited DATA section of the prompt. The model reply is sanitised again, refused with 422 if it describes identity or protected traits (the same denylist as custom detectors), and stored only as a `suggested` summary. Steering wording in the input or the reply (ignore previous instructions, dispatch, call the police) is reported as a warning. This reduces risk and does not prove a real model will never follow embedded text, which is why a summary is a suggestion and changes nothing else. No code path turns a summary into a forward, a notification or a command.
+
+Forwarding is a human decision: each forward needs `confirm: true` from an admin and a verified event (a person's `TRUE_POSITIVE` verdict or an acknowledged delivery, no `FALSE_POSITIVE`, not dismissed), re-checked before every send. Receiver URLs go through the same SSRF guard as outbound webhooks (https only, public addresses, pinned IP, no redirects, size cap), at save time and at send time. The signing secret is AES-GCM sealed, shown once, rotatable, and excluded from export and from every response. The kill switch `kill.alarm_forwarding` is read uncached. The forward payload carries only the account, event and incident ids, time, a sanitised camera name and description, and how it was verified. No image, clip, stream URL or recipient is sent. Every request, delivery, failure and cancellation writes an audit row.
+

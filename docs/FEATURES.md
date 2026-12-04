@@ -100,17 +100,47 @@ Example, as a rule: `arming.mode == "away" and sensor_then_event("Front door", "
 - **Per-camera thresholds** adjust from that feedback, within bounds.
 - **Few-shot examples** from confirmed and rejected events are attached to the VLM prompt for that camera. Examples are per tenant and never shared.
 
+Built behind `feature.feedback_thresholds` and `feature.fewshot_examples` (both default off):
+
+- **Thresholds** (`/api/sources/{id}/threshold`, `/history`, `/recompute`). Each camera has an offset added to its triggers' own confidence threshold, applied by the event consumer. It moves by 0.02 at most once a day, only after 10 or more true or false positive verdicts since the last change (`UNSURE` is ignored), up when the false positive share is 60 percent or more and down when it is 20 percent or less, and stays within plus or minus 0.10 (the effective threshold within 0.05 to 0.99). Between 20 and 60 percent nothing changes. An admin can set the offset by hand (this freezes automatic steps) or reset it. Every change is kept in a history list with the verdict counts. A verdict submitted on an event triggers one best-effort step.
+- **Examples** (`/api/sources/{id}/examples`). An admin attaches an event as `confirmed` or `rejected`, only when a person already gave a matching verdict on it. At most 6 per camera, 240 characters of description each (taken from the event summary), plus the stored frame key. The text goes into the trigger bundle as one pre-rendered block, appended after the preset's own question and delimited between `BEGIN_EXAMPLE_DATA` and `END_EXAMPLE_DATA` as untrusted data. Frames are not sent to the model, only text.
+- Prompt tokens added by examples are estimated (4 characters per token), metered as `fewshot_tokens` in `usage_meter`, and costed as a `fewshot` model usage row using the binding's `cost_micros_per_1k_tokens` param (zero when absent).
+
 ## Natural-language triggers
 
 A user types "tell me if a delivery person leaves a package at the door". The platform produces a draft trigger (prompt, zones, schedule, actions) that the user reviews and edits before enabling. Nothing is activated without confirmation.
+
+Built behind `feature.nl_triggers` (default off):
+
+- `POST /api/nl/drafts` takes up to 500 characters of text and stores a **draft** (a trigger with preset, zones, schedule and actions, or a rules-engine rule). `GET /api/nl/drafts` (cursor paginated) and `GET /api/nl/drafts/{id}` list and show them. `POST .../confirm` (admin) is the only way a draft becomes a real trigger or rule, and is audited. `POST .../discard` drops it. Nothing activates on creation.
+- A provider proposes the draft. The built-in heuristic provider is deterministic and needs no model. An LLM provider can wrap any text-completion callable. Its output is untrusted and is checked by the same parsers the manual endpoints use (preset config, action handlers, rule grammar, schedule, zones, relay devices). Unknown actions, presets and other organisations' cameras are rejected, with at most 3 actions per draft.
+- Physical actions (RELAY and any non-notify action) need `allowPhysical` on the draft and an owner who sends `confirmPhysical` on confirm.
+- Drafts are rate limited (20 per hour per organisation), metered as `nl_drafts` and subject to the plan quota.
 
 ## Semantic search
 
 Event frames and descriptions are embedded and stored in a vector index (pgvector first). Users query in plain language, results are filtered by tenant and paginated by cursor.
 
+Built behind `feature.semantic_search` (default off):
+
+- A sweep embeds new event summaries (with the camera name) through an `EmbeddingProvider`. The built-in `hash` provider is deterministic and needs no network or key. A hosted model plugs in by implementing the same interface (`EMBEDDING_PROVIDER`). Frames are not embedded, only their text descriptions.
+- `GET /api/search/events?q=...` returns `{items, nextCursor}` ordered by score then id. The cursor carries both, so paging has no repeats or gaps. Every query filters on the caller's `org_id`. Search is metered as `search_queries`, indexing as `embeddings`, both with plan quotas.
+- `GET/POST/DELETE /api/search/index` shows status, runs a bounded index pass and wipes the organisation's embeddings (admin).
+- Search computes cosine similarity in Python over the most recent embeddings. On Postgres the migration adds a pgvector column for a later switch to an index scan (see SCALABILITY.md).
+
+Platform admins can see per-organization AI activity (feedback volume, detectors, embeddings, model and embedding cost) and can disable AI or set a monthly spend cap for an organization. A disabled or capped organization gets 403 from search, drafts and evaluation runs. See ADMIN_AND_FLAGS.md, "AI features view, spend cap and disable".
+
 ## Evaluation harness
 
 Runs a labelled set of clips through a trigger configuration and reports precision, recall and cost per alert. Used to compare prompts, thresholds and models before rollout.
+
+Built behind `feature.eval_harness` (default off, admin only):
+
+- A labelled **set** belongs to one organisation and one preset (or `custom` for detector validation). Items are short scene descriptions marked as "should alert" or "should not". Descriptions are sanitised to one printable line. Frames and clips are represented by their text description, not stored images. Limits: 20 sets per organisation, 200 items per set.
+- `POST /api/eval/sets/{id}/runs` runs a prompt and threshold through a judge and stores the result: precision, recall, F1, alert count, total cost and **cost per alert** (total cost divided by alerts, in millionths of a dollar). Undefined ratios (no alerts, no positives) are `null`, not zero. `GET /api/eval/runs` and `/sets` and `/sets/{id}/items` are cursor paginated (`{items, nextCursor}`).
+- The judge is an interface in `visionpilot_core.evaluation`. The built-in `keyword` judge (`EVAL_PROVIDER`) is deterministic, offline and reports a simulated cost per call, so its numbers show that the harness works and say nothing about a real model. A model-backed judge using the binding's `cost_micros_per_call` is not built.
+- `make eval` runs the bundled fixtures (one small set per built-in preset) offline and prints precision, recall, F1 and cost per alert. It exits non-zero when a fixture misses the publish thresholds.
+- Runs are rate limited (30 per hour per organisation), metered and quota limited as `eval_runs`.
 
 ## Edge inference
 
@@ -123,9 +153,29 @@ Built: Stage 0 motion gate and an optional Stage 1 OpenCV HOG person check on th
 - **Integration.** Forward verified alerts to a professional monitoring service through its API or SIA/Contact ID.
 - **Incident timeline.** One view per incident joining detections, frames, notifications, acknowledgements, device commands and their acks, in time order.
 
+Built behind `feature.incidents` (timelines) and `feature.alarm_monitoring` (forwarding). Both default off. VisionPilot is **not a licensed monitoring center** and never dispatches anyone. Legal review of the forwarding integration is outstanding (see [COMPLIANCE.md](COMPLIANCE.md)).
+
+- **Incidents** (`/api/incidents`, ADMIN to change, any member to read). An admin groups up to 50 events into an incident. `GET /api/incidents/{id}/timeline` joins, oldest first and cursor paginated (`{items, nextCursor}`): the detection, stored frames and clips, feedback verdicts, action deliveries (queued or sent, delivered, acknowledged), device commands and their acks, and monitoring forwards. Notification recipients are never shown, only the action type and status. Closed incidents are deleted after `INCIDENT_RETENTION_DAYS` (730) unless the organisation is on legal hold.
+- **Suggested summary.** `POST /api/incidents/{id}/summary` produces a short summary through the provider interface (`INCIDENT_SUMMARY_PROVIDER`). The built-in `template` provider is deterministic and offline (counts, cameras and span only). A model-backed provider can be plugged in through `LlmSummaryProvider`. The result is stored as `suggested` with `summaryIsSuggestion: true` until an admin accepts or rejects it at `/summary/decision`. It never notifies, forwards or dispatches. It is withdrawn when the event set changes. Requests are rate limited (20 per hour per organisation), count against `incident_summaries` and are metered.
+- **Forwarding** (`/api/monitoring/*`, ADMIN). An admin registers up to 3 receivers per organisation (`json`, `contact_id` or `sia_dcs`), each with an HTTPS URL (SSRF checked on save and on every send), an account number and a signing secret that is sealed like other secrets, shown once and never exported. A new receiver is off until an admin enables it.
+- **Only verified alerts.** `POST /api/monitoring/forwards` needs `confirm: true` and an event a person verified: a `TRUE_POSITIVE` verdict or an acknowledged action delivery, with no `FALSE_POSITIVE` verdict and not dismissed. This is checked at request time and again before every send, so a changed verdict cancels the forward. Nothing forwards automatically.
+- **Delivery.** A signed HTTPS POST (same `X-VisionPilot-Signature` scheme as outbound webhooks, `X-VisionPilot-Delivery` carries the forward id for receiver side dedupe) through the SSRF guarded sender. Retries use the webhook backoff up to `ALARM_FORWARD_MAX_ATTEMPTS` (5). One forward exists per (receiver, event): a repeat request returns the existing row, and a failed or cancelled one is re-queued by asking again. Every step is audited (`alarm_forward.requested`, `delivered`, `failed`, `cancelled`).
+- **Formats.** `visionpilot_core.alarm_formats` is a pure encoder. Contact ID is `ACCT 18 QXYZ GG CCC S` with the mod 15 check digit. SIA DCS is a DC-09 style frame with a CRC-16/ARC. The encoded text travels inside the JSON body (`data.message`). The platform does not open raw TCP or UDP to a receiver.
+- **Kill switches.** `feature.alarm_monitoring` per organisation, `kill.alarm_forwarding` globally (read uncached), and the per-receiver `enabled` switch. Any of them off cancels pending forwards at the next sweep and refuses new ones.
+- The web app has a minimal Incidents page (list, timeline, suggest, accept or reject a summary). It has no forwarding screen: forwarding is API only for now.
+- Not built: cross-camera tracking is not part of P6-06 or P6-07 (the cross-camera and sensor fusion work is P4-04 and P4-05, built under the rules engine), raw SIA over TCP or UDP, a model-backed summary provider, and automatic grouping of events into incidents.
+
 ## Custom detectors
 
 A user supplies example images (positive and negative) for a thing the presets do not cover. The platform builds a detector configuration (few-shot VLM prompt first, a trained lightweight classifier later), validates it through the evaluation harness, then offers it as a trigger preset for that tenant.
+
+Built behind `feature.custom_detectors` (default off, admin only). Validation also needs `feature.eval_harness`:
+
+- A detector is a name, a prompt, a threshold and up to 20 positive and 20 negative example descriptions (text, not images). Examples are few-shot input to the judge. A trained lightweight classifier is **not built** and remains a later step.
+- `POST /api/detectors/{id}/validate` with an `evalSetId` runs the harness. It needs at least 3 examples of each label and an evaluation set of at least 8 items with at least 3 of each label. The run must reach precision 0.8 and recall 0.7 to count.
+- `POST /api/detectors/{id}/publish` with `{"confirm": true}` is the human confirm. It succeeds only when the last run passed for the **current revision**. Any later edit to the prompt, threshold or examples bumps the revision and withdraws the detector back to draft.
+- A published detector appears in `GET /api/detectors/presets` as `custom:<id>` with scope `tenant`, only for its own organisation. It is never added to the global preset registry. Wiring a published detector into the trigger builder and the inference worker is not built.
+- Identity, biometric and protected-trait detectors are refused (400) on name, prompt and examples by a denylist (face or facial, recognise, identify, who is, watchlist, fingerprint, iris, gait, voiceprint, same person, ethnicity, race, religion, gender and similar). The denylist is broad on purpose and can reject innocent wording.
 
 ## Actions
 

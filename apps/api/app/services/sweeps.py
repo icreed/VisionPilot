@@ -28,7 +28,19 @@ from ..models import (
     Organization,
     TriggerAction,
 )
-from . import compliance, connectors, costs, metering, oncall, webhooks
+from . import (
+    alarm_monitoring,
+    compliance,
+    connectors,
+    costs,
+    evaluation,
+    feedback_learning,
+    incidents,
+    metering,
+    oncall,
+    semantic_search,
+    webhooks,
+)
 from .storage import Storage
 
 log = logging.getLogger(__name__)
@@ -62,7 +74,9 @@ class Sweeps:
         accounting=None,  # noqa: ANN001
         redis=None,  # noqa: ANN001
         email=None,  # noqa: ANN001
+        flags=None,  # noqa: ANN001
     ) -> None:
+        self.flags = flags
         self.email = email
         self.accounting = accounting
         self.redis = redis
@@ -492,6 +506,19 @@ class Sweeps:
         finally:
             self._release("webhooks")
 
+    async def deliver_alarm_forwards(self) -> None:
+        """Every 15s: send due alarm-monitoring forwards, or cancel them when switched off."""
+        if self.flags is None or not self._claim("alarm-forwards"):
+            return
+        try:
+            await alarm_monitoring.deliver_due(
+                webhooks.https_sender, alarm_monitoring.make_gate(self.flags)
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.error("alarm forward sweep failed: %s", exc)
+        finally:
+            self._release("alarm-forwards")
+
     async def prune_webhook_log(self) -> None:
         """Daily: drop finished deliveries past the log retention."""
         if not self._claim("webhook-prune"):
@@ -502,6 +529,81 @@ class Sweeps:
             log.error("webhook log prune failed: %s", exc)
         finally:
             self._release("webhook-prune")
+
+    async def prune_fewshot_examples(self) -> None:
+        """Daily: drop few-shot examples whose event was removed by retention."""
+        if not self._claim("fewshot-prune"):
+            return
+        try:
+            async with session_scope() as session:
+                removed = await feedback_learning.prune_orphan_examples(session)
+                if removed:
+                    log.info("pruned %d orphan few-shot example(s)", removed)
+                embeddings = await semantic_search.prune_orphans(session)
+                if embeddings:
+                    log.info("pruned %d orphan embedding(s)", embeddings)
+                runs = await evaluation.prune_runs(session)
+                if runs:
+                    log.info("pruned %d expired evaluation run(s)", runs)
+                closed = await incidents.prune_closed(session)
+                if closed:
+                    log.info("pruned %d expired incident(s)", closed)
+                forwards = await alarm_monitoring.prune_forwards(session)
+                if forwards:
+                    log.info("pruned %d expired alarm forward record(s)", forwards)
+        except Exception as exc:  # noqa: BLE001
+            log.error("few-shot prune failed: %s", exc)
+        finally:
+            self._release("fewshot-prune")
+
+    async def index_embeddings(self) -> None:
+        """Every 5 minutes: embed new events for organisations with semantic search on."""
+        if not self._claim("embed-index"):
+            return
+        try:
+            provider = semantic_search.get_provider()
+            after = ""
+            while True:
+                async with session_scope() as session:
+                    org_ids = (
+                        (
+                            await session.execute(
+                                sa.select(Organization.id)
+                                .where(Organization.id > after)
+                                .order_by(Organization.id)
+                                .limit(200)
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                if not org_ids:
+                    break
+                after = org_ids[-1]
+                for org_id in org_ids:
+                    await self._index_one(org_id, provider)
+        except Exception as exc:  # noqa: BLE001
+            log.error("embedding index sweep failed: %s", exc)
+        finally:
+            self._release("embed-index")
+
+    async def _index_one(self, org_id: str, provider) -> None:  # noqa: ANN001
+        accounting = self.accounting
+        if accounting is None:
+            return
+        try:
+            async with session_scope() as session:
+                if not await accounting.gate.enabled(session, org_id, semantic_search.FLAG):
+                    return
+                await semantic_search.index_org(
+                    session,
+                    org_id,
+                    provider,
+                    meter=accounting.meter,
+                    quotas=accounting.quotas,
+                )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("embedding index failed for %s: %s", org_id, exc)
 
     async def prune_discoveries(self) -> None:
         """Hourly: expire unanswered connector scans and drop finished ones after a day."""

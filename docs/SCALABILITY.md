@@ -128,6 +128,8 @@ Each run records the result, bottleneck and the capacity numbers that replace th
 
 ## Metering and cost (phase 5)
 
+- Few-shot examples add at most about 2,000 characters (roughly 500 tokens) to each Stage 3 prompt for a camera, metered as `fewshot_tokens`. The block is built by the API when it publishes the bundle, so workers do no extra queries per frame. The threshold offset costs one primary-key read per matched event when `feature.feedback_thresholds` is on; not load tested.
+
 - Counting is batched. Each increment is a dict update (or `HINCRBY` with `METER_BUFFER=redis`); one flush per `METER_FLUSH_SECONDS` writes 500-row multi-row upserts. Database writes scale with distinct (org, metric, dimension) counters touched per interval, not with frames. At 300k active orgs, expect at most a few counters per active org per interval.
 - `usage_meter` primary key is `(period, org_id, metric, dimension)`, so a quota check is a primary-key range read. On Postgres it is partitioned by month; a monthly job creates the next 14 partitions and a default partition catches stragglers. If the default partition already holds rows for a month being created, the job moves them (lock, copy to a temp table, delete, create partition, insert back) in one transaction; not yet run on Postgres. Drop or archive old partitions instead of deleting rows.
 - Camera and storage gauges come from two grouped scans every 15 minutes. At 300k orgs that is a full scan of `camera_sources` and a join over `event_media`. Move it to a replica or a per-org incremental count if it shows up in load tests.
@@ -151,3 +153,23 @@ Each run records the result, bottleneck and the capacity numbers that replace th
 - `connector_discoveries` rows hold at most 256 addresses (a few tens of KB of JSON) and are pruned after a day. Each connector polls every 10 s by default (`CONNECTOR_DISCOVERY_POLL_INTERVAL_S`) only when discovery is enabled on it, behind a per-IP limit of 120 per minute; raise the interval for fleets of thousands of connectors.
 - Tracing adds one `traceparent` field (about 55 bytes) to each Redis stream message while a span is active, and nothing when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset. Spans are created per consumed message and per candidate frame; use the OpenTelemetry sampler (`OTEL_TRACES_SAMPLER=parentbased_traceidratio`) to cap volume at frame rates.
 - The shared egress proxy is a stateless Deployment (2 replicas, 512 connections each). Connection tests are limited to 4 concurrent per API process and 10 per user per minute, so it is sized for bursts of onboarding, not steady load.
+
+## Semantic search sizing (phase 6)
+
+- A `hash` embedding is 256 floats, about 5 KB as JSON per event. 1 million events is roughly 5 GB, so on Postgres use the pgvector column (1 KB at 4 bytes per float plus overhead) and an HNSW or IVFFlat index per the real provider's dimension. Not built or load tested.
+- Search scans at most the newest 5,000 (`MAX_SCAN`) embeddings of one organisation in Python. That is fine for small tenants and is the first thing to replace with an index scan at scale.
+- Indexing runs every 5 minutes in bounded batches per organisation, only for organisations with the flag on, and is capped by the `embeddings` quota. A hosted provider adds per-token cost, which should be recorded in model usage before turning it on broadly.
+- NL drafts are rate limited (20 per hour per organisation) and quota metered.
+
+- The admin AI view reads one page of organizations, then three grouped queries limited to that page (`model_costs` and `event_embeddings` by `org_id` and month, feedback by user org, detectors by org). Each guarded AI request adds one org row read and, when a cap is set, two small sums. Cache the month total if request rates grow. Embedding cost per vector is the `EMBEDDING_COST_MICROS` setting and is only an estimate until a real provider reports usage.
+
+## Evaluation harness sizing (phase 6)
+
+- A set holds at most 200 items and a run judges them one by one inside the request. With the offline keyword judge that is milliseconds. A model-backed judge makes up to 200 calls per run, so move runs to a background job before enabling one broadly. Runs are limited to 30 per hour per organisation and counted as `eval_runs`.
+- A stored run is one row with a small JSON metrics object (a few hundred bytes). Runs older than `EVAL_RUN_RETENTION_DAYS` are deleted by the daily prune. Sets, items and detectors are bounded per organisation (20 sets, 200 items per set, 20 detectors, 20 examples per label).
+
+## Incidents and alarm forwarding sizing (phase 6)
+
+- A timeline is built in memory from at most 50 events and the rows that hang off them (media, deliveries, commands, feedback, forwards), each fetched with an indexed `event_id IN (...)` query, then sorted and cut to one page. That is a handful of small queries per page and is fine at this bound. Raising the cap means moving to a database union with a keyset cursor.
+- Summaries are one provider call each, rate limited (20 per hour per organisation) and quota metered (`incident_summaries`). The offline template provider is instant. A model provider adds one network call inside the request.
+- The forward sweep runs every 15 seconds, takes at most 50 due rows, claims each with a conditional update (so two replicas never send the same row) and sends at most 5 at once. Forwards are human triggered, rate limited (30 per hour per organisation) and quota metered (`alarm_forwards`), so volume is low. Records and closed incidents are pruned daily (`ALARM_FORWARD_RETENTION_DAYS` 365, `INCIDENT_RETENTION_DAYS` 730).

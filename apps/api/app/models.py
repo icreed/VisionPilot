@@ -133,6 +133,13 @@ class Organization(Base, TimestampMixin):
     timezone: Mapped[str] = mapped_column(sa.String(64), default="UTC", nullable=False)
     #: Commercial plan id. Only used as a feature-flag scope until billing exists.
     plan: Mapped[str] = mapped_column(sa.String(32), default="free", nullable=False)
+    #: Platform-set AI controls (X-15). ``ai_disabled`` stops embedding, search, NL drafts and
+    #: evaluation runs for the org. ``ai_spend_cap_micros`` is a monthly ceiling on AI cost in
+    #: millionths of a US dollar, NULL for no cap.
+    ai_disabled: Mapped[bool] = mapped_column(
+        sa.Boolean, default=False, server_default=sa.false(), nullable=False
+    )
+    ai_spend_cap_micros: Mapped[int | None] = mapped_column(sa.BigInteger)
 
     users: Mapped[list[User]] = relationship(back_populates="org", cascade="all, delete-orphan")
     sources: Mapped[list[CameraSource]] = relationship(
@@ -2005,3 +2012,394 @@ class PrivacyMask(Base, TimestampMixin):
     #: black | blur
     mode: Mapped[str] = mapped_column(sa.String(8), default="black", nullable=False)
     polygon: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+
+
+class CameraThreshold(Base, TimestampMixin):
+    """Learned (or admin-set) confidence offset for one camera (P6-01).
+
+    ``adjustment`` is added to each trigger's own threshold and is always inside the hard bounds
+    enforced by ``services.feedback_learning``. An ``override`` freezes automatic changes.
+    """
+
+    __tablename__ = "camera_thresholds"
+    __table_args__ = (sa.UniqueConstraint("source_id", name="uq_camera_thresholds_source"),)
+
+    id: Mapped[str] = _id_column("cth")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    adjustment: Mapped[float] = mapped_column(default=0.0, nullable=False)
+    override: Mapped[bool] = mapped_column(default=False, nullable=False)
+    last_adjusted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+class CameraThresholdHistory(Base):
+    """Every change to a camera's adjustment, with the sample counts that justified it."""
+
+    __tablename__ = "camera_threshold_history"
+    __table_args__ = (sa.Index("ix_cth_history_source_created", "source_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("cthh")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    old_adjustment: Mapped[float] = mapped_column(nullable=False)
+    new_adjustment: Mapped[float] = mapped_column(nullable=False)
+    #: auto | override | reset
+    reason: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    true_positives: Mapped[int] = mapped_column(default=0, nullable=False)
+    false_positives: Mapped[int] = mapped_column(default=0, nullable=False)
+    actor_id: Mapped[str | None] = mapped_column(sa.String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class FewshotExample(Base):
+    """A confirmed or rejected event attached to one camera's VLM prompt (P6-02).
+
+    Tenant scoped by ``org_id`` and ``source_id``, never read across organisations. Holds only
+    sanitised text and the key of a stored frame, not the frame itself.
+    """
+
+    __tablename__ = "fewshot_examples"
+    __table_args__ = (
+        sa.UniqueConstraint("source_id", "event_id", name="uq_fewshot_source_event"),
+        sa.Index("ix_fewshot_source_created", "source_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("fsx")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    event_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("events.id", ondelete="CASCADE"), nullable=False
+    )
+    #: confirmed | rejected
+    label: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    frame_key: Mapped[str | None] = mapped_column(sa.String(500))
+    description: Mapped[str] = mapped_column(sa.String(300), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class NlDraft(Base):
+    """A trigger or rule drafted from plain text (P6-03). Never active by itself.
+
+    ``payload`` holds the validated draft. Nothing the draft describes exists until an admin
+    confirms it through the separate confirm endpoint, which creates the trigger or rule and
+    records its id in ``result_id``. ``text`` is the sanitised request, not the raw input.
+    """
+
+    __tablename__ = "nl_drafts"
+    __table_args__ = (sa.Index("ix_nl_drafts_org_created", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("nld")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    #: trigger | rule
+    kind: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    #: draft | activated | discarded
+    status: Mapped[str] = mapped_column(sa.String(16), default="draft", nullable=False)
+    text: Mapped[str] = mapped_column(sa.String(600), nullable=False)
+    provider: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    warnings: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    #: True when the draft holds a PHYSICAL or HIGH_CONSEQUENCE action. Confirming it needs the
+    #: owner role and ``confirmPhysical`` in the request.
+    needs_physical_confirm: Mapped[bool] = mapped_column(default=False, nullable=False)
+    result_id: Mapped[str | None] = mapped_column(sa.String(32))
+    activated_by: Mapped[str | None] = mapped_column(sa.String(32))
+    activated_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class EventEmbedding(Base):
+    """Embedding of one event description for semantic search (P6-04).
+
+    ``vector`` is JSON on every database and is what search reads. On PostgreSQL the migration
+    also adds a pgvector ``vec`` column and index that this model does not map. Always read with
+    ``org_id`` in the predicate. Derived data: covered by export, deletion and retention.
+    """
+
+    __tablename__ = "event_embeddings"
+    __table_args__ = (
+        sa.UniqueConstraint("event_id", name="uq_event_embeddings_event"),
+        sa.Index("ix_event_embeddings_org_created", "org_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("emb")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    event_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("events.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    model: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    dim: Mapped[int] = mapped_column(nullable=False)
+    vector: Mapped[list[Any]] = mapped_column(JSON_TYPE, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class EvalSet(Base):
+    """A labelled evaluation set for one preset (P6-05). Tenant data, owned by one organisation."""
+
+    __tablename__ = "eval_sets"
+    __table_args__ = (sa.Index("ix_eval_sets_org_created", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("evs")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    #: A registered preset id, or ``custom`` for a set used to validate a custom detector.
+    preset_id: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class EvalItem(Base):
+    """One sanitised scene description with its expected label."""
+
+    __tablename__ = "eval_items"
+    __table_args__ = (sa.Index("ix_eval_items_set_created", "set_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("evi")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    set_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("eval_sets.id", ondelete="CASCADE"), nullable=False
+    )
+    description: Mapped[str] = mapped_column(sa.String(240), nullable=False)
+    #: True when this item should raise an alert.
+    expected: Mapped[bool] = mapped_column(nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class CustomDetector(Base):
+    """A few-shot detector built from tenant examples (P6-08). Tenant-only, never global.
+
+    ``revision`` increases on every change to the prompt, threshold or examples, and a
+    publishable evaluation run must be for the current revision.
+    """
+
+    __tablename__ = "custom_detectors"
+    __table_args__ = (sa.Index("ix_custom_detectors_org_created", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("cdt")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    prompt: Mapped[str] = mapped_column(sa.String(400), nullable=False)
+    threshold: Mapped[float] = mapped_column(sa.Float, default=0.3, nullable=False)
+    #: draft | validated | published
+    status: Mapped[str] = mapped_column(sa.String(16), default="draft", nullable=False)
+    revision: Mapped[int] = mapped_column(default=1, nullable=False)
+    last_run_id: Mapped[str | None] = mapped_column(sa.String(32))
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    published_by: Mapped[str | None] = mapped_column(sa.String(32))
+    published_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class DetectorExample(Base):
+    __tablename__ = "detector_examples"
+    __table_args__ = (
+        sa.Index("ix_detector_examples_det_created", "detector_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = _id_column("cde")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    detector_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("custom_detectors.id", ondelete="CASCADE"), nullable=False
+    )
+    #: positive | negative
+    label: Mapped[str] = mapped_column(sa.String(8), nullable=False)
+    description: Mapped[str] = mapped_column(sa.String(240), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class EvalRun(Base):
+    """Stored result of running a trigger configuration over an evaluation set."""
+
+    __tablename__ = "eval_runs"
+    __table_args__ = (sa.Index("ix_eval_runs_org_created", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("evr")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    set_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("eval_sets.id", ondelete="CASCADE"), nullable=False
+    )
+    detector_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("custom_detectors.id", ondelete="SET NULL")
+    )
+    detector_revision: Mapped[int | None] = mapped_column()
+    preset_id: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    prompt: Mapped[str] = mapped_column(sa.String(400), nullable=False)
+    threshold: Mapped[float] = mapped_column(sa.Float, nullable=False)
+    judge: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    passed: Mapped[bool] = mapped_column(default=False, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class Incident(Base):
+    """A group of events a person treats as one occurrence (P6-07).
+
+    The grouping, title and status are human input. ``summary`` is a model suggestion: it stays
+    ``suggested`` until a person accepts it, and it is never sent anywhere by itself.
+    """
+
+    __tablename__ = "incidents"
+    __table_args__ = (sa.Index("ix_incidents_org_opened", "org_id", "opened_at", "id"),)
+
+    id: Mapped[str] = _id_column("inc")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(sa.String(120), nullable=False)
+    #: open | closed
+    status: Mapped[str] = mapped_column(sa.String(12), default="open", nullable=False)
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+    opened_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Suggested summary text. Built from sanitised data, never trusted as instructions.
+    summary: Mapped[str | None] = mapped_column(sa.String(1200))
+    #: none | suggested | accepted | rejected
+    summary_status: Mapped[str] = mapped_column(sa.String(12), default="none", nullable=False)
+    summary_provider: Mapped[str | None] = mapped_column(sa.String(32))
+    summary_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    summary_decided_by: Mapped[str | None] = mapped_column(sa.String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class IncidentEvent(Base):
+    """Membership of an event in an incident. An event can belong to several incidents."""
+
+    __tablename__ = "incident_events"
+    __table_args__ = (
+        sa.UniqueConstraint("incident_id", "event_id", name="uq_incident_events"),
+        sa.Index("ix_incident_events_org_event", "org_id", "event_id"),
+    )
+
+    id: Mapped[str] = _id_column("ine")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    incident_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False
+    )
+    event_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("events.id", ondelete="CASCADE"), nullable=False
+    )
+    added_by: Mapped[str | None] = mapped_column(sa.String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+class MonitoringIntegration(Base, TimestampMixin):
+    """Where a tenant's verified alerts may be forwarded: a licensed monitoring service (P6-06).
+
+    ``secret_encrypted`` is the AES-GCM sealed signing secret, the same scheme as outbound
+    webhooks. It is never returned after creation or written to the export.
+    """
+
+    __tablename__ = "monitoring_integrations"
+    __table_args__ = (sa.Index("ix_monitoring_integrations_org", "org_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("mon")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    #: json | contact_id | sia_dcs
+    format: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    url: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    secret_encrypted: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    #: Account number assigned by the monitoring service.
+    account: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    enabled: Mapped[bool] = mapped_column(default=False, nullable=False)
+    consecutive_failures: Mapped[int] = mapped_column(default=0, nullable=False)
+    disabled_reason: Mapped[str | None] = mapped_column(sa.String(200))
+    created_by: Mapped[str | None] = mapped_column(sa.String(32))
+
+
+class MonitoringForward(Base):
+    """One verified alert forwarded to one integration. The delivery log and the dedupe record."""
+
+    __tablename__ = "monitoring_forwards"
+    __table_args__ = (
+        # One forward per (integration, event): a repeated request cannot alert twice.
+        sa.UniqueConstraint("integration_id", "event_id", name="uq_monitoring_forwards_event"),
+        sa.Index("ix_monitoring_forwards_org_created", "org_id", "created_at", "id"),
+        sa.Index("ix_monitoring_forwards_due", "status", "next_attempt_at"),
+    )
+
+    id: Mapped[str] = _id_column("mfw")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    integration_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("monitoring_integrations.id", ondelete="CASCADE"), nullable=False
+    )
+    event_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("events.id", ondelete="CASCADE"), nullable=False
+    )
+    incident_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: pending | delivered | failed | cancelled
+    status: Mapped[str] = mapped_column(sa.String(12), default="pending", nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    #: ``feedback`` or ``acknowledgement``: how a person verified the alert.
+    verified_via: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    requested_by: Mapped[str | None] = mapped_column(sa.String(32))
+    attempts: Mapped[int] = mapped_column(default=0, nullable=False)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    last_status_code: Mapped[int | None]
+    last_error: Mapped[str | None] = mapped_column(sa.String(300))
+    delivered_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )

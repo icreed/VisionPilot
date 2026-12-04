@@ -41,6 +41,7 @@ from ..schemas import (
     TriggerRefOut,
     UserBriefOut,
 )
+from ..services import audit
 
 log = logging.getLogger(__name__)
 
@@ -370,10 +371,48 @@ async def get_event(
     )
 
 
+async def _learn_from_feedback(
+    request: Request, session: SessionDep, org_id: str, source_id: str, user_id: str
+) -> None:
+    """Take one automatic threshold step when feature.feedback_thresholds is on.
+
+    Best effort: the verdict is already committed, so a failure here is logged and ignored.
+    """
+    from ..models import Organization
+    from ..services import feedback_learning
+    from ..services.flags import EvalContext
+
+    try:
+        plan = (
+            await session.execute(sa.select(Organization.plan).where(Organization.id == org_id))
+        ).scalar_one_or_none()
+        ctx = EvalContext(user_id=user_id, org_id=org_id, plan=plan)
+        if not await request.app.state.flags.is_enabled(
+            session, feedback_learning.THRESHOLD_FLAG, ctx
+        ):
+            return
+        _, changed = await feedback_learning.recompute(session, org_id, source_id)
+        if changed:
+            await audit.record(
+                session,
+                action="feedback_threshold.adjusted",
+                target_type="camera_source",
+                target_id=source_id,
+                org_id=org_id,
+                actor_id=None,
+                metadata={"trigger": "feedback"},
+            )
+        await session.commit()
+    except Exception as exc:  # noqa: BLE001
+        await session.rollback()
+        log.warning("feedback threshold update failed: %s", exc)
+
+
 @router.post("/{event_id}/feedback", response_model=FeedbackOut)
 async def submit_feedback(
     event_id: str,
     body: FeedbackCreate,
+    request: Request,
     session: SessionDep,
     user: CurrentUserDep,
 ) -> FeedbackOut:
@@ -416,6 +455,7 @@ async def submit_feedback(
 
     await session.flush()
     await session.commit()
+    await _learn_from_feedback(request, session, user.org_id, event.source_id, user.id)
 
     db_user = await session.get(User, user.id)
     return FeedbackOut(

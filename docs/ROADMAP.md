@@ -81,12 +81,14 @@ Status: built behind feature flags and tested on SQLite with fakes. Open: counse
 
 | Item | Status |
 |---|---|
-| Feedback learning: per-camera thresholds, few-shot examples to the VLM | planned |
-| Natural-language trigger setup | planned |
-| Semantic search over footage | planned |
-| Evaluation harness: precision, recall, cost per alert | planned |
-| Alarm-monitoring integration and incident timelines | planned |
-| Custom detectors from examples | planned |
+| Feedback learning: per-camera thresholds, few-shot examples to the VLM | built behind flags, off by default, offline fakes only |
+| Natural-language trigger setup | built behind a flag, off by default, heuristic drafter only |
+| Semantic search over footage | built behind a flag, off by default, hash embedder, pgvector unverified |
+| Evaluation harness: precision, recall, cost per alert | built behind a flag, off by default, keyword judge only |
+| Alarm-monitoring integration and incident timelines | built behind flags, off by default, legal review outstanding |
+| Custom detectors from examples | built behind a flag, off by default, keyword judge only |
+| Admin AI view with per-org spend cap and disable | built behind `feature.admin_activity_views` |
+| Cross-camera tracking | not planned in phase 6 (fusion is P4-04 and P4-05) |
 
 ## Ordering rationale
 

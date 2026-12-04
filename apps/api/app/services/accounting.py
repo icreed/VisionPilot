@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from visionpilot_core import InferenceResult
 
 from . import costs, metering
-from .metering import ACTIONS, FRAMES, VLM_CALLS, Meter
+from .metering import ACTIONS, FEWSHOT_TOKENS, FRAMES, VLM_CALLS, Meter
 from .orgflags import OrgFlagGate
 from .quotas import QuotaService
 
@@ -34,6 +34,9 @@ class Accounting:
             vlm_calls = sum(u.calls for u in result.model_usage or [] if u.kind == "vlm")
             if vlm_calls:
                 await self.meter.incr(org_id, VLM_CALLS, vlm_calls)
+            fewshot_tokens = sum(u.tokens for u in result.model_usage or [] if u.kind == "fewshot")
+            if fewshot_tokens:
+                await self.meter.incr(org_id, FEWSHOT_TOKENS, fewshot_tokens)
         if result.model_usage and await self.gate.enabled(session, org_id, costs.FLAG):
             await costs.record_usage(
                 session, org_id, result.source_id, result.trigger_id, result.model_usage

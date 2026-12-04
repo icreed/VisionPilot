@@ -34,14 +34,18 @@ from visionpilot_core.presets import UnknownPresetError, require_preset
 
 from ..config import get_settings
 from ..db import session_scope
-from ..models import CameraSource, ModelBinding, PrivacyMask, Trigger
+from ..models import CameraSource, ModelBinding, Organization, PrivacyMask, Trigger
+from . import feedback_learning
+from .flags import EvalContext
 
 log = logging.getLogger(__name__)
 
 
 class TriggerCache:
-    def __init__(self, bus: Bus) -> None:
+    def __init__(self, bus: Bus, flags=None) -> None:  # noqa: ANN001
         self.bus = bus
+        #: ``FlagService`` used to decide per org whether few-shot examples are attached.
+        self.flags = flags
         self._revision = int(time.time() * 1000)
 
     # ------------------------------------------------------------------ bundles
@@ -88,6 +92,21 @@ class TriggerCache:
                 return
 
             entries: list[TriggerBundleEntry] = []
+            fewshot_block: str | None = None
+            if self.flags is not None:
+                plan_id = (
+                    await session.execute(
+                        sa.select(Organization.plan).where(Organization.id == source.org_id)
+                    )
+                ).scalar_one_or_none()
+                if await self.flags.is_enabled(
+                    session,
+                    feedback_learning.FEWSHOT_FLAG,
+                    EvalContext(org_id=source.org_id, plan=plan_id),
+                ):
+                    fewshot_block = await feedback_learning.render_for_source(
+                        session, source.org_id, source.id
+                    )
 
             for trigger in source.triggers:
                 if not trigger.enabled:
@@ -132,6 +151,7 @@ class TriggerCache:
                                 for z in trigger.zones
                             ],
                             plan=plan,
+                            fewshot_block=fewshot_block,
                         )
                     )
                 except Exception as exc:  # noqa: BLE001

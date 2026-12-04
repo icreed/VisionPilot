@@ -24,7 +24,7 @@ FW_SRCS   := $(wildcard $(FIRMWARE)/src/protocol/*.cpp) $(FIRMWARE)/src/safety/s
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-web install-models infra infra-down db-upgrade db-downgrade \
-        db-revision seed mosquitto-config dev-api dev-web dev-ingest dev-inference test test-py test-web firmware-test firmware-vectors \
+        db-revision seed mosquitto-config dev-api dev-web dev-ingest dev-inference test test-py eval test-web firmware-test firmware-vectors \
         lint fmt typecheck verify clean reencrypt reencrypt-apply
 
 help: ## Show this help
@@ -101,6 +101,9 @@ test: test-py ## Run all tests
 
 test-py: ## Run the Python suites
 	$(PY) -m pytest $(CORE) $(API) $(INGEST) $(INFERENCE) $(CONNECTOR) -q
+
+eval: ## Run the evaluation harness offline on the bundled fixtures (precision, recall, cost per alert)
+	$(PY) -m visionpilot_core.eval_cli
 
 test-pg: ## Run the Postgres-only tests: DATABASE_URL=postgresql+asyncpg://... (after `make db-upgrade`)
 	@case "$$DATABASE_URL" in postgresql*) ;; *) echo "DATABASE_URL must point at Postgres"; exit 2;; esac

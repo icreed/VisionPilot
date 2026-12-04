@@ -35,10 +35,12 @@ from .requestid import RequestIdMiddleware
 from .routers import (
     account,
     admin,
+    admin_ai,
     admin_billing,
     admin_compliance,
     admin_console,
     admin_views,
+    alarm_monitoring,
     auth,
     billing,
     camera_alerts,
@@ -46,15 +48,20 @@ from .routers import (
     catalog,
     compliance,
     connectors,
+    custom_detectors,
     deliveries,
     developer,
     devices,
+    eval_harness,
     events,
+    feedback_learning,
     flags,
     health,
     impersonation,
+    incidents,
     invites,
     metrics,
+    nl_setup,
     notifications,
     oncall,
     ota,
@@ -62,6 +69,7 @@ from .routers import (
     public_v1,
     push,
     rules_engine,
+    semantic_search,
     sources,
     triggers,
     usage,
@@ -125,7 +133,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     orchestrator = ActionOrchestrator(storage=storage)
     realtime: Realtime = app.state.realtime
-    trigger_cache = TriggerCache(bus)
+    trigger_cache = TriggerCache(bus, flags=app.state.flags)
 
     app.state.bus = bus
     if settings.RATE_LIMIT_BACKEND == "redis":
@@ -253,6 +261,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             accounting=accounting,
             redis=bus.client,
             email=app.state.email_sender,
+            flags=app.state.flags,
         )
         scheduler = AsyncIOScheduler(timezone="UTC")
         scheduler.add_job(
@@ -283,6 +292,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             traced(sweeps.reap_expired_events),
             CronTrigger(hour=3, minute=0),
             id="reap-events",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            traced(sweeps.prune_fewshot_examples),
+            CronTrigger(hour=3, minute=15),
+            id="prune-fewshot",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            traced(sweeps.index_embeddings),
+            IntervalTrigger(minutes=5),
+            id="index-embeddings",
             max_instances=1,
         )
         scheduler.add_job(
@@ -391,6 +412,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             traced(sweeps.deliver_webhooks),
             IntervalTrigger(seconds=15),
             id="webhook-delivery",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            traced(sweeps.deliver_alarm_forwards),
+            IntervalTrigger(seconds=15),
+            id="alarm-forward-delivery",
             max_instances=1,
         )
         scheduler.add_job(
@@ -519,6 +546,14 @@ def create_app() -> FastAPI:
         developer.keys_router,
         developer.hooks_router,
         privacy_masks.router,
+        feedback_learning.thresholds_router,
+        feedback_learning.fewshot_router,
+        nl_setup.router,
+        semantic_search.router,
+        eval_harness.router,
+        custom_detectors.router,
+        incidents.router,
+        alarm_monitoring.router,
         invites.router,
         catalog.router,
         sources.router,
@@ -549,6 +584,7 @@ def create_app() -> FastAPI:
         impersonation.user_router,
         impersonation.history_router,
         admin_views.router,
+        admin_ai.router,
     ):
         app.include_router(router, prefix="/api")
 

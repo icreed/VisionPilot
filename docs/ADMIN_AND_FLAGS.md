@@ -45,7 +45,7 @@ Each view supports search, filters and keyset pagination, and can export a CSV (
 - A required reason (10 to 500 characters) and ticket reference, a maximum duration (`IMPERSONATION_TTL_SECONDS`, 15 minutes by default, capped at 30), and a banner flag. `GET /api/auth/me` returns `impersonation: {sessionId, actorId, expiresAt}` while a session is active. The web banner itself is not built.
 - The session token carries both identities (`sub` the subject, `act` the staff user, `imp` the session id). There is no refresh token. `deps.get_current_user` re-checks the `impersonation_sessions` row on every request, so ending the session, expiry, or the actor losing the platform admin role stops the token at once.
 - Every request in a session writes an `impersonation.request` audit row with the staff user as actor, the subject as target, method, path, whether it was refused, and the request id.
-- Impersonated sessions are read-only: every POST, PUT, PATCH and DELETE is refused (except `POST /api/auth/impersonation/end`), which covers password, 2FA, billing, account deletion and API key creation. GET is also refused on `/api/auth/2fa`, `/api/api-keys`, `/api/webhook-endpoints`, `/api/billing`, `/api/compliance`, `/api/push` and `/api/admin`, so no secrets, exports or step-up flows are reachable. Staff, suspended, inactive users and the actor's own account cannot be impersonated.
+- Impersonated sessions are read-only: every POST, PUT, PATCH and DELETE is refused (except `POST /api/auth/impersonation/end`), which covers password, 2FA, billing, account deletion and API key creation. GET is also refused on `/api/auth/2fa`, `/api/api-keys`, `/api/webhook-endpoints`, `/api/billing`, `/api/compliance`, `/api/push`, `/api/monitoring` (alarm integration endpoints and forward records) and `/api/admin`, so no secrets, exports or step-up flows are reachable. Staff, suspended, inactive users and the actor's own account cannot be impersonated.
 - The user gets an email when a session starts and sees it in `GET /api/auth/security-history` (own account, cursor paginated). Org owners requesting the log is not built.
 - Routes: `POST /api/admin/impersonation` (start), `GET /api/admin/impersonation` (sessions, staff read), `POST /api/auth/impersonation/end`. All behind `feature.impersonation` (default off), which answers 404 when off.
 
@@ -65,7 +65,21 @@ Admin actions need `PLATFORM_ADMIN`, a reason of 3 to 500 characters, and write 
 | `POST /api/admin/views/users/{id}/revoke-sessions` | `user.admin_sessions_revoked` |
 | `POST /api/admin/views/users/{id}/reset-2fa` | `user.admin_2fa_reset` (not for staff or yourself; also ends sessions) |
 
-`feature.admin_csv_export` (default off) adds `GET /api/admin/views/{area}/export.csv` with the same filters. Output is capped at 5000 rows (`X-Export-Truncated` says when it was cut), cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading apostrophe, and each export writes an `admin.export` audit row (view, filters, row count, role). Not built: views for notifications, events and search, billing meters, compliance and AI features (use the existing admin routes and `/api/admin/activity`), and the footage access grant.
+`feature.admin_csv_export` (default off) adds `GET /api/admin/views/{area}/export.csv` with the same filters. Output is capped at 5000 rows (`X-Export-Truncated` says when it was cut), cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading apostrophe, and each export writes an `admin.export` audit row (view, filters, row count, role). Not built: views for notifications, events and search, billing meters and compliance (use the existing admin routes and `/api/admin/activity`), and the footage access grant.
+
+### AI features view, spend cap and disable
+
+Behind the same `feature.admin_activity_views` flag (off: 404). `GET /api/admin/ai/orgs` lists one row per organization with `{items, nextCursor}` (filters `q`, `disabled`, `capped`): feedback count, custom detectors (total and published), embeddings stored this month, model cost, embedding cost, total spend, the cap and `overCap`. Costs are millionths of a US dollar for the current UTC month. Model cost comes from `model_costs`. Embedding cost is stored embeddings this month times `EMBEDDING_COST_MICROS` (default 0, so the offline hash provider costs nothing). Rows hold counts only, never prompts, summaries or vectors. Any platform role reads.
+
+Writes need `PLATFORM_ADMIN` and a reason of 3 to 500 characters, and record old and new value:
+
+| Route | Audit action |
+| --- | --- |
+| `PUT /api/admin/ai/orgs/{id}/spend-cap` (`spendCapMicros` or null to remove) | `ai.spend_cap_changed` |
+| `POST /api/admin/ai/orgs/{id}/disable` | `ai.disabled` |
+| `POST /api/admin/ai/orgs/{id}/enable` | `ai.enabled` |
+
+A disabled org, or one whose month spend has reached its cap, gets 403 from semantic search, NL drafts, evaluation runs, custom detector runs and incident summary suggestions, and the embedding sweep and index run skip it. Other organizations are not affected. Existing data is kept. The cap is checked per request from a database sum, so a request that is already running can finish past the cap. The check does not reserve spend, so concurrent requests that all pass it before any cost is recorded can overshoot the cap. The overshoot is bounded by the cost of the requests in flight, which the per-org rate limits and quotas cap (evaluation runs and summaries per hour); treat the cap as a soft limit. The AI view is API only: there is no admin web page for it, and management goes through the `/api/admin/ai` routes. Columns: `organizations.ai_disabled`, `organizations.ai_spend_cap_micros` (migration `b8d0f2a4c579`).
 
 ## Feature-flag model
 
@@ -196,11 +210,20 @@ All default off except `feature.consent_notices`. Editable in the admin flags pa
 | `feature.tenant_export` | `/api/compliance/exports` |
 | `feature.tenant_deletion` | `/api/compliance/deletion` (owner) and the admin compliance view. The deletion sweep still runs for a request that was already scheduled |
 | `feature.retention_settings` | `/api/compliance/retention` |
+| `feature.feedback_thresholds` | Per-camera threshold offset learned from feedback, its endpoints and its use by the event consumer. Off: no offset is applied (stored values are kept) |
+| `feature.fewshot_examples` | Per-camera few-shot example endpoints and the example block in the bundle. Off: no block is attached |
+| `feature.nl_triggers` | `/api/nl/drafts` and its confirm and discard actions. Off: 404. Existing triggers made from drafts keep running |
+| `feature.semantic_search` | `/api/search/*` and the embedding sweep for the organisation. Off: 404 and no new embeddings (stored ones are kept) |
+| `feature.eval_harness` | `/api/eval/*` evaluation sets, items and runs. Off: 404 and `make eval` is unaffected (it needs no flag or database). Stored results are kept |
+| `feature.custom_detectors` | `/api/detectors/*`. Off: 404. Validation also needs `feature.eval_harness` (409 without it). Published detectors stay stored but are not listed while off |
+| `feature.incidents` | `/api/incidents/*` incidents, timelines and suggested summaries. Off: 404. Stored incidents are kept and the daily prune still applies |
+| `feature.alarm_monitoring` | `/api/monitoring/*` receivers and forwards, and the 15 second forward sweep for the organisation. Off: 404, new forwards refused and pending forwards cancelled. Risky, default off, legal review outstanding |
+| `kill.alarm_forwarding` | Global emergency stop for forwarding to monitoring services. On is normal. Off cancels pending forwards at the next sweep and refuses new ones in every organisation. Read uncached, so it takes effect without waiting for the flag cache |
 | `feature.privacy_masking` | `/api/sources/{id}/masks` editing. Existing masks keep applying when off |
 | `feature.consent_notices` | Consent and signage notice in the camera wizard and Data and privacy page |
 | `feature.metrics` | `GET /metrics` (default off; also needs `METRICS_TOKEN` or `METRICS_ALLOWED_NETWORKS`) |
 | `feature.impersonation` | `/api/admin/impersonation`, `/api/auth/security-history` (default off) |
-| `feature.admin_activity_views` | `/api/admin/views/*` lists and actions (default off) |
+| `feature.admin_activity_views` | `/api/admin/views/*` and `/api/admin/ai/*` lists and actions (default off) |
 | `feature.admin_csv_export` | `/api/admin/views/{area}/export.csv` (default off) |
 | `feature.breached_password_check` | Breached-password check on invite accept and password reset (default off, also needs `BREACHED_PASSWORD_FILE`) |
 | `feature.tracing` | OpenTelemetry init in the API at startup (default off; also needs `OTEL_EXPORTER_OTLP_ENDPOINT` and the `tracing` extra) |

@@ -201,6 +201,9 @@ class TriggerBundleEntry(_Model):
     schedule: Schedule | None = None
     zones: list[ZoneRef] = Field(default_factory=list)
     plan: InferencePlan
+    #: Pre-rendered, sanitised, delimited few-shot DATA block for this camera's VLM prompt
+    #: (feature.fewshot_examples). Built by the API from this tenant's examples only.
+    fewshot_block: str | None = None
 
 
 class TriggerBundle(_Model):
@@ -268,9 +271,11 @@ class ModelUsage(_Model):
     report shows as zero rather than guessing.
     """
 
-    kind: Literal["detect", "pose", "vlm"]
+    kind: Literal["detect", "pose", "vlm", "fewshot"]
     binding_id: str | None = None
     calls: Annotated[int, Field(ge=1)] = 1
+    #: Prompt tokens added by attached few-shot examples (``kind == "fewshot"`` only).
+    tokens: Annotated[int, Field(ge=0)] = 0
     cost_micros: Annotated[int, Field(ge=0)] = 0
 
 
