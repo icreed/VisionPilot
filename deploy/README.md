@@ -3,6 +3,13 @@
 Two shapes, same images. Neither has been run in this repository's sandbox (no Docker or cluster);
 see docs/VERIFICATION.md for the steps to try them.
 
+## PostgreSQL requires pgvector
+
+Migration `e5a7c9d1f246` runs `CREATE EXTENSION IF NOT EXISTS vector`. Any Postgres you point
+`DATABASE_URL` at (managed, Kubernetes or bundled) must have the pgvector extension available, and
+the migration role must be allowed to create it. The bundled compose files use
+`pgvector/pgvector:pg16`. Without the extension `alembic upgrade head` fails and rolls back.
+
 ## Compose (one host)
 
 ```

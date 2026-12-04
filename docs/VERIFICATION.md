@@ -4,6 +4,8 @@ The sandbox has no Docker, Postgres, Redis, Mosquitto, browsers or hardware. Eve
 covered by tests with fakes (SQLite, in-memory lease, fake broker control), and none of it has
 run against the real component. Run these before relying on the feature.
 
+Postgres must have the pgvector extension (CI and the compose files use `pgvector/pgvector:pg16`). Migration `e5a7c9d1f246` fails on a server without it.
+
 ## Device broker (Mosquitto)
 
 - [ ] `make mosquitto-config` then `docker compose up mosquitto`: broker starts with `include_dir` and the mounted `conf.d`.
