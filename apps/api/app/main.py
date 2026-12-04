@@ -30,13 +30,15 @@ from .middleware import (
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
 )
-from .realtime import Realtime
+from .realtime import Realtime, build_client_manager
+from .requestid import RequestIdMiddleware
 from .routers import (
     account,
     admin,
     admin_billing,
     admin_compliance,
     admin_console,
+    admin_views,
     auth,
     billing,
     camera_alerts,
@@ -50,10 +52,12 @@ from .routers import (
     events,
     flags,
     health,
+    impersonation,
     invites,
     metrics,
     notifications,
     oncall,
+    ota,
     privacy_masks,
     public_v1,
     push,
@@ -76,8 +80,10 @@ from .services.consumers import (
 )
 from .services.device_certs import CertError
 from .services.devices import DeviceService
+from .services.egress_policy import verify_no_direct_egress
 from .services.email import build_sender
 from .services.flags import EvalContext, FlagService
+from .services.keyring import configure_from_settings
 from .services.leases import RedisLease
 from .services.metering import RedisBuffer
 from .services.mosquitto_export import BrokerSync, build_issuer
@@ -89,7 +95,7 @@ from .services.rules_engine import WORKER_TICK_SECONDS, RulesWorker
 from .services.safefetch import safe_request
 from .services.stepup import build_verifier
 from .services.storage import Storage
-from .services.sweeps import Sweeps
+from .services.sweeps import Sweeps, traced
 from .services.trigger_cache import TriggerCache
 
 log = logging.getLogger(__name__)
@@ -105,6 +111,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     off per replica.
     """
     settings = get_settings()
+    if settings.EGRESS_POLICY_ENFORCED:
+        # Fail closed: a policy the network does not enforce is worse than no policy.
+        await verify_no_direct_egress(settings.EGRESS_CANARY)
 
     bus = Bus(settings.REDIS_URL)
     storage = Storage(
@@ -247,49 +256,49 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         scheduler = AsyncIOScheduler(timezone="UTC")
         scheduler.add_job(
-            sweeps.retry_due_deliveries,
+            traced(sweeps.retry_due_deliveries),
             IntervalTrigger(seconds=30),
             id="retry-deliveries",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.escalate_unacknowledged,
+            traced(sweeps.escalate_unacknowledged),
             IntervalTrigger(minutes=1),
             id="escalate",
             max_instances=1,
         )
         scheduler.add_job(
-            trigger_cache.republish_all,
+            traced(trigger_cache.republish_all),
             IntervalTrigger(minutes=1),
             id="reconcile-config",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.reap_expired_media,
+            traced(sweeps.reap_expired_media),
             IntervalTrigger(hours=1),
             id="reap-media",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.reap_expired_events,
+            traced(sweeps.reap_expired_events),
             CronTrigger(hour=3, minute=0),
             id="reap-events",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.prune_account_tokens,
+            traced(sweeps.prune_account_tokens),
             CronTrigger(hour=3, minute=30),
             id="prune-account-tokens",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.mark_stale_devices,
+            traced(sweeps.mark_stale_devices),
             IntervalTrigger(seconds=30),
             id="device-presence",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.revert_third_party_devices,
+            traced(sweeps.revert_third_party_devices),
             IntervalTrigger(seconds=15),
             id="device-auto-off",
             max_instances=1,
@@ -337,85 +346,91 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.escalate_oncall_pages,
+            traced(sweeps.escalate_oncall_pages),
             IntervalTrigger(seconds=30),
             id="oncall-escalation",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.release_held_notifications,
+            traced(sweeps.release_held_notifications),
             IntervalTrigger(minutes=1),
             id="release-held",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.sweep_camera_offline,
+            traced(sweeps.sweep_camera_offline),
             IntervalTrigger(minutes=1),
             id="camera-offline",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.sync_broker,
+            traced(sweeps.sync_broker),
             IntervalTrigger(seconds=10),
             id="broker-sync",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.flush_usage,
+            traced(sweeps.flush_usage),
             IntervalTrigger(seconds=settings.METER_FLUSH_SECONDS),
             id="meter-flush",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.snapshot_usage_gauges,
+            traced(sweeps.snapshot_usage_gauges),
             IntervalTrigger(minutes=15),
             id="meter-gauges",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.ensure_usage_partitions,
+            traced(sweeps.ensure_usage_partitions),
             CronTrigger(day=1, hour=2, minute=0),
             id="meter-partitions",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.deliver_webhooks,
+            traced(sweeps.deliver_webhooks),
             IntervalTrigger(seconds=15),
             id="webhook-delivery",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.prune_webhook_log,
+            traced(sweeps.prune_discoveries),
+            IntervalTrigger(hours=1),
+            id="discovery-prune",
+            max_instances=1,
+        )
+        scheduler.add_job(
+            traced(sweeps.prune_webhook_log),
             CronTrigger(hour=4, minute=0),
             id="webhook-prune",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.prune_costs,
+            traced(sweeps.prune_costs),
             CronTrigger(hour=4, minute=30),
             id="cost-prune",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.run_exports,
+            traced(sweeps.run_exports),
             IntervalTrigger(seconds=30),
             id="tenant-exports",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.expire_exports,
+            traced(sweeps.expire_exports),
             IntervalTrigger(hours=1),
             id="export-expiry",
             max_instances=1,
         )
         scheduler.add_job(
-            sweeps.run_deletions,
+            traced(sweeps.run_deletions),
             IntervalTrigger(minutes=10),
             id="tenant-deletions",
             max_instances=1,
         )
         scheduler.start()
-        log.info("background workers running (consumers + %d sweeps)", 21)
+        log.info("background workers running (consumers + %d sweeps)", 22)
     else:
         log.info("RUN_BACKGROUND_WORKERS=false — serving HTTP only")
 
@@ -457,6 +472,7 @@ def create_app() -> FastAPI:
     )
 
     install_redaction()
+    configure_from_settings(settings)
     app.state.flags = FlagService()
     app.state.accounting = Accounting(app.state.flags)
     app.state.quotas = app.state.accounting.quotas
@@ -487,6 +503,7 @@ def create_app() -> FastAPI:
     )
     # Outermost, so 413 and 429 answers are counted too.
     app.add_middleware(MetricsMiddleware)
+    app.add_middleware(RequestIdMiddleware)
 
     for router in (
         health.router,
@@ -513,6 +530,8 @@ def create_app() -> FastAPI:
         deliveries.router,
         devices.router,
         devices.claim_router,
+        ota.device_router,
+        ota.check_router,
         connectors.router,
         connectors.agent_router,
         push.router,
@@ -525,6 +544,11 @@ def create_app() -> FastAPI:
         admin_console.router,
         admin_billing.router,
         admin_compliance.router,
+        ota.admin_router,
+        impersonation.admin_router,
+        impersonation.user_router,
+        impersonation.history_router,
+        admin_views.router,
     ):
         app.include_router(router, prefix="/api")
 
@@ -552,7 +576,11 @@ def create_app() -> FastAPI:
 
     # Socket.IO is mounted by wrapping the ASGI app, so it owns /socket.io and passes everything
     # else through to FastAPI.
-    app.state.realtime = Realtime(settings.CORS_ORIGINS, limiter=app.state.rate_limiter)
+    app.state.realtime = Realtime(
+        settings.CORS_ORIGINS,
+        limiter=app.state.rate_limiter,
+        client_manager=build_client_manager(settings),
+    )
     return app
 
 

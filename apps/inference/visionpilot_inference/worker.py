@@ -36,7 +36,7 @@ from visionpilot_core import (
     TriggerBundle,
     TriggerBundleEntry,
 )
-from visionpilot_core.telemetry import span
+from visionpilot_core.telemetry import extract_trace_context, span
 
 from .cascade import (
     Cascade,
@@ -149,7 +149,7 @@ class InferenceWorker:
         candidates: list[tuple[str, CandidateFrame]] = []
         for message_id, fields in messages:
             try:
-                candidates.append((message_id, CandidateFrame.model_validate(fields)))
+                candidates.append((message_id, Bus.decode(CandidateFrame, fields)))
             except Exception as exc:  # noqa: BLE001
                 # Malformed: log and ACK, or it blocks the group forever.
                 log.error("dropping malformed candidate %s: %s", message_id, exc)
@@ -160,8 +160,13 @@ class InferenceWorker:
 
         jobs = await self._build_jobs([c for _, c in candidates])
 
+        # The batch continues the trace of the first frame that carries one.
+        parent = next(
+            (ctx for ctx in (extract_trace_context(f) for _, f in messages) if ctx is not None),
+            None,
+        )
         try:
-            await self._process_batch(jobs)
+            await self._process_batch(jobs, parent)
         finally:
             # ACK regardless. A frame is a perishable, redundant observation — at 3fps the
             # next one is 300ms away — so retrying a failed frame is worth less than the
@@ -237,8 +242,8 @@ class InferenceWorker:
         self._quota_cache[org_id] = (now, blocked)
         return blocked
 
-    async def _process_batch(self, jobs: list[_Job]) -> None:
-        with span("inference.batch", frames=len(jobs)):
+    async def _process_batch(self, jobs: list[_Job], parent: object = None) -> None:
+        with span("inference.batch", parent=parent, frames=len(jobs)):
             await self._process_batch_inner(jobs)
 
     async def _process_batch_inner(self, jobs: list[_Job]) -> None:

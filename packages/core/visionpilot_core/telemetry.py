@@ -16,7 +16,7 @@ import contextlib
 import logging
 import os
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -318,15 +318,64 @@ def tracing_enabled() -> bool:
     return _tracer is not None
 
 
+#: Field that carries the W3C trace context next to ``data`` in a Redis stream message.
+TRACE_FIELD = "traceparent"
+_propagator: Any = None
+
+
+def _otel_propagator() -> Any:
+    from opentelemetry import propagate
+
+    return propagate
+
+
+def inject_trace_context() -> str | None:
+    """Serialised trace context of the current span, or None when tracing is off or no span."""
+    if _tracer is None:
+        return None
+    try:
+        propagator = _propagator or _otel_propagator()
+        carrier: dict[str, str] = {}
+        propagator.inject(carrier)
+        return carrier.get("traceparent") or None
+    except Exception as exc:  # noqa: BLE001 - tracing must never break a publish
+        log.debug("trace inject failed: %s", exc)
+        return None
+
+
+def extract_trace_context(fields: Mapping[str, Any] | None) -> Any:
+    """Parent context from a stream message's fields. None when absent, malformed or off."""
+    if _tracer is None or not fields:
+        return None
+    header = fields.get(TRACE_FIELD)
+    if not isinstance(header, str) or not header or len(header) > 256:
+        return None
+    try:
+        propagator = _propagator or _otel_propagator()
+        return propagator.extract({"traceparent": header})
+    except Exception as exc:  # noqa: BLE001
+        log.debug("trace extract failed: %s", exc)
+        return None
+
+
 @contextlib.contextmanager
 def span(
-    name: str, *, event_id: str | None = None, **attributes: str | int | float | bool
+    name: str,
+    *,
+    event_id: str | None = None,
+    parent: Any = None,
+    **attributes: str | int | float | bool,
 ) -> Iterator[Any]:
-    """Run a block inside a span, or just run it when tracing is not configured."""
+    """Run a block inside a span, or just run it when tracing is not configured.
+
+    ``parent`` is a context from :func:`extract_trace_context`; without it the span is a
+    child of whatever is current.
+    """
     if _tracer is None:
         yield None
         return
-    with _tracer.start_as_current_span(name) as current:
+    kwargs = {"context": parent} if parent is not None else {}
+    with _tracer.start_as_current_span(name, **kwargs) as current:
         if event_id:
             current.set_attribute("vp.event_id", event_id)
         for key, value in attributes.items():
@@ -334,6 +383,14 @@ def span(
         yield current
 
 
+def install_tracing_for_tests(tracer: Any, propagator: Any) -> None:
+    """Swap in a fake tracer and propagator. Tests only."""
+    global _tracer, _propagator
+    _tracer = tracer
+    _propagator = propagator
+
+
 def reset_tracing_for_tests() -> None:
-    global _tracer
+    global _tracer, _propagator
     _tracer = None
+    _propagator = None

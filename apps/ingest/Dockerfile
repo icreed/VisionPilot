@@ -11,6 +11,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+# Base image ships an old setuptools with known CVEs; upgrade before installing packages
+RUN pip install --no-cache-dir --upgrade pip "setuptools>=84.1.0"
 
 # Contracts package first: it changes far less often than worker code, so this layer
 # stays cached across most rebuilds.
@@ -27,5 +29,11 @@ ENV PYTHONUNBUFFERED=1 \
 # Ring buffer writes continuously. Mount a volume here in production — a container
 # filesystem will work but adds write amplification on the overlay driver.
 VOLUME ["/var/lib/visionpilot/ringbuffer"]
+
+# Run unprivileged. The ring buffer volume must be writable by uid 10001.
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin vp \
+ && mkdir -p /var/lib/visionpilot/ringbuffer \
+ && chown -R vp /var/lib/visionpilot
+USER 10001
 
 CMD ["visionpilot-ingest"]

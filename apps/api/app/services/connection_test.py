@@ -28,6 +28,7 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from visionpilot_core.egress_proxy import EgressProxy
 from visionpilot_core.enums import SourceKind
 
+from ..config import get_settings
 from .netguard import UnsafeUrl, resolve_public_url
 
 log = logging.getLogger(__name__)
@@ -118,6 +119,17 @@ class FfmpegGrabber:
         return proc.returncode or 0, out, err.decode("utf-8", "replace")
 
     async def grab(self, url: str, kind: SourceKind, *, timeout_s: float) -> GrabResult:
+        settings = get_settings()
+        if settings.EGRESS_POLICY_ENFORCED:
+            # The network only lets this container reach the shared egress proxy, which speaks
+            # HTTP. A direct RTSP connection would be dropped by the policy, so refuse it up
+            # front with a clear message instead of timing out.
+            if kind not in (SourceKind.HTTP_MJPEG, SourceKind.HLS):
+                raise GrabError(
+                    "This camera type cannot be tested from the cloud. "
+                    "Test it from the on-site connector."
+                )
+            return await self._grab(url, kind, timeout_s, settings.EGRESS_PROXY_URL)
         if kind in (SourceKind.HTTP_MJPEG, SourceKind.HLS):
             # ffmpeg fetches redirects, playlist entries and segments itself, so the check has to
             # sit on its connections. The loopback egress proxy resolves every target and only

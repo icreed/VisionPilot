@@ -439,3 +439,37 @@ def test_frame_signature_binds_body_source_and_time() -> None:
     assert proto.verify_frame(key, **{**ok, "ts": 101}, now=now) is not None
     assert proto.verify_frame(key, **ok, now=datetime.fromtimestamp(5000, tz=UTC)) is not None
     assert proto.verify_frame(b"z" * 32, **ok, now=now) is not None
+
+
+class TestDiscoveryEncodingGuard:
+    """Review gap 8: only UTF-8 datagrams are parsed, so UTF-16 cannot dodge the DOCTYPE check."""
+
+    GOOD = (
+        '<e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" '
+        'xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery">'
+        "<e:Body><d:ProbeMatches><d:ProbeMatch>"
+        "<d:XAddrs>http://10.0.0.5/onvif/device_service</d:XAddrs>"
+        "</d:ProbeMatch></d:ProbeMatches></e:Body></e:Envelope>"
+    )
+
+    def test_utf8_is_accepted(self) -> None:
+        from visionpilot_core.onvif_discovery import parse_probe_matches
+
+        assert parse_probe_matches(self.GOOD.encode(), "10.0.0.5") is not None
+
+    def test_utf16_documents_are_rejected_even_with_an_entity(self) -> None:
+        from visionpilot_core.onvif_discovery import parse_probe_matches
+
+        bomb = '<?xml version="1.0" encoding="utf-16"?><!DOCTYPE x [<!ENTITY a "aa">]>' + self.GOOD
+        assert parse_probe_matches(bomb.encode("utf-16"), "10.0.0.5") is None
+        # A clean UTF-16 document is refused too: the parser contract is UTF-8 only.
+        assert parse_probe_matches(self.GOOD.encode("utf-16"), "10.0.0.5") is None
+        assert parse_probe_matches(self.GOOD.encode("utf-16-le"), "10.0.0.5") is None
+
+    def test_declared_non_utf8_encoding_is_rejected(self) -> None:
+        from visionpilot_core.onvif_discovery import parse_probe_matches
+
+        doc = '<?xml version="1.0" encoding="UTF-16"?>' + self.GOOD
+        assert parse_probe_matches(doc.encode(), "10.0.0.5") is None
+        ok = '<?xml version="1.0" encoding="UTF-8"?>' + self.GOOD
+        assert parse_probe_matches(ok.encode(), "10.0.0.5") is not None

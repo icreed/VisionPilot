@@ -1,0 +1,119 @@
+# Optional, applied separately: `kubectl apply -f deploy/k8s/egress-policy.yaml`.
+#
+# With this in place the API pods can open outbound connections only to DNS, to the datastores
+# listed below, and to the shared egress proxy. Camera connection tests then go through the proxy
+# (EGRESS_POLICY_ENFORCED=true, EGRESS_PROXY_URL=http://visionpilot-egress-proxy:3128 in the
+# ConfigMap). The proxy resolves every target and connects only to public addresses.
+#
+# Not run in this repository's sandbox (no cluster). Edit the datastore CIDRs and DNS selector
+# for your cluster before applying, and check them with the steps in docs/VERIFICATION.md.
+# Requires a CNI that enforces NetworkPolicy egress rules (Calico, Cilium, and similar).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: visionpilot-egress-proxy
+  namespace: visionpilot
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: visionpilot-egress-proxy}
+  template:
+    metadata:
+      labels: {app: visionpilot-egress-proxy}
+    spec:
+      containers:
+        - name: egress-proxy
+          image: visionpilot-api:latest # pin to the release tag; same image as the API
+          command: ["python", "-m", "visionpilot_core.egress_proxy"]
+          env:
+            - {name: EGRESS_PROXY_HOST, value: "0.0.0.0"}
+            - {name: EGRESS_PROXY_PORT, value: "3128"}
+          ports:
+            - {name: proxy, containerPort: 3128}
+          readinessProbe:
+            tcpSocket: {port: proxy}
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: visionpilot-egress-proxy
+  namespace: visionpilot
+spec:
+  selector: {app: visionpilot-egress-proxy}
+  ports:
+    - {name: proxy, port: 3128, targetPort: proxy}
+---
+# API pods: egress only to DNS, the datastores and the egress proxy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: visionpilot-api-egress
+  namespace: visionpilot
+spec:
+  podSelector:
+    matchLabels: {app: visionpilot-api}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector:
+            matchLabels: {app: visionpilot-egress-proxy}
+      ports:
+        - {protocol: TCP, port: 3128}
+    # Datastores and external services the API itself needs. Replace with your own addresses:
+    # Postgres, Redis, the S3 endpoint, the email, billing and push providers.
+    - to:
+        - ipBlock: {cidr: 10.20.0.0/16}
+      ports:
+        - {protocol: TCP, port: 5432}
+        - {protocol: TCP, port: 6379}
+        - {protocol: TCP, port: 443}
+---
+# Egress proxy pods: DNS and the public internet, never private or link-local ranges. The proxy
+# checks this again at connect time; the policy covers a bug or bypass in the proxy itself.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: visionpilot-egress-proxy
+  namespace: visionpilot
+spec:
+  podSelector:
+    matchLabels: {app: visionpilot-egress-proxy}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: visionpilot-api}
+      ports:
+        - {protocol: TCP, port: 3128}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+              - 127.0.0.0/8

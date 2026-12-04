@@ -13,6 +13,7 @@ from ..config import get_settings
 from ..deps import ClientIpDep, CurrentUserDep, SessionDep, UserAgentDep
 from ..models import User
 from ..schemas import (
+    ImpersonationInfo,
     LoginRequest,
     LogoutRequest,
     OkResponse,
@@ -252,4 +253,11 @@ async def logout(body: LogoutRequest, session: SessionDep) -> OkResponse:
 @router.get("/me", response_model=UserOut)
 async def me(request: Request, session: SessionDep, user: CurrentUserDep) -> UserOut:
     row = (await session.execute(sa.select(User).where(User.id == user.id))).scalar_one()
-    return await accounts.user_out(request, session, row)
+    out = await accounts.user_out(request, session, row)
+    if user.impersonation_id and user.impersonator_id and user.impersonation_expires_at:
+        out.impersonation = ImpersonationInfo(
+            session_id=user.impersonation_id,
+            actor_id=user.impersonator_id,
+            expires_at=user.impersonation_expires_at,
+        )
+    return out

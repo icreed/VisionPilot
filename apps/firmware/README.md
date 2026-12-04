@@ -13,7 +13,7 @@ Design: [docs/HARDWARE.md](../../docs/HARDWARE.md) and [docs/SECURITY.md](../../
 | `src/relay/` | Output interface and polarity (`relay.h`), GPIO driver (`relay_gpio.*`) | only `relay_gpio.*` |
 | `src/net/` | Topic builder (`topics.*`), Wi-Fi, SNTP and MQTT over TLS (`wifi_mqtt.*`) | only `wifi_mqtt.*` |
 | `src/provisioning/` | Provisioning window and reset-button logic (`provisioning.*`), temporary AP (`provisioning_ap.*`) | only `provisioning_ap.*` |
-| `src/ota/` | Signed OTA acceptance policy (`ota_policy.*`), verifier hook (`ota_update.*`) | only `ota_update.*` |
+| `src/ota/` | Signed OTA manifest and acceptance policy (`ota_policy.*`), dual partition state machine (`ota_state.*`), verifier hook (`ota_update.*`) | only `ota_update.*` |
 | `src/config/` | Pins and limits, NVS storage, embedded CA | only `config_store.*` |
 | `src/main.cpp` | Arduino glue | yes |
 | `test/` | Host C++ tests and `vectors.json` | no |
@@ -38,10 +38,10 @@ See [docs/flashing.md](docs/flashing.md). The PlatformIO build cannot run in the
 
 ## Status
 
-Implemented and host tested: signed command verification (signature, device, expiry, skew, action, params, replay), signed ack and state, safety rules, topic building, provisioning window and reset hold, OTA acceptance policy.
+Implemented and host tested: signed command verification (HMAC and Ed25519, key ids, downgrade refusal, signature, device, expiry, skew, action, params, replay), key ring with `key.rotate` and overlap, signed ack and state, safety rules, topic building, provisioning window and reset hold, OTA manifest verification and acceptance policy, OTA dual partition state machine.
 
 Written, not compiled or run on hardware: Wi-Fi, SNTP, MQTT over TLS with pinned CA, last will, 60 second heartbeat, retained state, temporary AP provisioning with one-time claim, NVS config, GPIO relay, button handling, factory reset.
 
 BLE: `src/ble/ble_layout.*` holds the GATT layout and chunked provisioning framing, host tested against `test/ble_layout.json` (also read by `apps/connector/tests/test_ble_layout.py`, so either side drifting fails a test). `src/ble/ble_gatt.cpp` is the NimBLE glue (`h2zero/NimBLE-Arduino` in `platformio.ini`); it has not been compiled or run and `main.cpp` does not start it yet. State reports accept a `sensors` list (up to 8, signed like the server); no sensor pins are read yet.
 
-Planned: Ed25519 verifier and OTA download and rollback, secure boot and flash encryption, client certificates.
+Planned and hardware-only: OTA download loop and partition switching, secure boot v2 and flash encryption (docs/HARDWARE.md), client certificates. Third-party code notice: `THIRD_PARTY.md`.

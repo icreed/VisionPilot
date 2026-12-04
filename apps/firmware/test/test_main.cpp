@@ -6,6 +6,10 @@
 
 #include "../src/ble/ble_layout.h"
 #include "../src/ota/ota_policy.h"
+#include "../src/ota/ota_state.h"
+#include "../src/protocol/ed25519.h"
+#include "../src/protocol/keyring.h"
+#include "../src/protocol/sha512.h"
 #include "../src/protocol/json.h"
 #include "../src/protocol/messages.h"
 #include "../src/protocol/sha256.h"
@@ -86,6 +90,117 @@ static void test_json() {
 
 // ------------------------------------------------------------------ vectors
 
+static std::string raw_from_hex(const std::string& hex) {
+  std::string out;
+  CHECK(from_hex(hex, out));
+  return out;
+}
+
+static KeyRing ring_from_json(const Json& j) {
+  KeyRing ring;
+  for (const Json& k : j.find("hmac")->a) ring.hmac.push_back({k.find("kid")->s, k.find("key_hex")->s});
+  for (const Json& k : j.find("ed25519")->a)
+    ring.ed25519.push_back({k.find("kid")->s, k.find("public_hex")->s});
+  ring.require_ed25519 = j.find("require_ed25519")->b;
+  return ring;
+}
+
+static std::string kids_of(const Json& list) {
+  std::string out;
+  for (const Json& k : list.a) out += "[" + k.s + "]";
+  return out;
+}
+
+static void check_ring_state(const KeyRing& ring, const Json& after, const std::string& name) {
+  std::string hmac, ed, want_hmac = kids_of(*after.find("hmac_kids")),
+                         want_ed = kids_of(*after.find("ed25519_kids"));
+  for (const HmacSlot& s : ring.hmac) hmac += "[" + s.kid + "]";
+  for (const Ed25519Slot& s : ring.ed25519) ed += "[" + s.kid + "]";
+  if (hmac != want_hmac || ed != want_ed || ring.require_ed25519 != after.find("require_ed25519")->b)
+    std::printf("ring state after '%s': hmac %s ed %s require %d\n", name.c_str(), hmac.c_str(),
+                ed.c_str(), int(ring.require_ed25519));
+  CHECK_EQ(hmac, want_hmac);
+  CHECK_EQ(ed, want_ed);
+  CHECK(ring.require_ed25519 == after.find("require_ed25519")->b);
+}
+
+static void test_keyed_vectors(const Json& v, const std::string& device, int64_t now) {
+  for (const Json& item : v.find("ed25519")->a) {
+    std::string msg = raw_from_hex(item.find("message_hex")->s);
+    bool ok = ed25519_verify_hex(msg, item.find("signature_hex")->s, item.find("public_hex")->s);
+    if (ok != item.find("valid")->b)
+      std::printf("ed25519 vector '%s' wrong\n", item.find("name")->s.c_str());
+    CHECK(ok == item.find("valid")->b);
+  }
+  CHECK_EQ(sha512_hex("abc").substr(0, 32), std::string("ddaf35a193617abacc417349ae204131"));
+  CHECK(!ed25519_verify_hex("x", "00", "00"));  // wrong lengths never verify
+
+  for (const Json& item : v.find("keyed_commands")->a) {
+    KeyRing ring = ring_from_json(*item.find("ring"));
+    NonceWindow nonces;
+    Command cmd;
+    Rejection r = verify_command(item.find("message")->s, ring, device, now, nonces, cmd);
+    std::string expect = item.find("expect")->s;
+    if (std::string(rejection_name(r)) != expect)
+      std::printf("keyed vector '%s': got %s, want %s\n", item.find("name")->s.c_str(),
+                  rejection_name(r), expect.c_str());
+    CHECK_EQ(std::string(rejection_name(r)), expect);
+    if (const Json* second = item.find("second")) {
+      Command again;
+      Rejection r2 = verify_command(item.find("message")->s, ring, device, now, nonces, again);
+      CHECK_EQ(std::string(rejection_name(r2)), second->s);
+    }
+    if (r == Rejection::None) CHECK_EQ(cmd.action, item.find("action")->s);
+  }
+
+  for (const Json& flow : v.find("rotation_flows")->a) {
+    KeyRing ring = ring_from_json(*flow.find("initial"));
+    NonceWindow nonces;
+    for (const Json& step : flow.find("steps")->a) {
+      Command cmd;
+      Rejection r = process_command(step.find("message")->s, ring, device, now, nonces, cmd);
+      std::string name = flow.find("name")->s;
+      if (std::string(rejection_name(r)) != step.find("expect")->s)
+        std::printf("flow '%s': got %s, want %s\n", name.c_str(), rejection_name(r),
+                    step.find("expect")->s.c_str());
+      CHECK_EQ(std::string(rejection_name(r)), step.find("expect")->s);
+      check_ring_state(ring, *step.find("after"), name);
+    }
+  }
+
+  for (const Json& item : v.find("seals")->a) {
+    std::string out;
+    CHECK(unseal_key(item.find("current_key_hex")->s, item.find("nonce")->s, item.find("kid")->s,
+                     item.find("sealed_hex")->s, out));
+    CHECK_EQ(out, item.find("new_key_hex")->s);
+  }
+  std::string ignored;
+  CHECK(!unseal_key("zz", "n", "k", std::string(64, 'a'), ignored));  // bad sealing key
+  CHECK(!unseal_key(std::string(64, '0'), "n", "k", "abcd", ignored));  // wrong sealed length
+
+  for (const Json& item : v.find("ota")->a) {
+    std::vector<Ed25519Slot> keys;
+    for (const Json& k : item.find("keys")->a)
+      keys.push_back({k.find("kid")->s, k.find("public_hex")->s});
+    const Json* c = item.find("ctx");
+    OtaContext ctx;
+    ctx.halted = c->find("halted")->b;
+    ctx.idle_and_safe = c->find("idle_and_safe")->b;
+    ctx.current_version_code = uint32_t(c->find("current_version_code")->i);
+    ctx.max_image_size = uint32_t(c->find("max_image_size")->i);
+    ctx.rollback_counter = uint32_t(c->find("rollback_counter")->i);
+    ctx.blocked_version_code = uint32_t(c->find("blocked_version_code")->i);
+    ctx.device_id = c->find("device_id")->s;
+    OtaManifest m;
+    OtaDecision d = evaluate_ota(item.find("manifest")->s, item.find("signature")->s,
+                                 Ed25519OtaVerifier(keys), ctx, m);
+    if (std::string(ota_decision_name(d)) != item.find("expect")->s)
+      std::printf("ota vector '%s': got %s, want %s\n", item.find("name")->s.c_str(),
+                  ota_decision_name(d), item.find("expect")->s.c_str());
+    CHECK_EQ(std::string(ota_decision_name(d)), item.find("expect")->s);
+  }
+}
+
 static void test_vectors(const char* path) {
   Json v;
   CHECK(parse_json(read_file(path), v));
@@ -115,6 +230,8 @@ static void test_vectors(const char* path) {
     }
   }
 
+  test_keyed_vectors(v, device, now);
+
   for (const Json& item : v.find("acks")->a) {
     const Json* in = item.find("input");
     const Json* state = in->find("state");
@@ -122,7 +239,7 @@ static void test_vectors(const char* path) {
     std::string built = build_ack(key, in->find("device_id")->s, in->find("command_id")->s,
                                   in->find("accepted")->b, state->type == Json::Type::Bool,
                                   state->b, reason->type == Json::Type::Null ? "" : reason->s,
-                                  in->find("ts")->i);
+                                  in->find("ts")->i, in->find("kid") ? in->find("kid")->s : "");
     CHECK_EQ(built, item.find("expected")->s);
   }
 
@@ -142,6 +259,7 @@ static void test_vectors(const char* path) {
     info.rssi = int(rssi->i);
     info.override_active = in->find("override")->b;
     info.ts = in->find("ts")->i;
+    if (const Json* kid = in->find("kid")) info.kid = kid->s;
     if (const Json* sensors = in->find("sensors")) {
       for (const Json& sj : sensors->a) {
         info.sensors.push_back(
@@ -335,8 +453,96 @@ static void test_ota() {
   small.max_image_size = 500;
   CHECK(evaluate_ota(manifest, "good", verifier, small, m) == OtaDecision::TooLarge);
   CHECK(evaluate_ota("{\"size\":1}", "good", verifier, ctx, m) == OtaDecision::BadManifest);
-  CHECK(image_matches_manifest(m.version_code ? OtaManifest{5, 1000, hash} : m, hash));
-  CHECK(!image_matches_manifest(OtaManifest{5, 1000, hash}, std::string(64, 'b')));
+  OtaManifest expected;
+  expected.version_code = 5;
+  expected.size = 1000;
+  expected.sha256_hex = hash;
+  CHECK(image_matches_manifest(expected, hash));
+  CHECK(!image_matches_manifest(expected, std::string(64, 'b')));
+}
+
+static void test_keyring_persistence() {
+  KeyRing ring = KeyRing::legacy(std::string(64, 'a'));
+  CHECK(ring.add_hmac("k2", std::string(64, 'b')));
+  CHECK(ring.add_ed25519("ed1", std::string(64, 'c')));
+  CHECK(!ring.add_hmac("k2", std::string(64, 'd')));      // same id, different key
+  CHECK(ring.add_hmac("k2", std::string(64, 'b')));       // retry of the same rotation
+  CHECK(!ring.add_hmac("bad id", std::string(64, 'e')));  // not a valid key id
+  CHECK(!ring.add_hmac("k3", "short"));
+  CHECK(ring.require_ed25519);
+  KeyRing back;
+  CHECK(keyring_from_json(keyring_to_json(ring), back));
+  CHECK_EQ(keyring_to_json(back), keyring_to_json(ring));
+  CHECK(back.require_ed25519 && back.hmac.size() == 2 && back.ed25519.size() == 1);
+  CHECK(!keyring_from_json("{}", back));
+  CHECK(!keyring_from_json("not json", back));
+  CHECK(!keyring_from_json("{\"hmac\":[],\"ed25519\":[],\"require\":false}", back));  // no key
+  // At most two keys per scheme: a third pushes the oldest out.
+  KeyRing r2 = KeyRing::legacy(std::string(64, 'a'));
+  CHECK(r2.add_hmac("k2", std::string(64, 'b')) && r2.add_hmac("k3", std::string(64, 'c')));
+  CHECK(r2.hmac.size() == 2 && r2.hmac[0].kid == "k2" && r2.hmac[1].kid == "k3");
+}
+
+// ------------------------------------------------------------------ OTA state machine
+
+static void test_ota_state() {
+  // Happy path: download, hash ok, boot the new slot, confirm.
+  OtaRecord rec;
+  rec.active_slot = 0;
+  rec.active_version = 4;
+  rec.rollback_counter = 1;
+  CHECK(ota_begin(rec, 5, 2));
+  CHECK(rec.target_slot == 1 && rec.phase == OtaPhase::Downloading);
+  CHECK(!ota_begin(rec, 6, 2));  // one update at a time
+  CHECK(ota_download_done(rec, true));
+  CHECK(ota_on_boot(rec, 1, 1000) == OtaAction::None);
+  CHECK(rec.phase == OtaPhase::Confirming);
+  CHECK(ota_tick(rec, 1000 + kConfirmWindowMs - 1) == OtaAction::None);
+  CHECK(ota_confirm_healthy(rec));
+  CHECK(rec.active_slot == 1 && rec.active_version == 5 && rec.rollback_counter == 2);
+  CHECK(rec.phase == OtaPhase::Idle && rec.blocked_version_code == 0);
+  CHECK(!ota_confirm_healthy(rec));  // nothing to confirm
+
+  // A hash mismatch leaves the running image alone.
+  OtaRecord bad;
+  CHECK(ota_begin(bad, 5, 2));
+  CHECK(!ota_download_done(bad, false));
+  CHECK(bad.phase == OtaPhase::Idle && bad.active_slot == 0 && bad.target_slot == kNoSlot);
+
+  // The bootloader fell back to the old slot: roll back and block the build.
+  OtaRecord fell;
+  CHECK(ota_begin(fell, 5, 2) && ota_download_done(fell, true));
+  CHECK(ota_on_boot(fell, 0, 10) == OtaAction::SwitchToActiveAndReboot);
+  CHECK(fell.phase == OtaPhase::Idle && fell.blocked_version_code == 5 && fell.active_slot == 0);
+  CHECK(ota_on_boot(fell, 0, 20) == OtaAction::None);
+
+  // The new image never confirms in time.
+  OtaRecord slow;
+  CHECK(ota_begin(slow, 5, 2) && ota_download_done(slow, true));
+  CHECK(ota_on_boot(slow, 1, 0) == OtaAction::None);
+  CHECK(ota_tick(slow, kConfirmWindowMs) == OtaAction::SwitchToActiveAndReboot);
+  CHECK(slow.blocked_version_code == 5 && slow.active_version == 0 && slow.active_slot == 0);
+
+  // The new image keeps resetting before it confirms.
+  OtaRecord loop;
+  CHECK(ota_begin(loop, 5, 2) && ota_download_done(loop, true));
+  CHECK(ota_on_boot(loop, 1, 0) == OtaAction::None);
+  CHECK(ota_on_boot(loop, 1, 100) == OtaAction::None);
+  CHECK(ota_on_boot(loop, 1, 200) == OtaAction::SwitchToActiveAndReboot);
+  CHECK(loop.blocked_version_code == 5);
+
+  // Power loss in the middle of a download: the half written slot is never booted.
+  OtaRecord cut;
+  CHECK(ota_begin(cut, 5, 2));
+  CHECK(ota_on_boot(cut, 0, 0) == OtaAction::None);
+  CHECK(cut.phase == OtaPhase::Idle && cut.target_slot == kNoSlot);
+
+  // Anti-rollback: the counter never goes down, and a later confirmed build clears the block.
+  OtaRecord counter;
+  counter.rollback_counter = 7;
+  CHECK(ota_begin(counter, 9, 3) && ota_download_done(counter, true));
+  CHECK(ota_on_boot(counter, 1, 0) == OtaAction::None && ota_confirm_healthy(counter));
+  CHECK(counter.rollback_counter == 7);
 }
 
 // ------------------------------------------------------------------ BLE layout
@@ -406,6 +612,8 @@ int main(int argc, char** argv) {
   test_relay_topics();
   test_provisioning();
   test_ota();
+  test_keyring_persistence();
+  test_ota_state();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

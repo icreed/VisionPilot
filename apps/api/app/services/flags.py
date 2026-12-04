@@ -102,8 +102,28 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
         enabled=False,
     ),
     _feature(
+        "feature.device_ed25519",
+        "Sign device commands with a per-device Ed25519 key (the device holds only the public key)",
+        enabled=False,
+    ),
+    _feature(
+        "feature.device_key_push",
+        "Rotate device keys over the signed command channel, with an overlap window",
+        enabled=False,
+    ),
+    _feature(
+        "feature.ota",
+        "Signed firmware releases, staged rollout and per-device pins",
+        enabled=False,
+    ),
+    _feature(
         "feature.connector_clips",
         "Accept signed video clip uploads from a connector",
+        enabled=False,
+    ),
+    _feature(
+        "feature.connector_discovery",
+        "Scan the site network for ONVIF cameras through a connector",
         enabled=False,
     ),
     _feature(
@@ -245,6 +265,26 @@ DEFAULT_FLAGS: tuple[FlagDefault, ...] = (
     _ui("ui.dashboard.stats", "Dashboard statistics cards"),
     _ui("ui.dashboard.recent_events", "Dashboard recent events list"),
     _ui("ui.events.feed", "Events feed page"),
+    _feature(
+        "feature.impersonation",
+        "Platform admin impersonation: 15 minute read-only support sessions, audited",
+        enabled=False,
+    ),
+    _feature(
+        "feature.admin_csv_export",
+        "Audited CSV export of admin console views",
+        enabled=False,
+    ),
+    _feature(
+        "feature.admin_activity_views",
+        "Per-area admin activity views with disable and revoke actions",
+        enabled=False,
+    ),
+    _feature(
+        "feature.breached_password_check",
+        "Reject passwords found in the offline breached-password list",
+        enabled=False,
+    ),
     _ui("ui.cameras.page", "Cameras page"),
     _ui("ui.triggers.page", "Triggers page"),
     FlagDefault(

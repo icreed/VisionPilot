@@ -18,6 +18,7 @@ from visionpilot_core import connector as proto
 from .agent import Agent
 from .cloud import CloudApi, CloudError
 from .commands import CommandForwarder
+from .discovery import DiscoveryRunner
 from .gateways import BleBridge, LocalMqttBridge
 from .relay import RtspRelay
 from .state_queue import StateQueue
@@ -42,6 +43,8 @@ class Runtime:
         poll_interval_s: float = 2.0,
         ble_interval_s: float = 30.0,
         keys_interval_s: float | None = None,
+        discovery: DiscoveryRunner | None = None,
+        discovery_interval_s: float = 10.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.cloud = cloud
@@ -56,6 +59,8 @@ class Runtime:
         self._poll_interval = poll_interval_s
         self._ble_interval = ble_interval_s
         self._keys_interval = keys_interval_s
+        self.discovery = discovery
+        self._discovery_interval = discovery_interval_s
         self._cloud_key_devices: set[str] = set()
         self._clock = clock
         self._relays: dict[str, tuple[str, asyncio.Task[None]]] = {}
@@ -87,6 +92,12 @@ class Runtime:
                 self.dropped_commands += 1
         self.forwarded += forwarded
         return forwarded
+
+    async def discovery_once(self) -> int:
+        """Run the scans the cloud asked for. Returns how many were completed."""
+        if self.discovery is None:
+            return 0
+        return await self.discovery.run_once()
 
     async def sync_keys_once(self) -> int:
         """Refresh device keys from the cloud. Returns how many devices were updated.
@@ -181,6 +192,12 @@ class Runtime:
         if self._keys_interval is not None:
             tasks.append(
                 asyncio.create_task(self._every(self._keys_interval, stop, self.sync_keys_once))
+            )
+        if self.discovery is not None:
+            tasks.append(
+                asyncio.create_task(
+                    self._every(self._discovery_interval, stop, self.discovery_once)
+                )
             )
         if self.ble is not None and self._ble_addresses:
             tasks.append(asyncio.create_task(self._every(self._ble_interval, stop, self.ble_once)))

@@ -26,7 +26,7 @@ Cross-cutting requirements that apply to every phase:
 | Provisioning over BLE or temporary AP, factory reset | planned |
 | Self-hosted MQTT broker (Mosquitto) with TLS and per-device ACLs | planned |
 | Third-party devices: Shelly, Tasmota, Home Assistant, generic webhooks | planned |
-| Matter and Zigbee | planned (later) |
+| Matter and Zigbee | planned (later). Deliberately deferred: no code, flag or adapter exists, and nothing in the product claims support. Tracked as P1-15 in `.tasks/01-device-platform.md` (built through the connector or a bridge after phase 3) |
 | Feature flags and admin toggle system | planned |
 | Keyset pagination on all list endpoints | planned |
 

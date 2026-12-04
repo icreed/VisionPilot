@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Protocol
 
 from visionpilot_core.devices import protocol, topics
+from visionpilot_core.devices.command_keys import HmacKey, VerifierKeys
 from visionpilot_core.devices.protocol import NonceWindow, Rejection
 
 log = logging.getLogger(__name__)
@@ -27,17 +28,25 @@ class DeviceSink(Protocol):
 
 class CommandForwarder:
     def __init__(self, keys: dict[str, bytes], sink: DeviceSink) -> None:
-        # More than one key per device only during a rotation overlap.
-        self._keys: dict[str, list[bytes]] = {d: [k] for d, k in keys.items()}
+        # More than one HMAC key per device only during a rotation overlap. A device on
+        # Ed25519 has public keys here and refuses HMAC (``require_ed25519``).
+        self._keys: dict[str, VerifierKeys] = {d: VerifierKeys.legacy(k) for d, k in keys.items()}
         self._sink = sink
         self._nonces = {device_id: NonceWindow() for device_id in keys}
 
-    def update_keys(self, keys: dict[str, list[bytes]]) -> None:
+    def update_keys(self, keys: dict[str, list[bytes] | VerifierKeys]) -> None:
         """Replace the keys of the given devices (from the cloud). Held in memory only."""
         for device_id, device_keys in keys.items():
-            if not device_keys:
-                continue
-            self._keys[device_id] = list(device_keys)
+            if isinstance(device_keys, VerifierKeys):
+                if not device_keys.hmac and not device_keys.ed25519:
+                    continue
+                self._keys[device_id] = device_keys
+            else:
+                if not device_keys:
+                    continue
+                self._keys[device_id] = VerifierKeys(
+                    hmac=[HmacKey(None, key) for key in device_keys]
+                )
             self._nonces.setdefault(device_id, NonceWindow())
 
     def forget(self, device_ids: set[str]) -> None:
@@ -55,20 +64,16 @@ class CommandForwarder:
         if envelope is None:
             return Rejection.MALFORMED
         keys = self._keys.get(envelope.device_id)
-        if not keys:
+        if keys is None:
             # Unknown device: cannot verify, so it is not forwarded. Same answer as a bad key.
             return Rejection.BAD_SIGNATURE
-        rejection: Rejection | None = Rejection.BAD_SIGNATURE
-        for key in keys:
-            rejection = protocol.verify_command(
-                key,
-                envelope,
-                expected_device_id=envelope.device_id,
-                nonces=self._nonces[envelope.device_id],
-                now=now,
-            )
-            if rejection is None:
-                break
+        rejection = protocol.verify_command(
+            keys,
+            envelope,
+            expected_device_id=envelope.device_id,
+            nonces=self._nonces[envelope.device_id],
+            now=now,
+        )
         if rejection is not None:
             log.warning("dropped command %s: %s", envelope.command_id, rejection.value)
             return rejection

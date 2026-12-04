@@ -11,7 +11,7 @@ the offending preset.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 from visionpilot_core.contracts import Schedule
@@ -61,6 +61,14 @@ class LogoutRequest(CamelModel):
     refresh_token: str
 
 
+class ImpersonationInfo(CamelModel):
+    """Present only while a support session is acting as this user. Drives the UI banner."""
+
+    session_id: str
+    actor_id: str
+    expires_at: datetime
+
+
 class UserOut(CamelModel):
     id: str
     org_id: str
@@ -71,6 +79,7 @@ class UserOut(CamelModel):
     two_factor_enabled: bool = False
     #: An admin role that must enrol before using anything but the enrolment routes.
     two_factor_required: bool = False
+    impersonation: ImpersonationInfo | None = None
 
 
 class TokenResponse(CamelModel):
@@ -208,6 +217,21 @@ class DiscoveredCameraOut(CamelModel):
     name: str | None = None
     hardware: str | None = None
     location: str | None = None
+
+
+class DiscoveryRequestBody(CamelModel):
+    listen_seconds: Annotated[int, Field(ge=1, le=10)] = 3
+
+
+class DiscoveryOut(CamelModel):
+    id: str
+    connector_id: str
+    status: str
+    listen_seconds: int
+    result_count: int
+    created_at: datetime
+    completed_at: datetime | None = None
+    expires_at: datetime
 
 
 class SourceDetailOut(SourceOut):
@@ -630,6 +654,32 @@ DeliveryOut.model_rebuild()
 
 class ConnectorCreate(CamelModel):
     name: Annotated[str, Field(min_length=1, max_length=120)]
+
+
+class DeviceKeyRotateIn(CamelModel):
+    #: ``hmac`` replaces the shared key, ``ed25519`` installs or replaces the platform public key.
+    kind: Literal["hmac", "ed25519"]
+
+
+class DeviceKeyRotateOut(CamelModel):
+    command_id: str
+    kind: str
+    kid: str
+
+
+class DeviceKeyStatusOut(CamelModel):
+    """Key ids and rotation state of a device. No key material."""
+
+    command_alg: str
+    command_key_id: str | None
+    retired_command_key_ids: list[str]
+    signing_key_id: str | None
+    key_version: int
+    rotation_pending: bool
+    pending_signing_key_id: str | None
+    pending_command_key_id: str | None
+    previous_signing_key_id: str | None
+    previous_key_expires_at: datetime | None
 
 
 class DeviceKeyRotatedOut(CamelModel):

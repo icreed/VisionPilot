@@ -64,7 +64,7 @@ class ClipWorker:
 
     async def _process(self, message_id: str, fields: dict[str, str]) -> None:
         try:
-            request = ClipRequest.model_validate(fields)
+            request = Bus.decode(ClipRequest, fields)
         except Exception as exc:  # noqa: BLE001
             # Malformed payload: log and ACK. Leaving it pending would have it
             # redelivered forever and block the group.

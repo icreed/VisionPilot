@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import AuditLog
+from ..requestid import current_request_id
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ async def record(
                 metadata_json=metadata or {},
                 ip=ip,
                 user_agent=user_agent,
+                request_id=current_request_id(),
             )
         )
         await session.flush()

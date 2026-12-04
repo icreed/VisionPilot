@@ -13,6 +13,7 @@ from .clips import FfmpegClipMuxer
 from .cloud import CloudClient, CloudError, claim
 from .commands import CommandForwarder
 from .config import Settings, load_credential, load_device_keys, save_credential
+from .discovery import DiscoveryRunner
 from .edge import EdgeSelector, EdgeStats, HogPersonDetector, MotionGate
 from .frame_queue import FrameQueue
 from .gateways import BleBridge, LocalMqttBridge
@@ -119,6 +120,8 @@ async def _run(settings: Settings) -> int:
         poll_interval_s=settings.COMMAND_POLL_INTERVAL_S,
         ble_interval_s=settings.BLE_POLL_INTERVAL_S,
         keys_interval_s=settings.DEVICE_KEYS_REFRESH_S if settings.DEVICE_KEYS_FROM_CLOUD else None,
+        discovery=DiscoveryRunner(cloud) if settings.DISCOVERY_ENABLED else None,
+        discovery_interval_s=settings.DISCOVERY_POLL_INTERVAL_S,
     )
     stop = asyncio.Event()
     if mqtt_client is not None:

@@ -108,7 +108,7 @@ async def revoke_all_sessions(session: AsyncSession, user_id: str) -> None:
 
 
 def is_admin_role(role: UserRole, platform_role: PlatformRole) -> bool:
-    return role in (UserRole.OWNER, UserRole.ADMIN) or platform_role is PlatformRole.PLATFORM_ADMIN
+    return role in (UserRole.OWNER, UserRole.ADMIN) or platform_role is not PlatformRole.NONE
 
 
 async def flag_on(request: Request, session: AsyncSession, key: str, ctx: EvalContext) -> bool:

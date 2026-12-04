@@ -58,6 +58,7 @@ How the product answers a request. The organisation owner or an admin acts for t
 
 What is deleted and what is not:
 
+- Connector clips (`connector_clips`) are tenant data like event media: the export lists them in `clips_manifest.json` with their event link and includes the files within the media size budget, retention deletes them with the camera or org media retention (legal hold respected), and tenant deletion removes the objects before the rows and counts them in the receipt. ONVIF discovery results (`connector_discoveries`, addresses only) are in the config export, pruned after a day and removed on deletion.
 - Deleted at the end of the grace period: every table row keyed by the organisation (users, cameras, triggers, events, media rows, devices, API keys, webhook endpoints and deliveries, usage, cost and plan state, masks, exports), the media objects and export packages, and every audit row of the organisation (they hold IP addresses and user agents).
 - Kept: the deletion request row and its receipt (counts only, no personal data), and one audit tombstone (`tenant.deleted`, opaque org id, receipt id, no actor, IP or address).
 - Not deleted by us: candidate frames under `_candidates/` that never became events (cleared by the one-day object lifecycle rule), backups and logs outside the database (age out on their own schedule, state this in the privacy notice), and invoices and tax records at the payment processor.
@@ -114,5 +115,9 @@ Status column: open until a named owner signs it off. Counsel review is required
 11. Confirm the recording and signage notices and the privacy notice cover export, deletion, retention defaults and the audit and backup retention described above (counsel).
 12. Decide the legal hold procedure: who may request one, who approves it, and how release is recorded (counsel).
 13. Run the export and deletion flows end to end on staging with a real object store and Postgres (docs/VERIFICATION.md).
+
+## Device signing keys and firmware releases
+
+- Device signing keys (CRA, secure by default): Ed25519 seeds and pushed keys are stored AES-GCM encrypted on the device row, are excluded from tenant exports (the export drops columns marked `encrypted`), are wiped on revoke and are deleted with the device on tenant deletion. Firmware releases are platform data with no personal data and are not part of a tenant export. The signed manifest, anti-rollback counter and rollback-as-new-release rule support the security update obligations of the CRA; a vulnerability response process and an SBOM for the firmware are still to write.
 
 Reviewed by counsel: not yet. Record the reviewer, date and open points here when done.

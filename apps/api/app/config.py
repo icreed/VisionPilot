@@ -41,10 +41,27 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     JWT_ACCESS_TTL_SECONDS: int = 900  # 15 minutes
     JWT_REFRESH_TTL_SECONDS: int = 2_592_000  # 30 days
+    #: A just-rotated refresh token presented again within this many seconds is treated as a
+    #: benign race (two tabs share the cookie) and answered with a new token in the same family
+    #: instead of revoking the family. 0 turns the leeway off.
+    REFRESH_REUSE_GRACE_SECONDS: int = 10
 
     #: AES-256-GCM key for camera credentials. Rotating it makes every stored stream URL
     #: undecryptable, so it is effectively permanent once cameras exist.
     CREDENTIAL_ENCRYPTION_KEY: str
+    #: Id stamped on new ciphertexts. Change it together with CREDENTIAL_ENCRYPTION_KEY when
+    #: rotating, and list the old key in CREDENTIAL_ENCRYPTION_RETIRED_KEYS.
+    CREDENTIAL_ENCRYPTION_KEY_ID: str = "k1"
+    #: Retired keys that can still decrypt, as ``id:hex,id:hex``. Remove an entry once
+    #: ``reencrypt_secret`` has rewritten every row that used it.
+    CREDENTIAL_ENCRYPTION_RETIRED_KEYS: str = ""
+    #: Offline breached-password list: a text file with one SHA-1 hex digest per line
+    #: (optionally ``HASH:count``), e.g. a Have I Been Pwned download. Empty disables the check.
+    BREACHED_PASSWORD_FILE: str = ""
+    #: Serve Socket.IO through Redis so several API replicas share rooms. Off by default.
+    REALTIME_REDIS_ADAPTER: bool = False
+    #: Impersonation session length, hard capped at 30 minutes.
+    IMPERSONATION_TTL_SECONDS: Annotated[int, Field(ge=60, le=1800)] = 900
 
     # ---------------- object storage ----------------
     S3_ENDPOINT: str = "http://localhost:9000"
@@ -102,6 +119,9 @@ class Settings(BaseSettings):
     # ---------------- public API, webhooks, export and deletion ----------------
     #: Webhook delivery gives up after this many attempts (backoff schedule in services/webhooks).
     WEBHOOK_MAX_ATTEMPTS: Annotated[int, Field(ge=1, le=12)] = 6
+    #: Deliveries one endpoint takes per sweep unless its plan overrides it. Bounded again by
+    #: ``WEBHOOK_ROWS_HARD_MAX`` in services/planlimits.
+    WEBHOOK_ROWS_PER_ENDPOINT: Annotated[int, Field(ge=1, le=50)] = 5
     WEBHOOK_TIMEOUT_SECONDS: Annotated[float, Field(ge=1, le=30)] = 8.0
     #: An endpoint is switched off after this many failed deliveries in a row.
     WEBHOOK_DISABLE_AFTER_FAILURES: Annotated[int, Field(ge=5)] = 50
@@ -187,6 +207,12 @@ class Settings(BaseSettings):
     #: A device is offline after this many missed heartbeats.
     DEVICE_MISSED_HEARTBEATS: int = 3
     DEVICE_PROVISIONING_TTL_SECONDS: int = 86_400
+    #: Ed25519 seed (64 hex) that signs firmware manifests. Empty disables release signing.
+    #: Keep it in a secret store, ideally an HSM or KMS, and never in the repository. It is a
+    #: different key from the per-device command keys.
+    OTA_SIGNING_KEY: str = ""
+    #: Id of that key as devices know it (the manifest names it in ``kid``).
+    OTA_KEY_ID: str = "ota1"
 
     # ---------------- browser cameras (MediaMTX) ----------------
     #: Internal RTSP base the ingest workers read from. Not exposed publicly.
@@ -216,6 +242,18 @@ class Settings(BaseSettings):
     PUSH_ENDPOINT_HOST_SUFFIXES: str = (
         "fcm.googleapis.com,updates.push.services.mozilla.com,web.push.apple.com,notify.windows.com"
     )
+
+    # ---------------- egress policy ----------------
+    #: Set when the deployment denies the API container direct outbound traffic (Kubernetes
+    #: NetworkPolicy or compose internal network, see deploy/). Camera connection tests then
+    #: go through ``EGRESS_PROXY_URL`` and nothing else, and startup refuses to run if the
+    #: network still allows a direct connection to ``EGRESS_CANARY``.
+    EGRESS_POLICY_ENFORCED: bool = False
+    #: Shared egress proxy (``python -m visionpilot_core.egress_proxy``), e.g.
+    #: ``http://visionpilot-egress-proxy:3128``. Required when the policy is enforced.
+    EGRESS_PROXY_URL: str = ""
+    #: ``host:port`` that must be unreachable directly when the policy is enforced.
+    EGRESS_CANARY: str = "1.1.1.1:443"
 
     # ---------------- hardening ----------------
     #: Largest accepted request body. Larger requests get 413.
@@ -313,6 +351,13 @@ class Settings(BaseSettings):
             )
         return value
 
+    @field_validator("OTA_SIGNING_KEY")
+    @classmethod
+    def _validate_ota_key(cls, value: str) -> str:
+        if value and not HEX_64.match(value):
+            raise ValueError("must be empty or 64 hex characters (an Ed25519 seed)")
+        return value
+
     @field_validator("DATABASE_URL")
     @classmethod
     def _require_async_driver(cls, value: str) -> str:
@@ -329,6 +374,17 @@ class Settings(BaseSettings):
     def _no_fake_billing_in_production(self) -> Settings:
         if self.ENVIRONMENT == "production" and self.BILLING_PROVIDER == "fake":
             raise ValueError("BILLING_PROVIDER=fake is not allowed when ENVIRONMENT=production")
+        return self
+
+    @model_validator(mode="after")
+    def _egress_policy_needs_proxy(self) -> Settings:
+        if self.EGRESS_POLICY_ENFORCED:
+            from .services.egress_policy import EgressPolicyError, validate_proxy_url
+
+            try:
+                validate_proxy_url(self.EGRESS_PROXY_URL)
+            except EgressPolicyError as exc:
+                raise ValueError(str(exc)) from exc
         return self
 
     @property

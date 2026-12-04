@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import secrets
 from urllib.parse import urlparse, urlunparse
 
@@ -61,31 +62,68 @@ def _load_key(key_hex: str | None = None) -> bytes:
     return key
 
 
+#: Key id stamped on new ciphertexts when no keyring says otherwise.
+DEFAULT_KEY_ID = "k1"
+_KEY_ID = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
+_active_key_id = DEFAULT_KEY_ID
+_retired_keys: dict[str, str] = {}
+
+
+def configure_keyring(active_id: str, retired: dict[str, str] | None = None) -> None:
+    """Set the id stamped on new ciphertexts and the retired keys that may still decrypt.
+
+    The active key itself comes from ``CREDENTIAL_ENCRYPTION_KEY`` (or the ``key_hex`` argument
+    callers pass). ``retired`` maps a key id to its hex key so rows written before a rotation
+    stay readable until :func:`reencrypt_secret` has rewritten them.
+    """
+    global _active_key_id, _retired_keys
+    for key_id in [active_id, *(retired or {})]:
+        if not _KEY_ID.match(key_id):
+            raise KeyConfigurationError("Key ids must match [A-Za-z0-9_-]{1,16}")
+    for key_hex in (retired or {}).values():
+        _load_key(key_hex)
+    _active_key_id = active_id
+    _retired_keys = dict(retired or {})
+
+
+def key_id_of(payload: str) -> str | None:
+    """Key id a ciphertext was written with, or None for the legacy ``iv:ciphertext`` form."""
+    head, sep, _ = payload.partition("~")
+    return head if sep else None
+
+
 def encrypt_secret(plaintext: str, key_hex: str | None = None) -> str:
-    """Return ``hex(iv):hex(ciphertext_with_tag)``.
+    """Return ``<key id>~hex(iv):hex(ciphertext_with_tag)``.
 
     AESGCM appends the authentication tag to the ciphertext, so tampering is detected on
-    decrypt rather than silently producing garbage.
+    decrypt rather than silently producing garbage. The key id lets a rotation find which rows
+    still use a retired key. It is bound into the GCM associated data, so editing it fails.
     """
     key = _load_key(key_hex)
     iv = os.urandom(IV_BYTES)
-    sealed = AESGCM(key).encrypt(iv, plaintext.encode("utf-8"), None)
-    return f"{iv.hex()}:{sealed.hex()}"
+    sealed = AESGCM(key).encrypt(iv, plaintext.encode("utf-8"), _active_key_id.encode())
+    return f"{_active_key_id}~{iv.hex()}:{sealed.hex()}"
 
 
 def decrypt_secret(payload: str, key_hex: str | None = None) -> str:
-    """Reverse :func:`encrypt_secret`.
+    """Reverse :func:`encrypt_secret`. Legacy untagged payloads are still accepted.
 
     Raises :class:`SecretDecryptionError` for any unreadable ciphertext and
     :class:`KeyConfigurationError` if the service key itself is unusable.
     """
-    key = _load_key(key_hex)
-    parts = payload.split(":")
+    key_id = key_id_of(payload)
+    body = payload.partition("~")[2] if key_id is not None else payload
+    if key_id is not None and key_id != _active_key_id and key_id in _retired_keys:
+        key = _load_key(_retired_keys[key_id])
+    else:
+        key = _load_key(key_hex)
+    parts = body.split(":")
     if len(parts) != 2:
         raise SecretDecryptionError("Malformed encrypted payload (expected iv:ciphertext)")
     iv_hex, sealed_hex = parts
+    aad = key_id.encode() if key_id is not None else None
     try:
-        plaintext = AESGCM(key).decrypt(bytes.fromhex(iv_hex), bytes.fromhex(sealed_hex), None)
+        plaintext = AESGCM(key).decrypt(bytes.fromhex(iv_hex), bytes.fromhex(sealed_hex), aad)
     except (ValueError, InvalidTag) as exc:
         # ValueError covers non-hex input; InvalidTag is a failed authentication tag, which
         # means either tampering or the wrong key. Both are "cannot read this secret".
@@ -94,6 +132,18 @@ def decrypt_secret(payload: str, key_hex: str | None = None) -> str:
         return plaintext.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise SecretDecryptionError("Decrypted secret is not valid UTF-8") from exc
+
+
+def needs_reencryption(payload: str) -> bool:
+    """True for legacy payloads and for any ciphertext not written with the active key id."""
+    return key_id_of(payload) != _active_key_id
+
+
+def reencrypt_secret(payload: str, key_hex: str | None = None) -> str:
+    """Rewrite ``payload`` under the active key. Returns it unchanged when already current."""
+    if not needs_reencryption(payload):
+        return payload
+    return encrypt_secret(decrypt_secret(payload, key_hex), key_hex)
 
 
 def redact_stream_url(url: str) -> str:

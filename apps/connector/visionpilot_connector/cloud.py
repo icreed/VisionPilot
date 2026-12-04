@@ -10,6 +10,7 @@ from typing import Protocol
 import httpx
 from visionpilot_core import connector as proto
 from visionpilot_core.devices import topics
+from visionpilot_core.devices.command_keys import Ed25519Key, HmacKey, VerifierKeys
 from visionpilot_core.devices.protocol import Rejection
 
 from . import __version__
@@ -39,7 +40,7 @@ class CloudApi(Protocol):
         self, source_id: str, jpeg: bytes, captured_at: float, motion: float = 0.0
     ) -> None: ...
 
-    async def fetch_device_keys(self) -> dict[str, list[bytes]]: ...
+    async def fetch_device_keys(self) -> dict[str, list[bytes] | VerifierKeys]: ...
 
 
 async def claim(api_url: str, token: str, *, client: httpx.AsyncClient | None = None) -> Credential:
@@ -83,7 +84,7 @@ class CloudClient:
         self._http = client or httpx.AsyncClient(timeout=15)
         self._started = started_at if started_at is not None else time.monotonic()
         self._base = f"{api_url.rstrip('/')}/api/connectors"
-        self._last_ts = {"poll": 0, "state": 0, "keys": 0}
+        self._last_ts = {"poll": 0, "state": 0, "keys": 0, "disc_poll": 0, "disc_up": 0}
 
     def _next_ts(self, endpoint: str) -> int:
         """Strictly increasing per endpoint, as the API requires, even within one second."""
@@ -121,6 +122,54 @@ class CloudClient:
         if rejection is not None:
             raise CloudError(f"poll reply rejected: {rejection.value}")
         return reply.commands
+
+    async def poll_discovery(self) -> list[proto.DiscoveryRequest]:
+        """Scan requests the cloud owes this site. The reply is signed, so only the cloud can
+        make the connector probe the network."""
+        poll = proto.sign_request(
+            self._key,
+            proto.DiscoveryPoll(
+                connector_id=self._credential.connector_id, ts=self._next_ts("disc_poll")
+            ),
+        )
+        reply = proto.DiscoveryPollReply.model_validate(
+            await self._post_signed("/discovery/poll", poll.model_dump(mode="json"))
+        )
+        rejection = proto.verify_response(
+            self._key,
+            reply,
+            expected_connector_id=self._credential.connector_id,
+            request_ts=poll.ts,
+        )
+        if rejection is not None:
+            raise CloudError(f"discovery reply rejected: {rejection.value}")
+        return reply.requests
+
+    async def upload_discovery_results(
+        self, request_id: str, items: list[proto.DiscoveredItem]
+    ) -> int:
+        """Send what a scan found. Returns how many entries the cloud accepted."""
+        results = proto.sign_request(
+            self._key,
+            proto.DiscoveryResults(
+                connector_id=self._credential.connector_id,
+                ts=self._next_ts("disc_up"),
+                request_id=request_id,
+                items=items[: proto.MAX_DISCOVERY_RESULTS],
+            ),
+        )
+        receipt = proto.DiscoveryReceipt.model_validate(
+            await self._post_signed("/discovery/results", results.model_dump(mode="json"))
+        )
+        rejection = proto.verify_response(
+            self._key,
+            receipt,
+            expected_connector_id=self._credential.connector_id,
+            request_ts=results.ts,
+        )
+        if rejection is not None:
+            raise CloudError(f"discovery receipt rejected: {rejection.value}")
+        return receipt.accepted
 
     async def upload_state(self, items: list[StateItem]) -> None:
         """Send queued device state. Raises on failure so the queue keeps the batch."""
@@ -189,7 +238,13 @@ class CloudClient:
         if response.status_code >= 400:
             raise CloudRejected(f"frame upload refused with HTTP {response.status_code}")
 
-    async def upload_clip(self, source_id: str, frames: list[bytes], captured_at: float) -> None:
+    async def upload_clip(
+        self,
+        source_id: str,
+        frames: list[bytes],
+        captured_at: float,
+        event_id: str | None = None,
+    ) -> None:
         """Mux the frames into an MP4 and upload it, signed over its SHA-256 like a frame.
 
         Raises ``CloudRejected`` when no muxer is configured or muxing fails, so the caller can
@@ -214,10 +269,13 @@ class CloudClient:
                 source_id=source_id,
                 ts=ts,
                 sha256=digest,
+                event_id=event_id,
             ),
             proto.FRAME_HEADER_SHA256: digest,
             "content-type": "video/mp4",
         }
+        if event_id:
+            headers[proto.CLIP_HEADER_EVENT] = event_id
         try:
             response = await self._http.post(
                 f"{self._base}/clips/{source_id}", content=clip, headers=headers
@@ -229,13 +287,15 @@ class CloudClient:
         if response.status_code >= 400:
             raise CloudRejected(f"clip upload refused with HTTP {response.status_code}")
 
-    async def fetch_device_keys(self) -> dict[str, list[bytes]]:
+    async def fetch_device_keys(self) -> dict[str, list[bytes] | VerifierKeys]:
         """Fetch and open the device keys sealed for this connector, page by page.
 
-        Returns ``{device_id: [current, previous?]}``. A key that does not authenticate is
-        skipped. Keys are never logged and the caller keeps them in memory only.
+        Returns ``{device_id: [current, previous?]}`` for a device that only has the legacy
+        key. A device with key ids, a pushed key or Ed25519 keys gets a ``VerifierKeys``.
+        A key that does not authenticate is skipped. Keys are never logged and the caller
+        keeps them in memory only.
         """
-        result: dict[str, list[bytes]] = {}
+        result: dict[str, list[bytes] | VerifierKeys] = {}
         after = ""
         for _ in range(1000):  # hard bound on pages
             request = proto.sign_request(
@@ -268,6 +328,7 @@ class CloudClient:
                 if current is None:
                     continue
                 keys = [current]
+                key_set = VerifierKeys(hmac=[HmacKey(entry.key_id, current)])
                 if entry.previous_wrapped:
                     previous = proto.unwrap_device_key(
                         self._key,
@@ -279,7 +340,29 @@ class CloudClient:
                     )
                     if previous is not None:
                         keys.append(previous)
-                result[entry.device_id] = keys
+                        key_set.hmac.append(HmacKey(entry.previous_key_id, previous))
+                if entry.pending_wrapped and entry.pending_key_id:
+                    pending = proto.unwrap_device_key(
+                        self._key,
+                        entry.pending_wrapped,
+                        connector_id=self._credential.connector_id,
+                        device_id=entry.device_id,
+                        version=entry.version,
+                        slot="pending",
+                    )
+                    if pending is not None:
+                        key_set.hmac.append(HmacKey(entry.pending_key_id, pending))
+                key_set.ed25519 = [
+                    Ed25519Key(k.kid, bytes.fromhex(k.public_key)) for k in entry.command_keys
+                ]
+                key_set.require_ed25519 = entry.require_ed25519
+                legacy = (
+                    entry.key_id is None
+                    and not entry.pending_wrapped
+                    and not entry.command_keys
+                    and not entry.require_ed25519
+                )
+                result[entry.device_id] = keys if legacy else key_set
             if reply.next_cursor is None:
                 return result
             after = reply.next_cursor

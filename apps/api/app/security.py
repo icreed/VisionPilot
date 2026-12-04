@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -61,6 +62,33 @@ class AccessTokenClaims:
     email: str
     role: UserRole
     platform_role: PlatformRole
+    #: Set only on impersonation tokens: the support session id and the staff user behind it.
+    impersonation_id: str | None = None
+    actor_id: str | None = None
+
+
+def create_impersonation_token(
+    subject: User, *, session_id: str, actor_id: str, ttl_seconds: int
+) -> str:
+    """Short-lived access token for ``subject`` that names the staff user acting as them.
+
+    No refresh token is issued. The ``imp`` claim is re-checked against the database on every
+    request, so ending the session stops the token immediately.
+    """
+    settings = get_settings()
+    now = datetime.now(UTC)
+    payload: dict[str, Any] = {
+        "sub": subject.id,
+        "org": subject.org_id,
+        "email": subject.email,
+        "role": subject.role.value,
+        "prole": subject.platform_role.value,
+        "imp": session_id,
+        "act": actor_id,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(seconds=ttl_seconds)).timestamp()),
+    }
+    return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 
 def create_access_token(user: User) -> tuple[str, int]:
@@ -95,6 +123,8 @@ def decode_access_token(token: str) -> AccessTokenClaims:
         email=payload["email"],
         role=UserRole(payload["role"]),
         platform_role=PlatformRole(payload["prole"]),
+        impersonation_id=payload.get("imp"),
+        actor_id=payload.get("act"),
     )
 
 
@@ -104,8 +134,13 @@ async def issue_token_pair(
     *,
     ip: str | None = None,
     user_agent: str | None = None,
+    family_id: str | None = None,
 ) -> TokenPair:
-    """Mint an access token and a fresh refresh token."""
+    """Mint an access token and a fresh refresh token.
+
+    ``family_id`` ties a rotated token to the login it descends from. A new login starts a
+    new family.
+    """
     access_token, ttl = create_access_token(user)
 
     # Opaque random string, not a JWT: refresh tokens need server-side revocation, which a
@@ -117,6 +152,7 @@ async def issue_token_pair(
         RefreshToken(
             user_id=user.id,
             token_hash=sha256_hex(refresh),
+            family_id=family_id or uuid.uuid4().hex,
             expires_at=datetime.now(UTC) + timedelta(seconds=settings.JWT_REFRESH_TTL_SECONDS),
             ip=ip,
             user_agent=user_agent,
@@ -152,7 +188,26 @@ async def rotate_refresh_token(
         )
     ).scalar_one_or_none()
 
-    if record is None or record.revoked_at is not None:
+    if record is None:
+        raise RefreshRejected("unknown or already-used refresh token")
+    if record.revoked_at is not None:
+        if await _is_benign_race(session, record):
+            # Two tabs sharing the cookie refreshed at once. Hand the loser a token from the
+            # same family so it stays signed in; the winner's token is unaffected.
+            user = record.user
+            if user is None or not user.is_active or user.is_suspended:
+                raise RefreshRejected("account is inactive")
+            pair = await issue_token_pair(
+                session, user, ip=ip, user_agent=user_agent, family_id=record.family_id
+            )
+            return pair, user
+        # A rotated token was presented again: either the legitimate client or a thief holds a
+        # stale copy, and we cannot tell which. End every session descended from that login.
+        # Committed here because the caller rolls back when it sees RefreshRejected.
+        if record.family_id is not None:
+            await revoke_family(session, record.family_id)
+            await session.commit()
+            log.warning("refresh token reuse: family revoked user=%s", record.user_id)
         raise RefreshRejected("unknown or already-used refresh token")
 
     expires_at = record.expires_at
@@ -169,12 +224,66 @@ async def rotate_refresh_token(
     record.revoked_at = datetime.now(UTC)
     await session.flush()
 
-    pair = await issue_token_pair(session, user, ip=ip, user_agent=user_agent)
+    pair = await issue_token_pair(
+        session, user, ip=ip, user_agent=user_agent, family_id=record.family_id
+    )
     return pair, user
 
 
+#: Live tokens a family may hold from one rotation race: the winner and two replays.
+_GRACE_MAX_LIVE = 3
+
+
+async def _is_benign_race(session: AsyncSession, record: RefreshToken) -> bool:
+    """True when ``record`` was rotated moments ago and its family still has a live token.
+
+    The live-successor check separates rotation from an earlier family revocation, which leaves
+    no unrevoked token behind. Logout revokes the whole family, so it never qualifies either.
+    """
+    grace = get_settings().REFRESH_REUSE_GRACE_SECONDS
+    if grace <= 0 or record.family_id is None or record.revoked_at is None:
+        return False
+    revoked_at = record.revoked_at
+    if revoked_at.tzinfo is None:
+        revoked_at = revoked_at.replace(tzinfo=UTC)
+    if datetime.now(UTC) - revoked_at > timedelta(seconds=grace):
+        return False
+    live = await session.scalar(
+        sa.select(sa.func.count())
+        .select_from(RefreshToken)
+        .where(
+            RefreshToken.family_id == record.family_id,
+            RefreshToken.revoked_at.is_(None),
+            RefreshToken.created_at >= revoked_at - timedelta(seconds=1),
+        )
+    )
+    # At least the winner's token; at most the winner plus ``_GRACE_MAX_LIVE - 1`` replays, so a
+    # client retrying in a loop cannot mint tokens without bound (the next one ends the family).
+    return 1 <= int(live or 0) < _GRACE_MAX_LIVE
+
+
+async def revoke_family(session: AsyncSession, family_id: str) -> int:
+    result = await session.execute(
+        sa.update(RefreshToken)
+        .where(RefreshToken.family_id == family_id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
 async def revoke_refresh_token(session: AsyncSession, token: str) -> None:
-    """Best-effort logout. Silent when the token is already gone."""
+    """Best-effort logout. Silent when the token is already gone.
+
+    Revokes the whole family: tabs sharing a login share a family, and a sibling left live
+    would let a replay of the logged-out token inside the grace window mint a new token.
+    """
+    family_id = await session.scalar(
+        sa.select(RefreshToken.family_id).where(RefreshToken.token_hash == sha256_hex(token))
+    )
+    if family_id is not None:
+        await revoke_family(session, family_id)
+        return
     await session.execute(
         sa.update(RefreshToken)
         .where(

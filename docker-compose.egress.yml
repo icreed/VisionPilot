@@ -1,0 +1,40 @@
+# Egress policy override for the bundled-data compose setup.
+#
+#   docker compose -f docker-compose.prod.yml -f docker-compose.egress.yml \
+#     --env-file .env.production --profile bundled-data up -d
+#
+# The API joins only the `internal` network, which has no route out (`internal: true`), together
+# with Postgres, Redis and the egress proxy. The proxy is the only service on both networks, so
+# camera connection tests reach the internet through it and nothing else does. With managed
+# Postgres, Redis or S3 the API needs a route to them, so use the Kubernetes policy instead
+# (deploy/k8s/egress-policy.yaml). Not run in this repository's sandbox (no Docker); see
+# docs/VERIFICATION.md.
+services:
+  egress-proxy:
+    image: visionpilot-api:${VP_TAG:-latest}
+    command: ["python", "-m", "visionpilot_core.egress_proxy"]
+    restart: unless-stopped
+    environment:
+      EGRESS_PROXY_HOST: 0.0.0.0
+      EGRESS_PROXY_PORT: "3128"
+    networks: [internal, outbound]
+
+  api:
+    environment:
+      EGRESS_POLICY_ENFORCED: "true"
+      EGRESS_PROXY_URL: http://egress-proxy:3128
+    networks: [internal]
+
+  migrate:
+    networks: [internal]
+
+  postgres:
+    networks: [internal]
+
+  redis:
+    networks: [internal]
+
+networks:
+  internal:
+    internal: true
+  outbound: {}

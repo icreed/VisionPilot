@@ -282,6 +282,9 @@ class RefreshToken(Base):
         sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     token_hash: Mapped[str] = mapped_column(sa.String(64), unique=True, nullable=False)
+    #: Shared by every token descended from one login. Presenting an already-rotated token
+    #: revokes the whole family. NULL on rows from before the column existed.
+    family_id: Mapped[str | None] = mapped_column(sa.String(32), index=True)
     expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     user_agent: Mapped[str | None] = mapped_column(sa.String(400))
@@ -453,6 +456,12 @@ class Connector(Base, TimestampMixin):
         sa.BigInteger, default=0, server_default="0", nullable=False
     )
     last_state_ts: Mapped[int] = mapped_column(
+        sa.BigInteger, default=0, server_default="0", nullable=False
+    )
+    last_discovery_poll_ts: Mapped[int] = mapped_column(
+        sa.BigInteger, default=0, server_default="0", nullable=False
+    )
+    last_discovery_ts: Mapped[int] = mapped_column(
         sa.BigInteger, default=0, server_default="0", nullable=False
     )
 
@@ -703,6 +712,74 @@ class EventMedia(Base, TimestampMixin):
     event: Mapped[Event] = relationship(back_populates="media")
 
 
+class ConnectorDiscovery(Base, TimestampMixin):
+    """One cloud-requested ONVIF scan run by a connector on the site network.
+
+    ``pending`` until the connector polls for it, ``delivered`` while it scans, ``completed``
+    once the signed results are stored, ``expired`` when nothing came back in time. Results are
+    sanitised addresses only and are pruned a day after completion.
+    """
+
+    __tablename__ = "connector_discoveries"
+    __table_args__ = (
+        sa.Index("ix_connector_discoveries_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_connector_discoveries_connector_status", "connector_id", "status"),
+    )
+
+    id: Mapped[str] = _id_column("cdv")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    connector_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("connectors.id", ondelete="CASCADE"), nullable=False
+    )
+    requested_by_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="SET NULL")
+    )
+    status: Mapped[str] = mapped_column(
+        sa.String(12), default="pending", server_default="pending", nullable=False
+    )
+    listen_seconds: Mapped[int] = mapped_column(default=3, server_default="3", nullable=False)
+    results: Mapped[list[Any]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    result_count: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    delivered_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+class ConnectorClip(Base, TimestampMixin):
+    """A clip a connector uploaded, optionally linked to the event it documents.
+
+    The row exists so retention, export and tenant deletion can find the object. ``event_id``
+    is nullable and set null (not cascade) when event metadata is pruned first: the clip has
+    its own ``expires_at``.
+    """
+
+    __tablename__ = "connector_clips"
+    __table_args__ = (
+        sa.Index("ix_connector_clips_org_created_id", "org_id", "created_at", "id"),
+        sa.Index("ix_connector_clips_event", "event_id"),
+        sa.Index("ix_connector_clips_expires", "expires_at"),
+    )
+
+    id: Mapped[str] = _id_column("clp")
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("camera_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    connector_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("connectors.id", ondelete="SET NULL")
+    )
+    event_id: Mapped[str | None] = mapped_column(sa.ForeignKey("events.id", ondelete="SET NULL"))
+    storage_key: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    sha256: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+    mime_type: Mapped[str] = mapped_column(sa.String(64), default="video/mp4", nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
 # ============================================================ action delivery
 
 
@@ -871,9 +948,55 @@ class AuditLog(Base):
 
     ip: Mapped[str | None] = mapped_column(sa.String(64))
     user_agent: Mapped[str | None] = mapped_column(sa.String(400))
+    #: Id of the HTTP request that caused the row (``X-Request-ID``), NULL for background work.
+    request_id: Mapped[str | None] = mapped_column(sa.String(64))
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), default=_now, nullable=False
     )
+
+
+class ImpersonationSession(Base):
+    """A time-boxed, read-mostly support session acting as another user.
+
+    The access token carries this row's id. The row is checked on every request, so ending it
+    or letting it expire stops the token at once.
+    """
+
+    __tablename__ = "impersonation_sessions"
+    __table_args__ = (
+        sa.Index("ix_impersonation_actor_created", "actor_id", "created_at"),
+        sa.Index("ix_impersonation_subject_created", "subject_id", "created_at"),
+    )
+
+    id: Mapped[str] = _id_column("imp")
+    actor_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    subject_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    ticket: Mapped[str] = mapped_column(sa.String(100), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=_now, nullable=False
+    )
+
+
+@sa.event.listens_for(AuditLog, "before_update")
+@sa.event.listens_for(AuditLog, "before_delete")
+def _audit_log_is_append_only(*_args: Any) -> None:
+    """Refuse ORM updates and deletes of audit rows.
+
+    The only deletion path is the tenant erasure in ``services/compliance.py``, which uses a
+    bulk Core statement after the retention and legal-hold checks. A database role without
+    UPDATE and DELETE grants is the second layer and is a deployment step (docs/VERIFICATION.md).
+    """
+    raise RuntimeError("audit_logs rows are append-only")
 
 
 # ============================================================ feature flags
@@ -1023,6 +1146,38 @@ class Device(Base, TimestampMixin):
     #: picked up the new key still verify. Wiped on revoke.
     previous_signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
     previous_key_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Id of the current HMAC key. ``None`` is the legacy key, which has no id.
+    signing_key_id: Mapped[str | None] = mapped_column(sa.String(32))
+    previous_signing_key_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: HMAC key pushed to the device by ``key.rotate``, waiting for the first signed report that
+    #: names it. Then it becomes current and the old key keeps verifying for the overlap.
+    pending_signing_key_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    pending_signing_key_id: Mapped[str | None] = mapped_column(sa.String(32))
+    #: Scheme the platform signs commands with: ``hmac-sha256`` or ``ed25519``. Ed25519 starts
+    #: only after the device acknowledged the public key, and then HMAC commands are refused
+    #: by the device.
+    command_alg: Mapped[str] = mapped_column(
+        sa.String(20), default="hmac-sha256", server_default="hmac-sha256", nullable=False
+    )
+    command_key_id: Mapped[str | None] = mapped_column(sa.String(32))
+    command_public_key: Mapped[str | None] = mapped_column(sa.String(64))
+    #: Ed25519 seed, AES-GCM encrypted. Needed server-side to sign commands.
+    command_private_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    #: Ids of Ed25519 keys that were replaced. Kept for the audit trail, never accepted again.
+    retired_command_key_ids: Mapped[list[str]] = mapped_column(
+        JSON_TYPE, default=list, nullable=False
+    )
+    #: Ed25519 key pushed to the device, waiting for its acknowledgement.
+    pending_command_key_id: Mapped[str | None] = mapped_column(sa.String(32))
+    pending_command_public_key: Mapped[str | None] = mapped_column(sa.String(64))
+    pending_command_private_encrypted: Mapped[str | None] = mapped_column(sa.String(400))
+    #: The ``key.rotate`` command in flight, and when it was sent. One rotation at a time.
+    pending_rotation_command_id: Mapped[str | None] = mapped_column(sa.String(64))
+    pending_rotation_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    #: Admin pin: offer this firmware release to this device instead of the newest one.
+    ota_pinned_release_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("firmware_releases.id", ondelete="SET NULL")
+    )
     #: Third-party bearer token, password or header value, encrypted. Never returned.
     secret_encrypted: Mapped[str | None] = mapped_column(sa.String(1000))
     provisioning_token_hash: Mapped[str | None] = mapped_column(
@@ -1038,6 +1193,40 @@ class Device(Base, TimestampMixin):
     last_state_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
     org: Mapped[Organization] = relationship(back_populates="devices")
+
+
+class FirmwareRelease(Base, TimestampMixin):
+    """One signed firmware build offered to devices. Platform level, not per organisation.
+
+    The manifest text and its Ed25519 signature are stored exactly as signed, so the device
+    verifies the same bytes the platform produced. A release is never edited: withdrawing is
+    ``halted``, and a rollback is a new release (higher ``version_code``) carrying the older
+    image, because devices refuse to go to a lower version.
+    """
+
+    __tablename__ = "firmware_releases"
+    __table_args__ = (sa.Index("ix_firmware_releases_created_id", "created_at", "id"),)
+
+    id: Mapped[str] = _id_column("fwr")
+    version_code: Mapped[int] = mapped_column(sa.BigInteger, unique=True, nullable=False)
+    version: Mapped[str] = mapped_column(sa.String(40), nullable=False)
+    size: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    rollback_counter: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
+    min_version_code: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
+    #: Staged rollout share, 0 to 100.
+    rollout_pct: Mapped[int] = mapped_column(default=100, server_default="100", nullable=False)
+    key_id: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    manifest_text: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    signature: Mapped[str] = mapped_column(sa.String(128), nullable=False)
+    image_url: Mapped[str | None] = mapped_column(sa.String(500))
+    #: ``active`` or ``halted``.
+    status: Mapped[str] = mapped_column(
+        sa.String(12), default="active", server_default="active", nullable=False
+    )
+    #: Set when this release re-ships an older image as a rollback.
+    rollback_of_id: Mapped[str | None] = mapped_column(sa.String(32))
+    created_by_id: Mapped[str | None] = mapped_column(sa.String(32))
 
 
 class DeviceCommand(Base, TimestampMixin):

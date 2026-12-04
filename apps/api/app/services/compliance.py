@@ -29,6 +29,8 @@ from ..models import (
     AuditLog,
     Base,
     CameraSource,
+    ConnectorClip,
+    ConnectorDiscovery,
     DataExport,
     DeletionRequest,
     Device,
@@ -193,6 +195,22 @@ async def shorten_media_expiry(
                     sa.update(EventMedia).where(EventMedia.id == media_id).values(expires_at=target)
                 )
                 changed += 1
+    # Connector clips follow the same promise.
+    clip_stmt = sa.select(
+        ConnectorClip.id, ConnectorClip.created_at, ConnectorClip.expires_at
+    ).where(ConnectorClip.org_id == org_id)
+    if source_id is not None:
+        clip_stmt = clip_stmt.where(ConnectorClip.source_id == source_id)
+    for clip_id, created_at, expires_at in (await session.execute(clip_stmt.limit(BATCH))).all():
+        target = (_aware(created_at) or datetime.now(UTC)) + timedelta(days=days)
+        current = _aware(expires_at)
+        if current is None or target < current:
+            await session.execute(
+                sa.update(ConnectorClip)
+                .where(ConnectorClip.id == clip_id)
+                .values(expires_at=target)
+            )
+            changed += 1
     return changed
 
 
@@ -237,6 +255,9 @@ async def build_config(session: AsyncSession, org_id: str) -> dict[str, Any]:
         "privacyMasks": await _rows(session, PrivacyMask, PrivacyMask.org_id == org_id),
         "apiKeys": await _rows(session, PublicApiKey, PublicApiKey.org_id == org_id),
         "webhookEndpoints": await _rows(session, WebhookEndpoint, WebhookEndpoint.org_id == org_id),
+        "connectorDiscoveries": await _rows(
+            session, ConnectorDiscovery, ConnectorDiscovery.org_id == org_id
+        ),
     }
 
 
@@ -341,6 +362,46 @@ async def run_export(export_id: str, storage: StorageLike) -> None:
                     copied += 1
                 counts["media"] = len(manifest)
                 counts["mediaIncluded"] = copied
+
+                clip_manifest: list[dict[str, Any]] = []
+                last_clip = ""
+                while True:
+                    async with session_scope() as session:
+                        clips = (
+                            (
+                                await session.execute(
+                                    sa.select(ConnectorClip)
+                                    .where(
+                                        ConnectorClip.org_id == org_id, ConnectorClip.id > last_clip
+                                    )
+                                    .order_by(ConnectorClip.id)
+                                    .limit(BATCH)
+                                )
+                            )
+                            .scalars()
+                            .all()
+                        )
+                    if not clips:
+                        break
+                    last_clip = clips[-1].id
+                    for clip in clips:
+                        entry = _dump(ConnectorClip, clip)
+                        entry["included"] = False
+                        size = int(clip.size_bytes or 0)
+                        if size <= budget:
+                            try:
+                                data = await storage.get_bytes(clip.storage_key)
+                            except Exception as exc:  # noqa: BLE001
+                                log.warning("export %s: could not read clip: %s", export_id, exc)
+                            else:
+                                if len(data) <= budget:
+                                    budget -= len(data)
+                                    archive.writestr(f"clips/{clip.id}.mp4", data)
+                                    entry["included"] = True
+                                    entry["path"] = f"clips/{clip.id}.mp4"
+                        clip_manifest.append(entry)
+                counts["clips"] = len(clip_manifest)
+                archive.writestr("clips_manifest.json", json.dumps(clip_manifest, indent=2))
                 archive.writestr("media_manifest.json", json.dumps(manifest, indent=2))
             size_bytes = spool.tell()
             spool.seek(0)
@@ -540,6 +601,27 @@ async def execute_deletion(
                     sa.delete(EventMedia).where(EventMedia.id.in_([i for i, _ in rows]))
                 )
                 counts["event_media"] = counts.get("event_media", 0) + len(rows)
+        while True:
+            async with session_scope() as session:
+                clip_rows = (
+                    await session.execute(
+                        sa.select(ConnectorClip.id, ConnectorClip.storage_key)
+                        .where(ConnectorClip.org_id == org_id)
+                        .limit(BATCH)
+                    )
+                ).all()
+                if not clip_rows:
+                    break
+                clip_keys = [k for _, k in clip_rows if k]
+                if clip_keys:
+                    removed = await storage.delete_objects(clip_keys)
+                    if removed < len(clip_keys):
+                        raise RuntimeError("object store did not confirm every delete")
+                    objects += removed
+                await session.execute(
+                    sa.delete(ConnectorClip).where(ConnectorClip.id.in_([i for i, _ in clip_rows]))
+                )
+                counts["connector_clips"] = counts.get("connector_clips", 0) + len(clip_rows)
         async with session_scope() as session:
             export_keys = [
                 k

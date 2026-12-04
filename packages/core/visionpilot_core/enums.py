@@ -43,6 +43,10 @@ class PlatformRole(str, Enum):
 
     NONE = "NONE"
     PLATFORM_ADMIN = "PLATFORM_ADMIN"
+    #: Read-only access to the admin console, to help customers. No writes.
+    SUPPORT = "SUPPORT"
+    #: Billing admin: plans, quotas, usage and billing events. Read-only elsewhere.
+    BILLING = "BILLING"
 
 
 class SourceKind(str, Enum):

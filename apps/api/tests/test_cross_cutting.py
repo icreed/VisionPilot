@@ -810,6 +810,10 @@ class TestNetguard:
             "::ffff:127.0.0.1",
             "::ffff:169.254.169.254",
             "2002:7f00:0001::",
+            "64:ff9b::7f00:1",  # NAT64 to 127.0.0.1
+            "64:ff9b::a9fe:a9fe",  # NAT64 to 169.254.169.254
+            "64:ff9b::808:808",  # NAT64 prefix is blocked outright
+            "2001:0:7f00:1::1",  # Teredo server 127.0.0.1
             "not-an-ip",
         ],
     )
@@ -930,3 +934,24 @@ class TestTrustedProxiesDefaults:
                 config_module.get_settings()
         finally:
             config_module.get_settings.cache_clear()
+
+
+class TestAuditAppendOnly:
+    async def test_orm_update_and_delete_are_refused(self, session_factory) -> None:  # noqa: ANN001
+        async with session_factory() as session:
+            session.add(AuditLog(id="aud_append_only", action="test.created", target_type="test"))
+            await session.commit()
+        async with session_factory() as session:
+            row = await session.get(AuditLog, "aud_append_only")
+            assert row is not None
+            row.action = "test.edited"
+            with pytest.raises(RuntimeError, match="append-only"):
+                await session.flush()
+            await session.rollback()
+        async with session_factory() as session:
+            row = await session.get(AuditLog, "aud_append_only")
+            assert row is not None and row.action == "test.created"
+            await session.delete(row)
+            with pytest.raises(RuntimeError, match="append-only"):
+                await session.flush()
+            await session.rollback()

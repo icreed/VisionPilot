@@ -12,24 +12,47 @@ emit one tenant's event into another tenant's socket.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import jwt
 import socketio
 
+from .config import Settings
 from .security import decode_access_token
 from .services.ratelimit import RateLimiter
 
 log = logging.getLogger(__name__)
 
 
+def build_client_manager(
+    settings: Settings, *, factory: Callable[[str], Any] | None = None
+) -> Any | None:
+    """Redis client manager so rooms and emits fan out across API replicas.
+
+    Returns None (single process, in-memory rooms) unless ``REALTIME_REDIS_ADAPTER`` is on.
+    ``factory`` replaces ``socketio.AsyncRedisManager`` in tests. Not exercised against a real
+    Redis from this repository, see docs/VERIFICATION.md.
+    """
+    if not settings.REALTIME_REDIS_ADAPTER:
+        return None
+    make = factory or socketio.AsyncRedisManager
+    return make(settings.REDIS_URL)
+
+
 class Realtime:
-    def __init__(self, cors_origins: list[str], limiter: RateLimiter | None = None) -> None:
+    def __init__(
+        self,
+        cors_origins: list[str],
+        limiter: RateLimiter | None = None,
+        client_manager: Any | None = None,
+    ) -> None:
         #: Used to make a connect ticket single use across replicas.
         self.limiter = limiter
         self.server = socketio.AsyncServer(
             async_mode="asgi",
             cors_allowed_origins=cors_origins,
+            client_manager=client_manager,
             logger=False,
             engineio_logger=False,
         )

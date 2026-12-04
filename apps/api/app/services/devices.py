@@ -30,6 +30,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from visionpilot_core.actions.relay import RelayOutcome
 from visionpilot_core.crypto import decrypt_secret, encrypt_secret, sha256_hex
+from visionpilot_core.devices import command_keys as ck
 from visionpilot_core.devices import protocol, topics
 from visionpilot_core.devices.adapters import HttpSender, get_adapter
 from visionpilot_core.devices.safety import (
@@ -52,6 +53,10 @@ log = logging.getLogger(__name__)
 FLAG_RELAY_ACTIONS = "feature.relay_actions"
 FLAG_RELAY_KILL = "kill.relay_commands"
 FLAG_CONNECTOR = "feature.connector"
+FLAG_ED25519 = "feature.device_ed25519"
+FLAG_KEY_PUSH = "feature.device_key_push"
+#: A rotation command that is not confirmed within this time is abandoned and may be redone.
+ROTATION_TIMEOUT = timedelta(hours=1)
 #: Retries of a failed third-party auto-off, spaced by REVERT_RETRY_SECONDS times the attempt.
 MAX_REVERT_ATTEMPTS = 5
 REVERT_RETRY_SECONDS = 30
@@ -90,9 +95,12 @@ class IssuedCredentials:
     broker_url: str
     command_topic: str
     publish_topics: list[str]
+    #: Platform Ed25519 public key for commands. Present only when the device uses Ed25519.
+    command_key_id: str | None = None
+    command_public_key: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "deviceId": self.device_id,
             "orgId": self.org_id,
             "mqttUsername": self.mqtt_username,
@@ -102,14 +110,54 @@ class IssuedCredentials:
             "commandTopic": self.command_topic,
             "publishTopics": self.publish_topics,
         }
+        if self.command_key_id and self.command_public_key:
+            data["commandKeyId"] = self.command_key_id
+            data["commandPublicKey"] = self.command_public_key
+        return data
 
 
-def _issue_credentials(device: Device, broker_url: str) -> IssuedCredentials:
+def _clear_rotation_state(device: Device) -> None:
+    device.pending_signing_key_encrypted = None
+    device.pending_signing_key_id = None
+    device.pending_command_key_id = None
+    device.pending_command_public_key = None
+    device.pending_command_private_encrypted = None
+    device.pending_rotation_command_id = None
+    device.pending_rotation_at = None
+
+
+def _next_command_kid(device: Device) -> str:
+    return f"ed{len(device.retired_command_key_ids) + (2 if device.command_key_id else 1)}"
+
+
+def _issue_credentials(
+    device: Device, broker_url: str, *, ed25519: bool = False
+) -> IssuedCredentials:
+    """New broker password and HMAC key. The device is given everything again, so any earlier
+    rotation state is dropped. ``ed25519`` creates a command key when the device has none."""
     password = secrets.token_urlsafe(32)
     signing_key = secrets.token_hex(32)
     device.mqtt_password_hash = mosquitto_password_hash(password)
     device.signing_key_encrypted = encrypt_secret(signing_key)
+    device.signing_key_id = None
+    device.previous_signing_key_encrypted = None
+    device.previous_signing_key_id = None
+    device.previous_key_expires_at = None
+    pending_key = device.pending_command_key_id
+    _clear_rotation_state(device)
+    if pending_key:
+        device.retired_command_key_ids = [*device.retired_command_key_ids, pending_key]
+    if ed25519 and not device.command_private_encrypted:
+        seed, public = ck.generate_ed25519()
+        device.command_key_id = _next_command_kid(device)
+        device.command_public_key = public.hex()
+        device.command_private_encrypted = encrypt_secret(seed.hex())
+        device.command_alg = ck.ALG_ED25519
+    command_key_id = device.command_key_id if device.command_alg == ck.ALG_ED25519 else None
+    command_public_key = device.command_public_key if command_key_id else None
     return IssuedCredentials(
+        command_key_id=command_key_id,
+        command_public_key=command_public_key,
         device_id=device.id,
         org_id=device.org_id,
         mqtt_username=device.id,
@@ -156,6 +204,74 @@ def _verification_keys(device: Device) -> list[bytes]:
     return keys
 
 
+def hmac_key_set(device: Device, now: datetime | None = None) -> list[ck.HmacKey]:
+    """Every HMAC key that may have signed a device report: current, previous (during its
+    overlap) and a pushed key still waiting for its first signed report."""
+    keys = [ck.HmacKey(device.signing_key_id, _signing_key(device))]
+    if device.previous_signing_key_encrypted and previous_key_valid(device, now):
+        keys.append(
+            ck.HmacKey(
+                device.previous_signing_key_id,
+                bytes.fromhex(decrypt_secret(device.previous_signing_key_encrypted)),
+            )
+        )
+    if device.pending_signing_key_encrypted and device.pending_signing_key_id:
+        keys.append(
+            ck.HmacKey(
+                device.pending_signing_key_id,
+                bytes.fromhex(decrypt_secret(device.pending_signing_key_encrypted)),
+            )
+        )
+    return keys
+
+
+def command_signing_args(device: Device) -> dict[str, Any]:
+    """Keyword arguments for ``protocol.build_command``: Ed25519 once the device has
+    acknowledged its public key, else HMAC (named by key id after a pushed rotation)."""
+    if device.command_alg == ck.ALG_ED25519:
+        if not device.command_private_encrypted or not device.command_key_id:
+            raise DeviceError("Device command key is missing")
+        return {
+            "kid": device.command_key_id,
+            "ed25519_seed": bytes.fromhex(decrypt_secret(device.command_private_encrypted)),
+        }
+    return {"kid": device.signing_key_id}
+
+
+def promote_pending_signing_key(device: Device, *, now: datetime | None = None) -> None:
+    """The device signed a report with the pushed key: it is current, the old key overlaps."""
+    if not device.pending_signing_key_encrypted or not device.pending_signing_key_id:
+        return
+    stamp = now or datetime.now(UTC)
+    device.previous_signing_key_encrypted = device.signing_key_encrypted
+    device.previous_signing_key_id = device.signing_key_id
+    device.previous_key_expires_at = stamp + KEY_OVERLAP
+    device.signing_key_encrypted = device.pending_signing_key_encrypted
+    device.signing_key_id = device.pending_signing_key_id
+    device.key_version = device.key_version + 1
+    device.pending_signing_key_encrypted = None
+    device.pending_signing_key_id = None
+    device.pending_rotation_command_id = None
+    device.pending_rotation_at = None
+
+
+def activate_pending_command_key(device: Device) -> None:
+    """The device acknowledged the new Ed25519 public key: sign with it from now on."""
+    if not device.pending_command_key_id or not device.pending_command_private_encrypted:
+        return
+    if device.command_key_id:
+        device.retired_command_key_ids = [*device.retired_command_key_ids, device.command_key_id]
+    device.command_key_id = device.pending_command_key_id
+    device.command_public_key = device.pending_command_public_key
+    device.command_private_encrypted = device.pending_command_private_encrypted
+    device.command_alg = ck.ALG_ED25519
+    device.pending_command_key_id = None
+    device.pending_command_public_key = None
+    device.pending_command_private_encrypted = None
+    device.pending_rotation_command_id = None
+    device.pending_rotation_at = None
+
+
 def rotate_signing_key(device: Device, *, now: datetime | None = None) -> str:
     """Issue a new signing key. The old one keeps verifying reports for ``KEY_OVERLAP``.
 
@@ -166,8 +282,13 @@ def rotate_signing_key(device: Device, *, now: datetime | None = None) -> str:
     stamp = now or datetime.now(UTC)
     new_key = secrets.token_hex(32)
     device.previous_signing_key_encrypted = device.signing_key_encrypted
+    device.previous_signing_key_id = device.signing_key_id
     device.previous_key_expires_at = stamp + KEY_OVERLAP
     device.signing_key_encrypted = encrypt_secret(new_key)
+    # The manual path hands the key over out of band, with no key id, so any pushed
+    # rotation that was still waiting is abandoned.
+    device.signing_key_id = None
+    _clear_rotation_state(device)
     device.key_version = device.key_version + 1
     return new_key
 
@@ -217,6 +338,7 @@ async def claim_device(
     *,
     broker_url: str,
     allowed: Callable[[Device], Awaitable[bool]] | None = None,
+    ed25519: Callable[[Device], Awaitable[bool]] | None = None,
 ) -> IssuedCredentials | None:
     """Exchange a claim token for credentials, once. ``None`` for any invalid token.
 
@@ -246,7 +368,9 @@ async def claim_device(
     )
     if rowcount(consumed) == 0:
         return None
-    credentials = _issue_credentials(device, broker_url)
+    credentials = _issue_credentials(
+        device, broker_url, ed25519=ed25519 is not None and await ed25519(device)
+    )
     await audit.record(
         session,
         action="device.claimed",
@@ -258,7 +382,7 @@ async def claim_device(
 
 
 async def rotate_credentials(
-    session: AsyncSession, device: Device, *, broker_url: str
+    session: AsyncSession, device: Device, *, broker_url: str, ed25519: bool = False
 ) -> IssuedCredentials:
     if device.kind is not DeviceKind.RELAY:
         raise DeviceError("Only own relay devices have broker credentials")
@@ -266,7 +390,7 @@ async def rotate_credentials(
         raise DeviceError("Device is revoked")
     device.provisioning_token_hash = None
     device.provisioning_expires_at = None
-    credentials = _issue_credentials(device, broker_url)
+    credentials = _issue_credentials(device, broker_url, ed25519=ed25519)
     _retire_certificate(device)
     _request_disconnect(device)
     # The old credentials are dead, so the device cannot be trusted as online until it
@@ -405,6 +529,9 @@ async def revoke_device(session: AsyncSession, device: Device) -> list[str]:
     device.signing_key_encrypted = None
     device.previous_signing_key_encrypted = None
     device.previous_key_expires_at = None
+    device.command_private_encrypted = None
+    device.command_public_key = None
+    _clear_rotation_state(device)
     device.secret_encrypted = None
     device.provisioning_token_hash = None
     device.provisioning_expires_at = None
@@ -571,6 +698,13 @@ async def third_party_rate_exceeded(
         if used >= limit:
             return f"Rate limit: at most {limit} on-commands per {label}"
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class RotationStarted:
+    command_id: str
+    kind: str
+    kid: str
 
 
 class DeviceService:
@@ -755,6 +889,7 @@ class DeviceService:
                     duration_s=duration,
                     ttl_seconds=self.command_ttl,
                     now=now,
+                    **command_signing_args(device),
                 )
                 command.nonce = envelope.nonce
                 command.expires_at = protocol.expiry_datetime(envelope)
@@ -1031,16 +1166,19 @@ class DeviceService:
                     if payload.strip().lower() == b"offline":
                         await self.set_offline(session, device, "Last will received")
                     return
-                keys = _verification_keys(device)
+                keys = hmac_key_set(device)
                 if parsed.leaf == topics.ACK:
                     ack = protocol.parse_report(protocol.AckMessage, payload)
                     if ack is None or all(
                         protocol.verify_report(
                             key, ack, expected_device_id=device.id, now=received_at
                         )
-                        for key in keys
+                        for key in protocol.report_candidates(keys, ack.kid)
                     ):
                         log.warning("rejected ack for %s", device.id)
+                        return
+                    if ack.command_id == device.pending_rotation_command_id:
+                        await self._apply_rotation_ack(session, device, ack)
                         return
                     await self._apply_ack(session, device, ack)
                 else:
@@ -1049,7 +1187,7 @@ class DeviceService:
                         protocol.verify_report(
                             key, report, expected_device_id=device.id, now=received_at
                         )
-                        for key in keys
+                        for key in protocol.report_candidates(keys, report.kid)
                     ):
                         log.warning("rejected %s report for %s", parsed.leaf, device.id)
                         return
@@ -1058,9 +1196,172 @@ class DeviceService:
                             "dropped replayed %s report for %s", parsed.leaf, parsed.device_id
                         )
                         return
+                    if report.kid and report.kid == device.pending_signing_key_id:
+                        await self._confirm_pushed_key(session, device, report)
                     await self._apply_report(session, device, report)
         except Exception as exc:  # noqa: BLE001
             log.error("device message handling failed on %s: %s", topic, exc)
+
+    # ---------------------------------------------------------- key rotation over the channel
+
+    async def start_key_rotation(
+        self,
+        session: AsyncSession,
+        device: Device,
+        *,
+        kind: str,
+        actor_id: str | None,
+    ) -> RotationStarted:
+        """Push a new key to the device inside a signed ``key.rotate`` command.
+
+        The command is signed with the key the device holds now, never with the new one, so a
+        device accepts a key only from a sender it already trusts. ``hmac`` sends a new shared
+        key sealed under the current one. ``ed25519`` sends the platform public key, which is
+        not secret. Nothing changes on the platform side until the device confirms: an
+        accepted ack for Ed25519, a report signed with the new key for HMAC. Until then the old
+        key signs, and both keys verify what the device sends.
+        """
+        if kind not in ("hmac", "ed25519"):
+            raise DeviceError("Unknown key kind")
+        if device.kind is not DeviceKind.RELAY:
+            raise DeviceError("Only own relay devices have signing keys")
+        if device.status is DeviceStatus.REVOKED or not device.signing_key_encrypted:
+            raise DeviceError("Device has no credentials")
+        if device.status is not DeviceStatus.ONLINE:
+            raise DeviceError("Device must be online to receive a new key")
+        now = datetime.now(UTC)
+        started = _aware_dt(device.pending_rotation_at)
+        if device.pending_rotation_command_id and started and now - started < ROTATION_TIMEOUT:
+            raise DeviceError("A key rotation is already in progress")
+        pending_ed = device.pending_command_key_id
+        if pending_ed:
+            device.retired_command_key_ids = [*device.retired_command_key_ids, pending_ed]
+        _clear_rotation_state(device)
+
+        command_id = "rot-" + secrets.token_hex(12)
+        nonce = protocol.new_nonce()
+        if kind == "hmac":
+            new_key = secrets.token_bytes(32)
+            kid = f"k{device.key_version + 1}"
+            params = protocol.RotateParams(
+                alg=ck.ALG_HMAC,
+                kid=kid,
+                key=ck.seal_key(_signing_key(device), nonce, kid, new_key),
+                skid=device.signing_key_id or "",
+            )
+            device.pending_signing_key_encrypted = encrypt_secret(new_key.hex())
+            device.pending_signing_key_id = kid
+        else:
+            seed, public = ck.generate_ed25519()
+            kid = _next_command_kid(device)
+            params = protocol.RotateParams(alg=ck.ALG_ED25519, kid=kid, key=public.hex())
+            device.pending_command_key_id = kid
+            device.pending_command_public_key = public.hex()
+            device.pending_command_private_encrypted = encrypt_secret(seed.hex())
+        envelope = protocol.build_rotate_command(
+            _signing_key(device),
+            device_id=device.id,
+            command_id=command_id,
+            params=params,
+            ttl_seconds=self.command_ttl,
+            now=now,
+            nonce=nonce,
+            **command_signing_args(device),
+        )
+        device.pending_rotation_command_id = command_id
+        device.pending_rotation_at = now
+        payload = protocol.canonical_json(envelope.model_dump(mode="json"))
+        via_connector = device.connector_id is not None
+        if via_connector and device.connector_id is not None:
+            await connectors.enqueue_command(
+                session,
+                connector_id=device.connector_id,
+                org_id=device.org_id,
+                device_id=device.id,
+                command_id=command_id,
+                payload=payload,
+                expires_at=protocol.expiry_datetime(envelope),
+            )
+        elif self.transport is None:
+            raise DeviceError("MQTT is not configured")
+        await audit.record(
+            session,
+            action="device.key_rotation_started",
+            target_type="device",
+            target_id=device.id,
+            org_id=device.org_id,
+            actor_id=actor_id,
+            metadata={"kind": kind, "kid": kid, "command_id": command_id},
+        )
+        await session.commit()
+        if not via_connector:
+            assert self.transport is not None
+            try:
+                await self.transport.publish(
+                    topics.cmd_topic(device.org_id, device.id), payload, qos=1
+                )
+            except MqttUnavailable as exc:
+                # Nothing reached the device: drop the pending key so a retry can start.
+                if device.pending_command_key_id:
+                    device.retired_command_key_ids = [
+                        *device.retired_command_key_ids,
+                        device.pending_command_key_id,
+                    ]
+                _clear_rotation_state(device)
+                await session.commit()
+                raise DeviceError(f"Broker unavailable: {exc}"[:200]) from exc
+        return RotationStarted(command_id=command_id, kind=kind, kid=kid)
+
+    async def _apply_rotation_ack(
+        self, session: AsyncSession, device: Device, ack: protocol.AckMessage
+    ) -> None:
+        if ack.status != "accepted":
+            kid = device.pending_command_key_id or device.pending_signing_key_id
+            if device.pending_command_key_id:
+                device.retired_command_key_ids = [
+                    *device.retired_command_key_ids,
+                    device.pending_command_key_id,
+                ]
+            _clear_rotation_state(device)
+            await audit.record(
+                session,
+                action="device.key_rotation_failed",
+                target_type="device",
+                target_id=device.id,
+                org_id=device.org_id,
+                metadata={"kid": kid, "reason": (ack.reason or "")[:100]},
+            )
+            await session.commit()
+            return
+        if device.pending_command_key_id:
+            kid = device.pending_command_key_id
+            activate_pending_command_key(device)
+            await audit.record(
+                session,
+                action="device.command_key_activated",
+                target_type="device",
+                target_id=device.id,
+                org_id=device.org_id,
+                metadata={"kid": kid},
+            )
+        # An HMAC rotation stays pending until a report signed with the new key arrives.
+        await session.commit()
+
+    async def _confirm_pushed_key(
+        self, session: AsyncSession, device: Device, report: protocol.StateReport
+    ) -> None:
+        """First signed report with the pushed key id: the device runs the new key."""
+        kid = device.pending_signing_key_id
+        promote_pending_signing_key(device)
+        await audit.record(
+            session,
+            action="device.key_rotation_confirmed",
+            target_type="device",
+            target_id=device.id,
+            org_id=device.org_id,
+            metadata={"kid": kid},
+        )
+        await session.commit()
 
     async def _apply_ack(
         self, session: AsyncSession, device: Device, ack: protocol.AckMessage

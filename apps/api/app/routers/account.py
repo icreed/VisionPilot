@@ -35,6 +35,7 @@ from ..models import Organization, RecoveryCode, User
 from ..schemas import OkResponse
 from ..security import hash_password, verify_password
 from ..services import accounts, audit, totp
+from ..services.breached import breached_problem
 from ..services.email import OutboundEmail, send_safely
 
 log = logging.getLogger(__name__)
@@ -142,9 +143,15 @@ def _sender(request: Request):  # noqa: ANN202
     dependencies=[Depends(require_public_flag("feature.invites"))],
 )
 async def accept_invite(
-    body: InviteAcceptRequest, session: SessionDep, ip: ClientIpDep, agent: UserAgentDep
+    body: InviteAcceptRequest,
+    request: Request,
+    session: SessionDep,
+    ip: ClientIpDep,
+    agent: UserAgentDep,
 ) -> OkResponse:
-    problem = accounts.password_problem(body.password)
+    problem = accounts.password_problem(body.password) or await breached_problem(
+        request, session, body.password
+    )
     if problem:
         # Checked before the token is spent, so a weak password does not burn the invite.
         raise _bad(problem)
@@ -247,9 +254,15 @@ async def request_password_reset(
     dependencies=[Depends(require_public_flag("feature.password_reset"))],
 )
 async def confirm_password_reset(
-    body: ResetConfirm, session: SessionDep, ip: ClientIpDep, agent: UserAgentDep
+    body: ResetConfirm,
+    request: Request,
+    session: SessionDep,
+    ip: ClientIpDep,
+    agent: UserAgentDep,
 ) -> OkResponse:
-    problem = accounts.password_problem(body.password)
+    problem = accounts.password_problem(body.password) or await breached_problem(
+        request, session, body.password
+    )
     if problem:
         raise _bad(problem)
     row = await accounts.consume_token(session, body.token, TokenPurpose.PASSWORD_RESET)
