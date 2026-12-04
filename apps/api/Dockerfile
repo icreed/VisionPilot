@@ -4,7 +4,7 @@
 # Set RUN_BACKGROUND_WORKERS=false on replicas that should serve HTTP only.
 # Pin by digest for releases: FROM python:3.11-slim@sha256:<digest> (see docs/SECURITY.md,
 # "Container images"). The tag is kept here so dependabot-style bumps stay reviewable.
-FROM python:3.11-slim
+FROM python:3.15-slim
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
